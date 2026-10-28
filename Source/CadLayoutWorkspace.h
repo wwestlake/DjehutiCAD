@@ -55,6 +55,10 @@ public:
     // One printed grid line as built into the scene: plate index, direction, position in mm from the plate origin, tier (1 minor, 2 major, 3 reference, 4 axis) and height above the surface.
     struct GridStrip { size_t plate = 0; bool vertical = false; double position = 0.0; int tier = 1; float z = 0.0f; };
     const std::vector<GridStrip>& gridStrips() const { return strips; }
+    // The centimetre (or inch) numbers engraved on a plate's bottom and left rims, and the text on each plate's tab, as built into the scene.
+    struct RimNumber { size_t plate = 0; bool bottom = true; double position = 0.0; juce::String text; };
+    const std::vector<RimNumber>& rimNumbers() const { return numbers; }
+    const std::vector<juce::String>& tabTexts() const { return tabLabels; }
     juce::Component& toolbarComponent();
     juce::Component* toolbarIcon(const juce::String& key);
     juce::ComboBox& surfaceSelector() { return surfaceBox; }
@@ -142,6 +146,8 @@ private:
     juce::StringArray selected, pickedParts;
     std::vector<djehuti::cad::CadOverlayLine> volumeLines;
     std::vector<GridStrip> strips;
+    std::vector<RimNumber> numbers;
+    std::vector<juce::String> tabLabels;
     juce::String lastGridKey;
     juce::Component::SafePointer<juce::Component> keyHost;
     std::shared_ptr<const djehuti::cad::CadRenderSnapshot> scene;

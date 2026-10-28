@@ -17,7 +17,7 @@ namespace
 const juce::Colour kBack(0xff171b20), kPanel(0xff1d2329), kLine(0xff2f3a44), kText(0xffd7dde3), kDim(0xff8b97a3), kError(0xffff8a80), kGood(0xff8fd19e), kAccent(0xffffd34d);
 constexpr juce::uint32 kDefaultPartColour = 0xff2e9ec7;   // the viewport's default body colour
 constexpr juce::uint64 kLayoutDocumentInstance = 0x4c41594f55540001ull;   // "LAYOUT": not a CAD document instance
-const juce::String kPartPrefix = "part:", kPlatePrefix = "plate:", kFramePrefix = "frame:", kZonePrefix = "zone:", kTabPrefix = "tab:", kLabelPrefix = "label:", kGridPrefix = "grid";   // grid1: .. grid4: (tier)
+const juce::String kPartPrefix = "part:", kPlatePrefix = "plate:", kFramePrefix = "frame:", kZonePrefix = "zone:", kTabPrefix = "tab:", kLabelPrefix = "label:", kTabTextPrefix = "tabtext:", kRimPrefix = "rim:", kGridPrefix = "grid";   // grid1: .. grid4: (tier)
 constexpr float kRim = 6.0f, kRimTop = -0.4f, kBodyBottom = -3.4f;   // the plate body around the printable surface (surface top is z = 0)
 
 void addBox(CadMesh& mesh, float x0, float y0, float z0, float x1, float y1, float z1)
@@ -50,32 +50,103 @@ void addQuad(CadMesh& mesh, float x0, float y0, float x1, float y1, float z)
     for (auto i : { 0u, 1u, 2u, 0u, 2u, 3u }) mesh.indices.push_back(base + i);
 }
 
+// A plain stroke font for the lettering engraved on the plate (the tab text and the rim numbers). Each glyph is a list of strokes, four digits
+// each (x1 y1 x2 y2) on a 4 x 6 grid; the strokes become thin flat quads, so the lettering is plate geometry like the grid.
+const char* glyphStrokes(juce::juce_wchar c)
+{
+    switch (c)
+    {
+        case 'A': return "0004" "0426" "2644" "4440" "0343";
+        case 'B': return "0006" "0636" "3645" "4544" "4433" "0333" "3342" "4241" "4130" "3000";
+        case 'C': return "4536" "3616" "1605" "0501" "0110" "1030" "3041";
+        case 'D': return "0006" "0626" "2644" "4442" "4220" "2000";
+        case 'E': return "4606" "0600" "0040" "0333";
+        case 'F': return "4606" "0600" "0333";
+        case 'G': return "4536" "3616" "1605" "0501" "0110" "1030" "3041" "4143" "4323";
+        case 'H': return "0006" "4046" "0343";
+        case 'I': return "1636" "2620" "1030";
+        case 'J': return "4641" "4130" "3010" "1001";
+        case 'K': return "0006" "4603" "0340";
+        case 'L': return "0600" "0040";
+        case 'M': return "0006" "0623" "2346" "4640";
+        case 'N': return "0006" "0640" "4046";
+        case 'O': case '0': return "1030" "3041" "4145" "4536" "3616" "1605" "0501" "0110";
+        case 'P': return "0006" "0636" "3645" "4544" "4433" "3303";
+        case 'Q': return "1030" "3041" "4145" "4536" "3616" "1605" "0501" "0110" "2240";
+        case 'R': return "0006" "0636" "3645" "4544" "4433" "3303" "2340";
+        case 'S': return "4536" "3616" "1605" "0504" "0413" "1333" "3342" "4241" "4130" "3010" "1001";
+        case 'T': return "0646" "2620";
+        case 'U': return "0601" "0110" "1030" "3041" "4146";
+        case 'V': return "0620" "2046";
+        case 'W': return "0610" "1023" "2330" "3046";
+        case 'X': return "0046" "0640";
+        case 'Y': return "0623" "4623" "2320";
+        case 'Z': return "0646" "4600" "0040";
+        case '1': return "1526" "2620" "1030";
+        case '2': return "0516" "1636" "3645" "4544" "4400" "0040";
+        case '3': return "0516" "1636" "3645" "4544" "4433" "3313" "3342" "4241" "4130" "3010" "1001";
+        case '4': return "3036" "3602" "0242";
+        case '5': return "4606" "0603" "0333" "3342" "4241" "4130" "3000";
+        case '6': return "3616" "1605" "0501" "0110" "1030" "3041" "4142" "4233" "3303";
+        case '7': return "0646" "4610";
+        case '8': return "1030" "3041" "4145" "4536" "3616" "1605" "0501" "0110" "0343";
+        case '9': return "4313" "1304" "0405" "0516" "1636" "3645" "4541" "4130" "3010";
+        case '-': case 0x2014: return "0343";
+        default: return "";
+    }
+}
+
+float textWidth(const juce::String& text, float unit) { return text.isEmpty() ? 0.0f : ((float) text.length() * 5.5f - 1.5f) * unit; }
+
+// Engraves `text` as flat strokes at height z. Text space is (u along the reading direction, v up); toWorld places it on the plate.
+void addText(CadMesh& mesh, const juce::String& text, float unit, float thickness, float z, float startU, float baseV, const std::function<std::array<float, 2>(float, float)>& toWorld)
+{
+    float pen = startU;
+    for (auto c : text)
+    {
+        const char* strokes = glyphStrokes(c);
+        for (int i = 0; strokes[i] != 0 && strokes[i + 1] != 0 && strokes[i + 2] != 0 && strokes[i + 3] != 0; i += 4)
+        {
+            float ax = pen + (float) (strokes[i] - '0') * unit, ay = baseV + (float) (strokes[i + 1] - '0') * unit, bx = pen + (float) (strokes[i + 2] - '0') * unit, by = baseV + (float) (strokes[i + 3] - '0') * unit;
+            float dx = bx - ax, dy = by - ay; const float n = std::sqrt(dx * dx + dy * dy); if (n < 1e-4f) continue;
+            dx /= n; dy /= n; const float h = thickness * 0.5f;
+            ax -= dx * h; ay -= dy * h; bx += dx * h; by += dy * h;   // extend the ends so strokes join without gaps
+            const float nx = -dy * h, ny = dx * h;
+            const auto base = (std::uint32_t) (mesh.vertices.size() / 6);
+            for (const auto& p : { toWorld(ax - nx, ay - ny), toWorld(bx - nx, by - ny), toWorld(bx + nx, by + ny), toWorld(ax + nx, ay + ny) }) mesh.vertices.insert(mesh.vertices.end(), { p[0], p[1], z, 0.0f, 0.0f, 1.0f });
+            for (auto k : { 0u, 1u, 2u, 0u, 2u, 3u }) mesh.indices.push_back(base + k);
+        }
+        pen += 5.5f * unit;
+    }
+}
+
 // The identification tab: a small tab on the +X side of the plate body, with a label face on top. World coordinates of a plate whose origin is (x0, y0).
 struct TabGeometry { float bodyX0, bodyX1, bodyY0, bodyY1, labelX0, labelX1, labelY0, labelY1, bodyTop, labelTop; };
 TabGeometry tabGeometry(float x0, float y0, float width, float depth)
 {
-    const float length = juce::jmin(depth, juce::jlimit(60.0f, 150.0f, depth * 0.55f)), centre = y0 + depth * 0.5f, x1 = x0 + width;
+    const float length = juce::jmin(depth, juce::jlimit(60.0f, 170.0f, depth * 0.66f)), centre = y0 + depth * 0.5f, x1 = x0 + width;
     return { x1 + kRim - 1.0f, x1 + kRim + 17.0f, centre - length * 0.5f, centre + length * 0.5f, x1 + kRim + 3.0f, x1 + kRim + 15.0f, centre - length * 0.5f + 4.0f, centre + length * 0.5f - 4.0f, -0.9f, -0.75f };
 }
 
 // The colour of the printing surface as it looks in the viewport (before lighting), from the surface's name.
 juce::Colour surfaceTint(const mfg::BuildSurface* surface)
 {
-    if (surface == nullptr) return juce::Colour(0xff6f757c);
+    constexpr float kDarken = 0.14f;   // the printing surface is about 12% darker than before, so the printed grid stands out
+    if (surface == nullptr) return juce::Colour(0xff6f757c).darker(kDarken);
     const auto name = surface->name.toLowerCase();
-    if (name.contains("textured")) return juce::Colour(0xff6c675c);
-    if (name.contains("smooth")) return juce::Colour(0xff8c7d52);
-    if (name.contains("cool")) return juce::Colour(0xff7e8993);
-    if (name.contains("engineering")) return juce::Colour(0xff636a72);
-    if (name.contains("high temp")) return juce::Colour(0xff70665c);
-    return juce::Colour(0xff6f757c);
+    if (name.contains("textured")) return juce::Colour(0xff6c675c).darker(kDarken);
+    if (name.contains("smooth")) return juce::Colour(0xff8c7d52).darker(kDarken);
+    if (name.contains("cool")) return juce::Colour(0xff7e8993).darker(kDarken);
+    if (name.contains("engineering")) return juce::Colour(0xff636a72).darker(kDarken);
+    if (name.contains("high temp")) return juce::Colour(0xff70665c).darker(kDarken);
+    return juce::Colour(0xff6f757c).darker(kDarken);
 }
 
 // "PLATE 01 - TEXTURED PEI": the plate's number and its chosen surface, which is what the identification tab shows.
 juce::String plateDesignation(size_t index, const mfg::BuildSurface* surface)
 {
     auto name = surface != nullptr ? surface->name.trim() : juce::String();
-    if (name.endsWithIgnoreCase(" plate") && name.length() > 6) name = name.dropLastCharacters(6);
+    if (name.containsIgnoreCase("PEI") && name.endsWithIgnoreCase(" plate")) name = name.dropLastCharacters(6);   // "Textured PEI Plate" reads TEXTURED PEI; "Engineering Plate" keeps PLATE
     return "PLATE " + juce::String((int) index + 1).paddedLeft('0', 2) + " " + juce::String::charToString((juce::juce_wchar) 0x2014) + " " + (name.isNotEmpty() ? name.toUpperCase() : juce::String("SURFACE NOT SET"));
 }
 
@@ -126,74 +197,11 @@ public:
             g.setColour(juce::Colour(0xd0151d24)); g.fillRoundedRectangle(box, 4.0f);
             g.setColour(bad > 0 ? kError : active ? kAccent : kText); g.setFont(13.0f); g.drawText(text, box.toNearestInt(), juce::Justification::centred);
         }
-        paintPlateAnnotations(g, *printer);
         g.setColour(juce::Colour(0xff8fa4ad)); g.setFont(12.0f);
         g.drawFittedText("Left-drag a part to move it (drop it on another plate to move it there) | drag empty space to orbit | right-drag or Shift-drag to pan | wheel zooms | Del deletes, Ctrl+D copies, R rotates 90 deg, A arranges",
                          10, 26, getWidth() - 20, 18, juce::Justification::left, 1);
     }
 private:
-    // Coordinate labels on the plate rims, the (0, 0) origin marker and the text of each plate's identification tab. The labels and the tab
-    // text are drawn in screen space from projected world points, so they follow the camera; none of it is scene geometry or export data.
-    void paintPlateAnnotations(juce::Graphics& g, const mfg::PrinterProfile& printer)
-    {
-        const auto& layout = owner.current;
-        const auto area = getLocalBounds().toFloat();
-        const auto steps = mfg::gridSteps(layout);
-        const auto scales = owner.plateScales();
-        for (size_t k = 0; k < layout.plates.size(); ++k)
-        {
-            const double scale = scales[k];
-            if (scale <= 0.0) continue;
-            const auto o = owner.plateOrigin((int) k); const float x0 = (float) o.first, y0 = (float) o.second;
-            // Zoomed in on a corner the plate is much bigger than the view; the labels and origin only need the plate to be on screen at a readable scale.
-            if (layout.showGrid && scale * printer.bedWidthMm >= 140.0)
-            {
-                juce::Point<float> originPoint;
-                if (owner.view.worldToScreen({ x0, y0, 0.0f }, originPoint))
-                {
-                    // Labels every major, reference or double-reference step: the first that leaves at least 44 px between labels. They sit on the rim, outside the printable surface.
-                    double step = 0.0; for (double candidate : { steps.majorMm, steps.referenceMm, 2.0 * steps.referenceMm }) if (candidate * scale >= 44.0) { step = candidate; break; }
-                    g.setFont(10.5f);
-                    if (step > 0.0)
-                    {
-                        g.setColour(juce::Colour(0xffd9e2c0).withAlpha(0.9f));
-                        for (double v = step; v <= printer.bedWidthMm + 1e-6; v += step)
-                        {
-                            juce::Point<float> at;
-                            if (owner.view.worldToScreen({ x0 + (float) v, y0 - 3.0f, kRimTop }, at) && area.contains(at)) g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x - 24.0f, at.y - 6.0f, 48.0f, 12.0f), juce::Justification::centred);
-                        }
-                        for (double v = step; v <= printer.bedDepthMm + 1e-6; v += step)
-                        {
-                            juce::Point<float> at;
-                            if (owner.view.worldToScreen({ x0 - 3.0f, y0 + (float) v, kRimTop }, at) && area.contains(at)) g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x - 50.0f, at.y - 6.0f, 48.0f, 12.0f), juce::Justification::centredRight);
-                        }
-                    }
-                    if (area.expanded(10.0f).contains(originPoint))
-                    {
-                        g.setColour(kAccent); g.fillEllipse(originPoint.x - 3.5f, originPoint.y - 3.5f, 7.0f, 7.0f);
-                        g.setFont(juce::Font(11.0f, juce::Font::bold)); g.drawText("(0, 0)", juce::Rectangle<float>(originPoint.x - 56.0f, originPoint.y + 3.0f, 52.0f, 13.0f), juce::Justification::centredRight);
-                    }
-                }
-            }
-            if (!layout.showCards) continue;
-            // The identification tab: its text lies on the tab's label face. Local text space (u along the text, v down the glyphs) maps onto the face
-            // with u = +Y and v = +X, so it reads along the tab; the three projected corners give the (perspective-approximating) transform.
-            std::vector<mfg::BuildSurface> storage; const auto* surface = mfg::surfaceOf(layout, layout.plates[k].id, printer, storage);
-            const auto t = tabGeometry(x0, y0, (float) printer.bedWidthMm, (float) printer.bedDepthMm);
-            juce::Point<float> p00, p10, p01;
-            if (!owner.view.worldToScreen({ t.labelX0, t.labelY0, t.labelTop }, p00) || !owner.view.worldToScreen({ t.labelX0, t.labelY1, t.labelTop }, p10) || !owner.view.worldToScreen({ t.labelX1, t.labelY0, t.labelTop }, p01)) continue;
-            const float length = t.labelY1 - t.labelY0, height = t.labelX1 - t.labelX0;
-            if (p01.getDistanceFrom(p00) < 7.0f) continue;   // too small to read
-            const auto transform = juce::AffineTransform::fromTargetPoints(0.0f, 0.0f, p00.x, p00.y, length, 0.0f, p10.x, p10.y, 0.0f, height, p01.x, p01.y);
-            if (transform.getDeterminant() <= 0.0f) continue;   // seen from below: the text would be mirrored
-            const auto text = plateDesignation(k, surface);
-            float size = height * 0.62f; const float natural = juce::Font(size, juce::Font::bold).getStringWidthFloat(text);
-            if (natural > length * 0.94f) size *= length * 0.94f / natural;
-            juce::Graphics::ScopedSaveState saved(g);
-            g.addTransform(transform); g.setColour(juce::Colour(0xff1d2429)); g.setFont(juce::Font(size, juce::Font::bold));
-            g.drawText(text, juce::Rectangle<float>(0.0f, 0.0f, length, height), juce::Justification::centred, false);
-        }
-    }
     CadLayoutWorkspace& owner;
 };
 
@@ -793,6 +801,7 @@ void CadLayoutWorkspace::refresh(bool forceScene)
     if (const auto* p = printer()) issues = mfg::evaluate(current, geometry, *p); else issues.clear();
     juce::String plateSig = current.printerId; for (const auto& p : current.plates) plateSig += "|" + p.id;
     if (const auto* p = printer()) plateSig += (current.showCards ? "|tab|" : "|notab|") + juce::String(p->bedWidthMm) + "x" + juce::String(p->bedDepthMm) + "x" + juce::String(p->excluded.size());
+    if (const auto* p = printer()) for (size_t k = 0; k < current.plates.size(); ++k) { std::vector<mfg::BuildSurface> storage; plateSig += "|" + plateDesignation(k, mfg::surfaceOf(current, current.plates[k].id, *p, storage)); }   // the tab lettering follows the surface
     juce::String partSig; for (const auto& p : current.parts) partSig += "|" + p.partId;
     const bool wasEmpty = scene == nullptr;
     if (forceScene || wasEmpty || plateSig != scenePlateSignature || partSig != scenePartSignature) { scenePlateSignature = plateSig; scenePartSignature = partSig; rebuildScene(); if (wasEmpty || forceScene) view.requestFit(0); }
@@ -824,7 +833,7 @@ void CadLayoutWorkspace::rebuildScene()
         }
         snapshot->meshes.push_back(cached->second);
     }
-    strips.clear();
+    strips.clear(); numbers.clear(); tabLabels.clear();
     const auto plan = gridPlan(); lastGridKey = gridKey();
     if (const auto* p = printer())
     {
@@ -845,6 +854,14 @@ void CadLayoutWorkspace::rebuildScene()
                 const auto t = tabGeometry(x0, y0, W, D);
                 snapshot->meshes.push_back(boxMesh(kTabPrefix + id, t.bodyX0, t.bodyY0, kBodyBottom, t.bodyX1, t.bodyY1, t.bodyTop));
                 snapshot->meshes.push_back(boxMesh(kLabelPrefix + id, t.labelX0, t.labelY0, t.bodyTop, t.labelX1, t.labelY1, t.labelTop));
+                // The lettering is engraved on the label face: it reads along +Y with the tops of the letters toward the plate.
+                std::vector<mfg::BuildSurface> storage; const auto text = plateDesignation(k, mfg::surfaceOf(current, id, *p, storage));
+                const float length = t.labelY1 - t.labelY0; float unit = 1.0f;
+                if (textWidth(text, unit) > length * 0.94f) unit *= length * 0.94f / textWidth(text, unit);
+                const float baseX = (t.labelX0 + t.labelX1) * 0.5f + 3.0f * unit, startY = t.labelY0 + (length - textWidth(text, unit)) * 0.5f;
+                CadMesh lettering; lettering.featureId = kTabTextPrefix + id;
+                addText(lettering, text, unit, juce::jmax(0.6f, 1.0f * unit), t.labelTop + 0.05f, 0.0f, 0.0f, [&](float u, float v) { return std::array<float, 2> { baseX - v, startY + u }; });
+                snapshot->meshes.push_back(std::move(lettering)); tabLabels.push_back(text);
             }
             // The graph paper: thin flat strips lying on the surface, in four tiers at slightly different heights so crossings never fight. They are part
             // of the scene, so parts occlude them, and they are clipped to the printable surface. Their width is about the same number of pixels at any zoom.
@@ -877,6 +894,19 @@ void CadLayoutWorkspace::rebuildScene()
                     }
                 };
                 lines(true, p->bedWidthMm); lines(false, p->bedDepthMm);
+                // Ticks and numbers on the bottom and left rims: one per centimetre (per inch in inches) when the grid shows its major lines, per 5 cm when only the reference lines show.
+                // The bottom edge counts from the origin to the right, the left edge from the origin upward, and the origin is numbered once (bottom edge).
+                CadMesh marks; marks.featureId = kRimPrefix + id;
+                const double labelStep = level >= 2 ? steps.majorMm : steps.referenceMm; const float zm = kRimTop + 0.08f, digit = 0.55f, stroke = 0.55f;
+                const auto identity = [](float u, float v) { return std::array<float, 2> { u, v }; };
+                for (int axis = 0; axis < 2; ++axis)
+                    for (long i = 0; i * labelStep <= (axis == 0 ? p->bedWidthMm : p->bedDepthMm) + 1e-6; ++i)
+                    {
+                        const double v = (double) i * labelStep; const long number = std::lround(v / steps.majorMm); const auto text = juce::String(number);
+                        if (axis == 0) { addQuad(marks, x0 + (float) v - 0.2f, y0 - 1.2f, x0 + (float) v + 0.2f, y0, zm); addText(marks, text, digit, stroke, zm, x0 + (float) v - textWidth(text, digit) * 0.5f, y0 - 5.2f, identity); numbers.push_back({ k, true, v, text }); }
+                        else if (i > 0) { addQuad(marks, x0 - 1.2f, y0 + (float) v - 0.2f, x0, y0 + (float) v + 0.2f, zm); addText(marks, text, digit, stroke, zm, x0 - 1.5f - textWidth(text, digit), y0 + (float) v - 1.65f, identity); numbers.push_back({ k, false, v, text }); }
+                    }
+                snapshot->meshes.push_back(std::move(marks));
                 for (int t = 1; t <= 5; ++t) if (!tiers[t].indices.empty()) snapshot->meshes.push_back(std::move(tiers[t]));
             }
             for (size_t z = 0; z < p->excluded.size(); ++z)
@@ -924,8 +954,10 @@ void CadLayoutWorkspace::updateColours()
         bases.push_back({ kFramePrefix + plate.id, juce::Colour(active ? 0xff5b6872 : 0xff3a434b) });
         bases.push_back({ kTabPrefix + plate.id, juce::Colour(active ? 0xff5b6872 : 0xff3a434b) });
         bases.push_back({ kLabelPrefix + plate.id, juce::Colour(0xffe9e4d2) });
+        bases.push_back({ kTabTextPrefix + plate.id, juce::Colour(0xff2b3036) });
+        bases.push_back({ kRimPrefix + plate.id, juce::Colour(0xffe6ecd0) });
         // The printed lines are the surface colour, lightened more for the stronger tiers; the X axis is red and the Y axis green.
-        const juce::Colour lines[6] { tint, tint.interpolatedWith(juce::Colours::white, 0.14f), tint.interpolatedWith(juce::Colours::white, 0.30f), tint.interpolatedWith(juce::Colour(0xfff2d77a), 0.38f), juce::Colour(0xffe5483f), juce::Colour(0xff4cc058) };
+        const juce::Colour lines[6] { tint, tint.interpolatedWith(juce::Colours::white, 0.30f), tint.interpolatedWith(juce::Colours::white, 0.50f), tint.interpolatedWith(juce::Colour(0xfff2d77a), 0.78f), juce::Colour(0xffe5483f), juce::Colour(0xff4cc058) };
         for (int t = 1; t <= 5; ++t) bases.push_back({ kGridPrefix + juce::String(t) + ":" + plate.id, lines[t] });
         if (p != nullptr) for (size_t z = 0; z < p->excluded.size(); ++z) bases.push_back({ kZonePrefix + plate.id + ":" + juce::String((int) z), juce::Colour(0xff8a3a34) });
     }
@@ -1137,7 +1169,7 @@ bool CadLayoutWorkspace::pressed(const juce::String& drawId, const juce::Modifie
 {
     dragDelta.reset(); pickedParts.clear();
     if (drawId.isEmpty()) { if (!mods.isCtrlDown()) { selected.clear(); updateColours(); updateControls(); updateGizmo(); } return false; }
-    for (const auto& prefix : { kPlatePrefix, kFramePrefix, kZonePrefix, kTabPrefix, kLabelPrefix, kGridPrefix })
+    for (const auto& prefix : { kPlatePrefix, kFramePrefix, kZonePrefix, kTabPrefix, kLabelPrefix, kTabTextPrefix, kRimPrefix, kGridPrefix })
         if (drawId.startsWith(prefix))
         {
             auto id = drawId.substring(prefix.length()); if (prefix == kZonePrefix) id = id.upToLastOccurrenceOf(":", false, false); else if (prefix == kGridPrefix) id = id.fromFirstOccurrenceOf(":", false, false);
@@ -1672,8 +1704,10 @@ public:
             [this] { return capture("plates-all"); },
             [this] { return toolbarChecks(); },
             [this] { return shotSurfaces(true); },
+            [this] { return tabTexts(); },
             [this] { return viewTop(); },
             [this] { return settled(); },
+            [this] { return topOrientation(); },
             [this] { return capture("plate-top"); },
             [this] { return viewIso(); },
             [this] { return settled(); },
@@ -1982,11 +2016,13 @@ private:
         if (bodyOk) for (size_t i = 0; i + 5 < bodies[0]->vertices.size(); i += 6) { minX = juce::jmin(minX, bodies[0]->vertices[i]); maxX = juce::jmax(maxX, bodies[0]->vertices[i]); }
         for (const auto* m : labels) for (size_t i = 0; i + 5 < m->vertices.size(); i += 6) labelMin = juce::jmin(labelMin, m->vertices[i]);
         check(bodyOk && minX < -5.0f && maxX > 261.0f && tabs.size() == 1 && labels.size() == 1 && labelMin > 256.0f, "each plate has a body larger than its printable surface and an identification tab outside it");
-        // The origin label and edge labels are drawn by the overlay; paint it and look for ink near the projected origin.
-        juce::Point<float> origin; const bool visible = workspace->viewport().worldToScreen({ 0.0f, 0.0f, 0.0f }, origin);
-        auto* overlay = workspace->overlayComponent(); const auto snap = overlay->createComponentSnapshot(overlay->getLocalBounds()); int ink = 0;
-        if (visible) for (int y = (int) origin.y - 10; y < (int) origin.y + 22; ++y) for (int x = (int) origin.x - 70; x < (int) origin.x + 10; ++x) if (snap.getBounds().contains(x, y) && snap.getPixelAt(x, y).getAlpha() > 0) ++ink;
-        check(visible && ink > 60, "the (0, 0) origin is marked and labelled next to the plate corner (" + juce::String(ink) + " painted pixels)");
+        // Numbers and ticks are engraved on the rim: 0..25 along the bottom edge, 1..25 up the left edge (the origin is numbered once), each at 10 mm times its value.
+        int bottom = 0, left = 0, zeroes = 0; bool aligned = true;
+        for (const auto& r : workspace->rimNumbers()) if (r.plate == 0) { (r.bottom ? bottom : left) += 1; if (r.text == "0") ++zeroes; aligned = aligned && std::abs(r.text.getDoubleValue() * 10.0 - r.position) < 1e-6; }
+        check(bottom == 26 && left == 25 && zeroes == 1 && aligned, "rim numbering: " + juce::String(bottom) + " numbers on the bottom edge, " + juce::String(left) + " on the left edge, one zero at the origin, each at 10 mm x its value");
+        bool onRim = true; int marks = 0;
+        for (const auto* m : meshesOf("rim:", plateId)) { ++marks; for (size_t i = 0; i + 5 < m->vertices.size(); i += 6) { const float x = m->vertices[i], y = m->vertices[i + 1], z = m->vertices[i + 2]; onRim = onRim && (x <= 1e-3f || y <= 1e-3f) && x >= -7.5f && y >= -7.5f && z > -0.4f && z < -0.2f; } }
+        check(marks == 1 && onRim, "the ticks and numbers are geometry on the bottom and left rim, outside the printable surface");
         savedVertical = (int) vertical.size();
         return true;
     }
@@ -2005,26 +2041,14 @@ private:
         check(countTier(vertical, 1) == 0 && (int) vertical.size() < savedVertical && !vertical.empty(), "zoomed out, the 1 mm lines drop away (" + juce::String((int) vertical.size()) + " vertical lines instead of " + juce::String(savedVertical) + ")");
         check(countTier(vertical, 3) >= 5, "zoomed out, the 50 mm reference lines remain");
         // Identification tabs: every plate has one in the scene, its text is drawn on the tab, outside the plate, and the toggle removes both.
-        auto* overlay = workspace->overlayComponent(); auto& view = workspace->viewport(); const auto& layout = workspace->layout();
+        const auto& layout = workspace->layout();
         int tabMeshes = 0; for (const auto& p : layout.plates) tabMeshes += (int) meshesOf("tab:", p.id).size();
         check(tabMeshes == (int) layout.plates.size(), "every plate has its own identification tab in the scene (" + juce::String(tabMeshes) + " tabs, " + juce::String((int) layout.plates.size()) + " plates)");
-        const auto withTabs = overlay->createComponentSnapshot(overlay->getLocalBounds());
+        int texts = 0; for (const auto& p : layout.plates) texts += (int) meshesOf("tabtext:", p.id).size();
         workspace->cardToggleButton().setToggleState(false, juce::dontSendNotification); workspace->cardToggleButton().onClick();
-        const auto without = overlay->createComponentSnapshot(overlay->getLocalBounds());
-        int tabsAfter = 0; for (const auto& p : workspace->layout().plates) tabsAfter += (int) meshesOf("tab:", p.id).size();
+        int tabsAfter = 0; for (const auto& p : workspace->layout().plates) tabsAfter += (int) (meshesOf("tab:", p.id).size() + meshesOf("tabtext:", p.id).size() + meshesOf("label:", p.id).size());
         workspace->cardToggleButton().setToggleState(true, juce::dontSendNotification); workspace->cardToggleButton().onClick();
-        std::vector<juce::Path> outlines;
-        for (size_t k = 0; k < layout.plates.size(); ++k)
-        {
-            const auto o = workspace->plateWorldOrigin((int) k); juce::Path outline; bool all = true; int i = 0;
-            for (const auto& c : { std::array<float, 3> { (float) o.first, (float) o.second, 0 }, { (float) o.first + 256, (float) o.second, 0 }, { (float) o.first + 256, (float) o.second + 256, 0 }, { (float) o.first, (float) o.second + 256, 0 } })
-            { juce::Point<float> sp; all = all && view.worldToScreen(c, sp); if (i++ == 0) outline.startNewSubPath(sp); else outline.lineTo(sp); }
-            outline.closeSubPath(); if (all) outlines.push_back(outline);
-        }
-        int differing = 0, insidePlate = 0;
-        for (int y = 0; y < withTabs.getHeight(); ++y) for (int x = 0; x < withTabs.getWidth(); ++x)
-            if (withTabs.getPixelAt(x, y) != without.getPixelAt(x, y)) { ++differing; for (const auto& r : outlines) if (r.contains((float) x, (float) y)) { ++insidePlate; break; } }
-        check(tabsAfter == 0 && differing > 100 && insidePlate == 0, "the tab text is drawn on the tabs, outside the plates, and the toggle removes tabs and text (" + juce::String(differing) + " text pixels, " + juce::String(insidePlate) + " inside a plate outline, " + juce::String(tabsAfter) + " tabs left)");
+        check(texts == (int) layout.plates.size() && tabsAfter == 0, "every tab carries its engraved lettering as geometry, and the toggle removes tab, label face and lettering (" + juce::String(texts) + " lettering meshes, " + juce::String(tabsAfter) + " left after hiding)");
         check(workspace->layout().showCards, "the tab toggle restored");
         return true;
     }
@@ -2067,6 +2091,31 @@ private:
             return true;
         }
         check(service->document().setManufacturingLayout(shotLayout, e), "the layout is restored after the screenshots: " + e);
+        return true;
+    }
+    // The tab text follows the plate's actual surface, and changes when the surface changes.
+    juce::String dash() const { return juce::String::charToString((juce::juce_wchar) 0x2014); }
+    bool tabTexts()
+    {
+        const auto expected = juce::StringArray { "PLATE 01 " + dash() + " TEXTURED PEI", "PLATE 02 " + dash() + " SMOOTH PEI", "PLATE 03 " + dash() + " ENGINEERING PLATE" };
+        const auto& t = workspace->tabTexts();
+        if (!poll([&] { return t.size() >= 3 && t[0] == expected[0] && t[1] == expected[1] && t[2] == expected[2]; }, "the tab lettering to follow the plate surfaces")) return false;
+        check(true, "tab lettering follows the selected surfaces: " + t[0] + " | " + t[1] + " | " + t[2]);
+        // Change plate 1's surface through the selector: the lettering updates; then put it back.
+        auto& box = workspace->surfaceSelector(); int engineering = 0, textured = 0;
+        for (int i = 0; i < box.getNumItems(); ++i) { if (box.getItemText(i) == "Engineering Plate") engineering = box.getItemId(i); if (box.getItemText(i) == "Textured PEI Plate") textured = box.getItemId(i); }
+        workspace->focusPlate(0); box.setSelectedId(engineering, juce::sendNotificationSync);
+        const bool changed = workspace->tabTexts().size() >= 1 && workspace->tabTexts()[0] == "PLATE 01 " + dash() + " ENGINEERING PLATE";
+        box.setSelectedId(textured, juce::sendNotificationSync);
+        check(changed && workspace->tabTexts()[0] == expected[0], "changing the plate type updates the tab lettering at once (and back)");
+        return true;
+    }
+    bool topOrientation()
+    {
+        // Verified against the real layout coordinates: in top view the origin is the bottom-left printable corner, X grows to the right and Y upward.
+        juce::Point<float> o, x, y; auto& v = workspace->viewport();
+        const bool ok = v.worldToScreen({ 0, 0, 0 }, o) && v.worldToScreen({ 100, 0, 0 }, x) && v.worldToScreen({ 0, 100, 0 }, y);
+        check(ok && x.x > o.x + 10.0f && std::abs(x.y - o.y) < 3.0f && y.y < o.y - 10.0f && std::abs(y.x - o.x) < 3.0f, "top view: (0, 0) is the bottom-left corner, X increases to the right and Y upward");
         return true;
     }
     bool viewTop() { workspace->focusPlate(0); workspace->viewport().setStandardView("top"); stillTicks = 0; lastCamera = {}; return true; }

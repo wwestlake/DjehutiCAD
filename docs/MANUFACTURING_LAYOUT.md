@@ -157,3 +157,10 @@ Not covered: native mouse input (the pointer events are delivered to the viewpor
 - **Identification tab.** A tab per plate reads `PLATE 01 - TEXTURED PEI` (or `SURFACE NOT SET`), taken from the plate's surface. The tab is a mesh, its text lies on its label face; neither is exported. The "Plate tab" toggle replaces the earlier floating information card.
 - **Toolbar.** One grouped icon toolbar (plate, arrangement, objects, view, manufacturing) built from the same icon buttons as the CAD toolbars. Each icon drives the existing command and mirrors its enabled state; Grid, Tab and Snap show active state. The printer and surface selectors live in the plate group.
 - Nothing above is part of the layout geometry or of the 3MF export.
+
+### Grid contrast, rim numbering and engraved tab lettering
+
+- The printing surface is about 12% darker; the 1 mm, 10 mm and 50 mm lines are brighter in that order, axes stay red (X) and green (Y).
+- Ticks and numbers are engraved on the bottom and left rims as plate geometry (a small stroke font): 0, 1, 2, ... per 10 mm along the bottom edge (left to right) and 1, 2, ... up the left edge (the origin is numbered once). Zoomed far out they step to every 50 mm; in inches they count inches. Verified: the layout origin is the bottom-left printable corner in top view, X right, Y up, so nothing about placement or export changed.
+- The tab text (`PLATE 01 - TEXTURED PEI`) is engraved on the tab's label face in the same way and is rebuilt when the plate's surface changes. "PEI" names drop the word PLATE; other names keep it (`ENGINEERING PLATE`).
+- The earlier screen-space edge labels, origin marker and tab text were removed.
