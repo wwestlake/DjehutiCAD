@@ -1,11 +1,24 @@
 #include "CadMaterialsManager.h"
 #include "CadWorkspacePanel.h"
 #include <cmath>
+#include <algorithm>
 #include <cstdlib>
 
 namespace
 {
 using namespace djehuti::cad;
+// Optional printed-polymer properties: draft/API key, stored property key, label. Blank stays unspecified.
+struct ExtraNumber { const char* key; const char* property; const char* label; };
+const ExtraNumber extraNumbers[] {
+    { "elongationAtBreakPercent", "elongationAtBreak", "Elongation at break (%)" }, { "shoreAHardness", "shoreAHardness", "Shore A hardness" }, { "shoreDHardness", "shoreDHardness", "Shore D hardness" },
+    { "heatDeflectionTempC", "heatDeflectionTemperature", "Heat deflection temperature (degC)" }, { "glassTransitionTempC", "glassTransitionTemperature", "Glass transition (degC)" },
+    { "meltingTempC", "meltingTemperature", "Melting temperature, low (degC)" }, { "meltingTempMaxC", "meltingTemperatureMax", "Melting temperature, high (degC)" },
+    { "thermalConductivityWPerMK", "thermalConductivity", "Thermal conductivity (W/(m*K))" }, { "thermalExpansionPerMK", "thermalExpansion", "Thermal expansion (1e-6/K)" }, { "shrinkagePercent", "shrinkage", "Shrinkage (%)" },
+    { "nozzleTempMinC", "nozzleTemperatureMin", "Nozzle temperature min (degC)" }, { "nozzleTempMaxC", "nozzleTemperatureMax", "Nozzle temperature max (degC)" },
+    { "bedTempMinC", "bedTemperatureMin", "Bed temperature min (degC)" }, { "bedTempMaxC", "bedTemperatureMax", "Bed temperature max (degC)" },
+};
+const char* const extraTexts[] { "grade", "manufacturer", "product", "moistureSensitivity", "abrasiveness", "dataStatus" };
+
 class TextField final : public juce::TextPropertyComponent
 {
 public:
@@ -103,10 +116,16 @@ public:
             juce::FileOutputStream output(folder.getChildFile(filename));
             check(output.openedOk() && juce::PNGImageFormat().writeImageToStream(image, output), juce::String("Render ") + filename);
         };
-        search.setText("PETG",true);
+        search.setText("Method PETG",true);
         reload();
         check(rows.size()==1&&rows[0]["id"].toString()=="mat-research-mat-010"&&current()["model"]=="referenceOnly",
               "Material search finds the researched PETG reference and its incomplete model (rows="+juce::String(rows.size())+", selected="+selected+")");
+        search.setText("TPU 95A",true);reload();
+        check(rows.size()==1&&current()["family"].toString()=="TPU (flexible)"&&(double)current()["properties"]["shoreAHardness"]["value"]==95.0&&current()["dataStatus"].toString()=="reference","Search finds TPU 95A as its own entry with Shore hardness and reference data status");
+        search.setText("nylon",true);reload();const auto nylonRows=rows.size();
+        search.setText("polycarbonate",true);reload();const auto pcRows=rows.size();
+        search.setText("PETG",true);reload();
+        check(nylonRows>=8&&pcRows>=2&&rows.size()>=10,"Common names (Nylon, Polycarbonate, PETG) find the library entries (nylon="+juce::String(nylonRows)+", polycarbonate="+juce::String(pcRows)+", PETG="+juce::String(rows.size())+")");
         search.setText(juce::String(),true);
         reload();
         check(scope.getText() == "Application catalog" && material() && !edit.isEnabled() && duplicate.isEnabled(), "Bundled references are inspectable and read-only");
@@ -196,7 +215,8 @@ private:
         g.setColour(juce::Colours::white); g.setFont(14.0f); g.drawFittedText(row["name"].toString(),8,3,width-16,23,juce::Justification::centredLeft,1);
         g.setColour(juce::Colour(0xffaac0d1));g.setFont(11.0f);
         const auto origin=catalog()?((bool)row["bundled"]?"Bundled / read-only":"User catalog"):"Document snapshot";
-        const auto family=material()?row["family"].toString():juce::String();
+        auto family=material()?row["family"].toString():juce::String();
+        if(material()&&row["manufacturer"].toString().isNotEmpty())family+=" / "+row["manufacturer"].toString();
         g.drawText(juce::String(origin)+(family.isNotEmpty()?"  |  "+family:juce::String())+"  |  rev "+row["revision"].toString(),8,26,width-16,height-28,juce::Justification::centredLeft);
     }
     void selectedRowsChanged(int index) override
@@ -218,13 +238,17 @@ private:
         }
         else if(material())for(const auto& m:service->document().materialsData().materials)rows.add(matl::materialToJson(m));
         else for(const auto& s:service->document().stocksData().stocks)rows.add(stock::toJson(s));
-        const auto query=search.getText().trim();
-        if(query.isNotEmpty())
+        const auto query=juce::StringArray::fromTokens(search.getText().trim()," ",{});
+        if(!query.isEmpty())
             for(int i=rows.size()-1;i>=0;--i)
             {
                 const auto& row=rows.getReference(i);
-                if(!(row["name"].toString()+" "+row["family"].toString()+" "+row["specification"].toString()+" "+row["condition"].toString()+" "+row["source"].toString()).containsIgnoreCase(query))rows.remove(i);
+                const auto haystack=row["name"].toString()+" "+row["family"].toString()+" "+row["specification"].toString()+" "+row["condition"].toString()+" "+row["source"].toString()+" "+row["grade"].toString()+" "+row["manufacturer"].toString()+" "+row["product"].toString();
+                bool all=true;for(const auto& word:query)all=all&&haystack.containsIgnoreCase(word);   // every word must appear: "nylon cf" narrows
+                if(!all)rows.remove(i);
             }
+        if(material())   // browse by family, then grade (name); stable so equal rows keep catalog order
+            std::stable_sort(rows.begin(),rows.end(),[](const juce::var& a,const juce::var& b){const auto fa=a["family"].toString(),fb=b["family"].toString();return fa==fb?a["name"].toString().compareNatural(b["name"].toString())<0:fa.compareNatural(fb)<0;});
         if(rowIndex()<0)selected=rows.isEmpty()?juce::String():rows[0]["id"].toString();
         list.updateContent();list.selectRow(rowIndex());showRow();updateSummary();
         shownRevision=service->document().revision();shownDocument=service->document().documentInstance();
@@ -242,6 +266,8 @@ private:
         {
             draft["model"] = value.getProperty("model", "isotropic").toString();
             for(auto key:{"name","family","specification","condition","source","note"})draft[key]=value[key].toString();
+            for(auto key:extraTexts)draft[key]=value[key].toString();
+            for(const auto& e:extraNumbers)draft[e.key]=value["properties"][e.property]["value"].toString();
             for(auto pair:{std::pair<const char*,const char*>{"densityKgPerM3","density"},{"youngsModulusMPa","youngsModulus"},{"poissonsRatio","poissonsRatio"},{"yieldStrengthMPa","yieldStrength"},{"tensileStrengthMPa","tensileStrength"}})
                 draft[pair.first]=value["properties"][pair.second]["value"].toString();
         }
@@ -262,7 +288,12 @@ private:
         {
             fields.add(new ChoiceField("Material model", draft["model"], {"Isotropic elastic", "Density only (no structural properties)", "Reference only (incomplete properties)"}, {"isotropic", "densityOnly", "referenceOnly"}));
             text("family","Material family");text("specification","Alloy / specification");text("condition","Condition / temper");
+            text("grade","Grade / variant");text("manufacturer","Manufacturer (blank for generic)");text("product","Manufacturer product designation");
+            fields.add(new ChoiceField("Property data status",draft["dataStatus"],{"Unspecified","Reference (representative / typical)","Manufacturer certified"},{"","reference","manufacturerCertified"}));
             text("densityKgPerM3","Density (kg/m^3)");text("youngsModulusMPa","Young's modulus (MPa)");text("poissonsRatio","Poisson's ratio");text("yieldStrengthMPa","Yield strength (MPa)");text("tensileStrengthMPa","Tensile strength (MPa)");
+            for(const auto& e:extraNumbers)text(e.key,e.label);
+            fields.add(new ChoiceField("Moisture sensitivity",draft["moistureSensitivity"],{"Unspecified","Low","Moderate","High"},{"","low","moderate","high"}));
+            fields.add(new ChoiceField("Abrasiveness",draft["abrasiveness"],{"Unspecified","None","Low","Moderate","High"},{"","none","low","moderate","high"}));
         }
         else
         {
@@ -294,7 +325,8 @@ private:
     bool definition(juce::var& result,juce::String& error)
     {
         result=object();auto* o=result.getDynamicObject();
-        const juce::StringArray numbers=material()?juce::StringArray{"densityKgPerM3","youngsModulusMPa","poissonsRatio","yieldStrengthMPa","tensileStrengthMPa"}:juce::StringArray{"thicknessMm","finishedThicknessMm","sheetWidthMm","sheetLengthMm","insideRadiusMm","kFactor"};
+        juce::StringArray numbers=material()?juce::StringArray{"densityKgPerM3","youngsModulusMPa","poissonsRatio","yieldStrengthMPa","tensileStrengthMPa"}:juce::StringArray{"thicknessMm","finishedThicknessMm","sheetWidthMm","sheetLengthMm","insideRadiusMm","kFactor"};
+        if(material())for(const auto& e:extraNumbers)numbers.add(e.key);
         juce::Array<juce::var> clear;
         for(const auto& [key,value]:draft)
         {

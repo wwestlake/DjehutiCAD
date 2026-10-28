@@ -22,7 +22,7 @@ model-tree context menu open the dialog.
 **Rules.** `parts` omitted exports the visible model; ids are bodies or instances (a body with instances is replaced by
 them). `overwrite` must be true to replace files. `quality` low/standard/fine, or `custom` with `chordal_mm` (0.001 to 1)
 and `angular_deg` (0.5 to 45). Sizes in results are always mm. DjehutiCAD has no colours, so none are written; the
-document material name is exported as the material name. Meshes must be closed and consistently oriented or the export
+document material name is exported where the format has materials: 3MF `basematerials` (+ pid per object), STEP material (name + density), OBJ/MTL, glTF. STL and PLY carry none. Slicers may still ignore 3MF materials and use their own filament. Meshes must be closed and consistently oriented or the export
 stops and names the part. Cancelled or failed exports leave existing files untouched.
 
 **Choose axes by destination.** Blender OBJ importer and glTF consumers are Y up; slicers are Z up. glTF forces Y up and

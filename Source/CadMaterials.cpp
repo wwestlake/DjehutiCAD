@@ -39,6 +39,25 @@ const PropertySlot slots[] {
     { "tensileStrength", "MPa", &CadMaterial::tensileStrengthMPa },
     { "compressiveStrength", "MPa", &CadMaterial::compressiveStrengthMPa },
     { "shearStrength", "MPa", &CadMaterial::shearStrengthMPa },
+    { "elongationAtBreak", "%", &CadMaterial::elongationAtBreakPercent },
+    { "shoreAHardness", "Shore A", &CadMaterial::shoreAHardness },
+    { "shoreDHardness", "Shore D", &CadMaterial::shoreDHardness },
+    { "heatDeflectionTemperature", "degC", &CadMaterial::heatDeflectionTempC },
+    { "glassTransitionTemperature", "degC", &CadMaterial::glassTransitionTempC },
+    { "meltingTemperature", "degC", &CadMaterial::meltingTempC },
+    { "meltingTemperatureMax", "degC", &CadMaterial::meltingTempMaxC },
+    { "thermalConductivity", "W/(m*K)", &CadMaterial::thermalConductivityWPerMK },
+    { "thermalExpansion", "1e-6/K", &CadMaterial::thermalExpansionPerMK },
+    { "shrinkage", "%", &CadMaterial::shrinkagePercent },
+    { "nozzleTemperatureMin", "degC", &CadMaterial::nozzleTempMinC },
+    { "nozzleTemperatureMax", "degC", &CadMaterial::nozzleTempMaxC },
+    { "bedTemperatureMin", "degC", &CadMaterial::bedTempMinC },
+    { "bedTemperatureMax", "degC", &CadMaterial::bedTempMaxC },
+};
+struct TextSlot { const char* key; juce::String CadMaterial::* member; };
+const TextSlot textSlots[] {
+    { "grade", &CadMaterial::grade }, { "manufacturer", &CadMaterial::manufacturer }, { "product", &CadMaterial::product },
+    { "moistureSensitivity", &CadMaterial::moistureSensitivity }, { "abrasiveness", &CadMaterial::abrasiveness }, { "dataStatus", &CadMaterial::dataStatus },
 };
 bool isNumber(const juce::var& v) { return v.isInt() || v.isInt64() || v.isDouble(); }
 }
@@ -77,6 +96,20 @@ bool validateMaterial(const CadMaterial& m, juce::String& error)
     if (m.tensileStrengthMPa && *m.tensileStrengthMPa <= 0.0) { error = label + ": tensile strength must be greater than 0 MPa when specified."; return false; }
     if (m.compressiveStrengthMPa && *m.compressiveStrengthMPa <= 0.0) { error = label + ": compressive strength must be greater than 0 MPa when specified."; return false; }
     if (m.shearStrengthMPa && *m.shearStrengthMPa <= 0.0) { error = label + ": shear strength must be greater than 0 MPa when specified."; return false; }
+    if (m.elongationAtBreakPercent && *m.elongationAtBreakPercent <= 0.0) { error = label + ": elongation at break must be greater than 0 % when specified."; return false; }
+    for (const auto* shore : { &m.shoreAHardness, &m.shoreDHardness })
+        if (*shore && !(**shore > 0.0 && **shore <= 100.0)) { error = label + ": Shore hardness must lie in (0, 100] when specified."; return false; }
+    if (m.thermalConductivityWPerMK && *m.thermalConductivityWPerMK <= 0.0) { error = label + ": thermal conductivity must be greater than 0 W/(m*K) when specified."; return false; }
+    if (m.thermalExpansionPerMK && *m.thermalExpansionPerMK <= 0.0) { error = label + ": thermal expansion must be greater than 0 when specified."; return false; }
+    if (m.shrinkagePercent && !(*m.shrinkagePercent >= 0.0 && *m.shrinkagePercent <= 30.0)) { error = label + ": shrinkage must lie in 0..30 % when specified."; return false; }
+    for (const auto* t : { &m.heatDeflectionTempC, &m.glassTransitionTempC, &m.meltingTempC, &m.meltingTempMaxC, &m.nozzleTempMinC, &m.nozzleTempMaxC, &m.bedTempMinC, &m.bedTempMaxC })
+        if (*t && !(**t > -273.15 && **t < 1500.0)) { error = label + ": temperatures must be physically admissible (above absolute zero, below 1500 degC)."; return false; }
+    if (m.meltingTempC && m.meltingTempMaxC && *m.meltingTempMaxC < *m.meltingTempC) { error = label + ": the upper melting temperature is below the lower one."; return false; }
+    if (m.nozzleTempMinC && m.nozzleTempMaxC && *m.nozzleTempMaxC < *m.nozzleTempMinC) { error = label + ": the maximum nozzle temperature is below the minimum."; return false; }
+    if (m.bedTempMinC && m.bedTempMaxC && *m.bedTempMaxC < *m.bedTempMinC) { error = label + ": the maximum bed temperature is below the minimum."; return false; }
+    if (!juce::StringArray { "", "low", "moderate", "high" }.contains(m.moistureSensitivity)) { error = label + ": moisture sensitivity must be low, moderate or high."; return false; }
+    if (!juce::StringArray { "", "none", "low", "moderate", "high" }.contains(m.abrasiveness)) { error = label + ": abrasiveness must be none, low, moderate or high."; return false; }
+    if (!juce::StringArray { "", "reference", "manufacturerCertified" }.contains(m.dataStatus)) { error = label + ": data status must be reference or manufacturerCertified."; return false; }
     if (m.revision < 1) { error = label + ": revision must be 1 or greater."; return false; }
     if (m.catalogRevision < 0 || (m.catalogId.isEmpty() != (m.catalogRevision == 0))) { error = label + ": invalid catalog provenance."; return false; }
     return true;
@@ -115,6 +148,7 @@ juce::var materialToJson(const CadMaterial& m)
     o->setProperty("properties", juce::var(properties));
     if (m.note.isNotEmpty()) o->setProperty("note", m.note);
     o->setProperty("family", m.family); o->setProperty("specification", m.specification); o->setProperty("condition", m.condition); o->setProperty("source", m.source);
+    for (const auto& t : textSlots) if ((m.*(t.member)).isNotEmpty()) o->setProperty(t.key, m.*(t.member));
     if (m.catalogId.isNotEmpty()) { o->setProperty("catalogId", m.catalogId); o->setProperty("catalogRevision", m.catalogRevision); }
     return juce::var(o);
 }
@@ -129,6 +163,7 @@ bool materialFromJson(const juce::var& json, CadMaterial& m, juce::String& error
     m.family = o->getProperty("family").toString(); m.specification = o->getProperty("specification").toString();
     m.condition = o->getProperty("condition").toString(); m.source = o->getProperty("source").toString();
     m.catalogId = o->getProperty("catalogId").toString(); m.catalogRevision = (int) o->getProperty("catalogRevision");
+    for (const auto& t : textSlots) m.*(t.member) = o->getProperty(t.key).toString();
     if (auto* properties = o->getProperty("properties").getDynamicObject())
         for (const auto& entry : properties->getProperties())
         {
@@ -199,7 +234,14 @@ bool matl::readArgs(const juce::var& args, CadMaterial& m, juce::String& error)
     const Field fields[] { { "densityKgPerM3", &CadMaterial::densityKgPerM3, "density" }, { "youngsModulusMPa", &CadMaterial::youngsModulusMPa, "youngsModulus" },
                            { "poissonsRatio", &CadMaterial::poissonsRatio, "poissonsRatio" }, { "yieldStrengthMPa", &CadMaterial::yieldStrengthMPa, "yieldStrength" },
                            { "shearModulusMPa", &CadMaterial::shearModulusMPa, "shearModulus" }, { "tensileStrengthMPa", &CadMaterial::tensileStrengthMPa, "tensileStrength" },
-                           { "compressiveStrengthMPa", &CadMaterial::compressiveStrengthMPa, "compressiveStrength" }, { "shearStrengthMPa", &CadMaterial::shearStrengthMPa, "shearStrength" } };
+                           { "compressiveStrengthMPa", &CadMaterial::compressiveStrengthMPa, "compressiveStrength" }, { "shearStrengthMPa", &CadMaterial::shearStrengthMPa, "shearStrength" },
+                           { "elongationAtBreakPercent", &CadMaterial::elongationAtBreakPercent, "elongationAtBreak" }, { "shoreAHardness", &CadMaterial::shoreAHardness, "shoreAHardness" },
+                           { "shoreDHardness", &CadMaterial::shoreDHardness, "shoreDHardness" }, { "heatDeflectionTempC", &CadMaterial::heatDeflectionTempC, "heatDeflectionTemperature" },
+                           { "glassTransitionTempC", &CadMaterial::glassTransitionTempC, "glassTransitionTemperature" }, { "meltingTempC", &CadMaterial::meltingTempC, "meltingTemperature" },
+                           { "meltingTempMaxC", &CadMaterial::meltingTempMaxC, "meltingTemperatureMax" }, { "thermalConductivityWPerMK", &CadMaterial::thermalConductivityWPerMK, "thermalConductivity" },
+                           { "thermalExpansionPerMK", &CadMaterial::thermalExpansionPerMK, "thermalExpansion" }, { "shrinkagePercent", &CadMaterial::shrinkagePercent, "shrinkage" },
+                           { "nozzleTempMinC", &CadMaterial::nozzleTempMinC, "nozzleTemperatureMin" }, { "nozzleTempMaxC", &CadMaterial::nozzleTempMaxC, "nozzleTemperatureMax" },
+                           { "bedTempMinC", &CadMaterial::bedTempMinC, "bedTemperatureMin" }, { "bedTempMaxC", &CadMaterial::bedTempMaxC, "bedTemperatureMax" } };
     if (args.hasProperty("name")) m.name = args.getProperty("name", "").toString().trim();
     if (args.hasProperty("model")) m.model = args.getProperty("model", "").toString();
     if (args.hasProperty("note")) m.note = args.getProperty("note", "").toString();
@@ -207,6 +249,7 @@ bool matl::readArgs(const juce::var& args, CadMaterial& m, juce::String& error)
     if (args.hasProperty("specification")) m.specification = args["specification"].toString().trim();
     if (args.hasProperty("condition")) m.condition = args["condition"].toString().trim();
     if (args.hasProperty("source")) m.source = args["source"].toString().trim();
+    for (const auto& t : textSlots) if (args.hasProperty(t.key)) m.*(t.member) = args[t.key].toString().trim();
     for (const auto& f : fields)
         if (args.hasProperty(f.key))
         {

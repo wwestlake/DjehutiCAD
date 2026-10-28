@@ -25,7 +25,9 @@
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <XCAFApp_Application.hxx>
+#include <TCollection_HAsciiString.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_MaterialTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
 #include "lib3mf_implicit.hpp"
@@ -342,11 +344,15 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
     const auto& mechanics = document.mechanicsData();
     std::set<juce::String> instanced;
     for (const auto& instance : mechanics.instances) if (document.find(instance.featureId) != nullptr) instanced.insert(instance.featureId);
-    const auto materialNameFor = [&](const juce::String& featureId) -> juce::String
+    const auto materialFor = [&](const juce::String& featureId) -> const CadMaterial*
     {
         const auto& materials = document.materialsData();
         const auto* assignment = materials.assignmentFor(featureId);
-        const auto* material = assignment != nullptr ? materials.find(assignment->materialId) : nullptr;
+        return assignment != nullptr ? materials.find(assignment->materialId) : nullptr;
+    };
+    const auto materialNameFor = [&](const juce::String& featureId) -> juce::String
+    {
+        const auto* material = materialFor(featureId);
         return material != nullptr ? material->name : juce::String();
     };
     const auto addSource = [&](const CadFeature& feature)
@@ -364,6 +370,7 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
         part.id = instance.id; part.name = instance.name; part.sourceId = feature->id; part.instance = true;
         part.placement = document.instanceShapeTransform(feature->id, instance.placement.toTrsf());   // reference configuration
         part.materialName = materialNameFor(feature->id);
+        if (const auto* material = materialFor(feature->id)) part.materialDensityKgPerM3 = material->densityKgPerM3;
         out.parts.push_back(part);
         return true;
     };
@@ -373,6 +380,7 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
         CadExportPart part;
         part.id = feature.id; part.name = feature.name; part.sourceId = feature.id;   // shape already carries its placement
         part.materialName = materialNameFor(feature.id);
+        if (const auto* material = materialFor(feature.id)) part.materialDensityKgPerM3 = material->densityKgPerM3;
         out.parts.push_back(part);
     };
 
@@ -638,6 +646,10 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             auto metadata = model->GetMetaDataGroup();
             metadata->AddMetaData("", "Title", plan.assemblyName.toStdString(), "string", false);
             metadata->AddMetaData("", "Application", "DjehutiCAD", "string", false);
+            // Material identity: one core-spec basematerials group, one entry per distinct document material name, referenced by each
+            // object's pid/pindex. The colour is required by the specification; it is the neutral placeholder grey used for OBJ/glTF, never a filament colour.
+            Lib3MF::PBaseMaterialGroup materialGroup;
+            std::map<juce::String, Lib3MF_uint32> materialIndex;
             for (const auto& part : plan.parts)
             {
                 // Vertices in the source body's coordinates; the build item transform carries the placement once.
@@ -651,6 +663,13 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
                 object->SetPartNumber(part.id.toStdString());
                 object->SetGeometry(vertices, triangles);
                 if (!object->IsManifoldAndOriented()) return fail(part.name + ": lib3mf reports the mesh is not manifold and oriented.");
+                if (part.materialName.isNotEmpty())
+                {
+                    if (!materialGroup) materialGroup = model->AddBaseMaterialGroup();
+                    auto found = materialIndex.find(part.materialName);
+                    if (found == materialIndex.end()) found = materialIndex.emplace(part.materialName, materialGroup->AddMaterial(part.materialName.toStdString(), wrapper->RGBAToColor(204, 204, 204, 255))).first;
+                    object->SetObjectLevelProperty(materialGroup->GetResourceID(), found->second);
+                }
                 Lib3MF::sTransform transform {};
                 for (int axis = 0; axis < 3; ++axis)
                     for (int c = 0; c < 3; ++c) transform.m_Fields[axis][c] = toSingle(part.placement.Value(c + 1, axis + 1));
@@ -658,6 +677,8 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
                 auto item = model->AddBuildItem(object.get(), transform);
                 item->SetPartNumber(part.id.toStdString());
             }
+            if (materialGroup)
+                result.warnings.add("3MF records each part's DjehutiCAD material by name (standard basematerials, neutral placeholder colour). Slicers are not required to map it to a filament: check the filament of every object after import.");
             model->QueryWriter("3mf")->WriteToFile(temporaries[0].getFullPathName().toStdString());
         }
         else if (format == CadExportFormat::obj)
@@ -693,6 +714,23 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             const auto shapes = XCAFDoc_DocumentTool::ShapeTool(xdoc->Main());
             std::map<juce::String, TDF_Label> products;
             for (const auto& source : plan.sources) { const auto label = shapes->AddShape(source.shape, Standard_False); TDataStd_Name::Set(label, extended(source.name)); products[source.id] = label; }
+            // Document materials travel as STEP material properties (name, plus density only when the material specifies one).
+            // The material belongs to the source body, which all of its instances share.
+            const auto materials = XCAFDoc_DocumentTool::MaterialTool(xdoc->Main());
+            bool stepMaterials = false;
+            std::set<juce::String> materialised;
+            for (const auto& part : plan.parts)
+            {
+                if (part.materialName.isEmpty() || !part.materialDensityKgPerM3) continue;
+                const auto product = products[part.sourceId];
+                if (!materialised.insert(part.sourceId).second) continue;
+                materials->SetMaterial(product, new TCollection_HAsciiString(part.materialName.toRawUTF8()), new TCollection_HAsciiString("DjehutiCAD document material"),
+                                       *part.materialDensityKgPerM3, new TCollection_HAsciiString("density"), new TCollection_HAsciiString("KG/CUBIC METRE"));
+                stepMaterials = true;
+            }
+            if (!stepMaterials)
+                for (const auto& part : plan.parts)
+                    if (part.materialName.isNotEmpty() && !part.materialDensityKgPerM3) { result.warnings.add("STEP stores a material together with its density; " + part.materialName + " has no density, so its material is not written to the STEP file."); break; }
             if (plan.parts.size() > 1 || plan.parts.front().instance)
             {
                 const auto root = shapes->NewShape();

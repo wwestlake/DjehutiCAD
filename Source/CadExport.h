@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <JuceHeader.h>
 #include <TopoDS_Shape.hxx>
 #include <gp_Trsf.hxx>
@@ -43,6 +45,7 @@ struct CadExportPart
 {
     juce::String id, name, sourceId;
     juce::String materialName;    // document material assigned to the source body; empty when none
+    std::optional<double> materialDensityKgPerM3;   // that material's density when specified; never defaulted
     bool instance = false;
     gp_Trsf placement;
     double min[3] {}, max[3] {};   // placed bounds, mm

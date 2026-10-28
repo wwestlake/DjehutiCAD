@@ -72,11 +72,22 @@ constraints, joints or simulation behaviour.
 ## Colours and materials
 
 DjehutiCAD stores no display colour, so no format carries one. The document material assigned to a body (for
-example "PETG") is exported by name where the format has materials: OBJ/MTL `newmtl` and `usemtl`, glTF material
-`name` (and node `extras.material`). Unassigned parts use `Default`. Every material is neutral grey so that
-importers do not receive invented colours. 3MF carries no materials from DjehutiCAD on purpose: slicers assign
-filaments and would treat an invented base material as one. STL, PLY and STEP carry no material information
-from the document.
+example "PETG - Standard" or "TPU 95A") is its *identity*: it is exported by name wherever the format has a place for
+it, and never as a printer profile or filament.
+
+| Format | Material information |
+|---|---|
+| 3MF | Standard 3MF core-spec `basematerials` group: one entry per distinct material name, referenced by each object's `pid`/`pindex`. Every entry carries the same neutral placeholder grey, because the specification requires a colour. Unassigned parts have no association. |
+| STEP | XCAF material per source body (STEP material name and density). Written only when the material has a density; otherwise a warning says the material was not written. Shared by all instances of the body. |
+| OBJ | `.mtl` `newmtl` / `usemtl` with the material name (neutral grey). |
+| glTF / GLB | material `name` (and node `extras.material`), neutral grey. |
+| STL, PLY | none: the formats cannot carry it. |
+
+**Slicer limits.** Valid material data does not guarantee that a slicer maps it to a filament. Bambu Studio and
+OrcaSlicer choose filaments from their own project metadata (Bambu `Metadata/project_settings.config` and per-object
+`Metadata/model_settings.config`), which is printer- and spool-specific and is not written. The 3MF `basematerials` are
+standard, so any compliant reader recovers each object's material name, but a slicer may ignore them and use its default
+filament; verify the filament of every object after import. Bambu Studio is not part of the automated check.
 
 ## Mesh quality (all mesh formats)
 

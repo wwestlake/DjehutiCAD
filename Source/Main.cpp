@@ -40,6 +40,8 @@ namespace djehuti::cad { bool runCadGearCheck(juce::var&); bool runCadStockCheck
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <XCAFApp_Application.hxx>
+#include <TCollection_HAsciiString.hxx>
+#include <XCAFDoc_MaterialTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include "lib3mf_implicit.hpp"
@@ -409,7 +411,7 @@ bool runCadMaterialCheck(juce::var& report)
     {
         CadMaterials bad; juce::String be;
         const bool wrongUnit = !matl::fromJson(args(R"({"schemaVersion":1,"nextNumber":2,"materials":[{"id":"mat-1","name":"X","revision":1,"model":"isotropic","properties":{"density":{"value":7.85,"unit":"g/cm^3"},"youngsModulus":{"value":1,"unit":"MPa"},"poissonsRatio":{"value":0.3,"unit":"1"}}}],"assignments":[]})"), bad, be) && be.contains("kg/m^3");
-        const bool newer = !matl::fromJson(args(R"({"schemaVersion":3,"materials":[],"assignments":[]})"), bad, be) && be.contains("schema");
+        const bool newer = !matl::fromJson(args(R"({"schemaVersion":5,"materials":[],"assignments":[]})"), bad, be) && be.contains("schema");
         const bool dangling = !matl::fromJson(args(R"({"schemaVersion":1,"nextNumber":1,"materials":[],"assignments":[{"feature":"box-1","material":"mat-7"}]})"), bad, be) && be.contains("missing material");
         record(wrongUnit && newer && dangling, "stored data with a wrong unit, a newer schema or a dangling assignment is refused");
     }
@@ -1393,6 +1395,113 @@ bool runCadExportCheck(juce::var& report)
             }
         }
         record(model.document().revision() == revisionModel, "universal exports did not change the document (same revision)");
+    }
+    // 5. Material identity: catalog -> assignment -> every format that can carry it. Two parts, two different materials.
+    {
+        CadCommandService mat; juce::String me, housing, insert;
+        const auto catalogFile = dir.getChildFile("materials-catalog.json"); catalogFile.deleteFile();
+        mat.setCatalogFile(catalogFile);
+        const auto args = [](std::initializer_list<std::pair<const char*, juce::var>> items) { auto* o = new juce::DynamicObject(); for (const auto& i : items) o->setProperty(i.first, i.second); return juce::var(o); };
+        const auto listing = mat.catalogCommand(args({ { "action", "list" } }));
+        const auto* entries = listing["catalog"]["materials"].getArray();
+        const auto findByName = [&](const juce::String& name) { if (entries != nullptr) for (const auto& m : *entries) if (m["name"].toString() == name) return m; return juce::var(); };
+        const auto petgEntry = findByName("PETG - Standard"), tpuEntry = findByName("TPU 95A");
+        record(entries != nullptr && entries->size() >= 140, "bundled catalog exposes the expanded library", juce::String(entries != nullptr ? entries->size() : 0) + " materials");
+        record(petgEntry.isObject() && tpuEntry.isObject() && petgEntry["id"].toString() != tpuEntry["id"].toString()
+                   && approx((double) tpuEntry["properties"]["shoreAHardness"]["value"], 95.0, 1e-9) && tpuEntry["dataStatus"].toString() == "reference" && petgEntry["family"].toString() == "PETG" && tpuEntry["family"].toString() == "TPU (flexible)",
+               "PETG and TPU 95A are separate catalog entries with their own family and properties");
+        const bool built5 = mat.createBox(40, 30, 20, housing, me) && mat.rename(housing, "Housing", me) && mat.createBox(30, 20, 10, insert, me) && mat.setPlacement(insert, 60, 0, 0, 0, 0, 0, me) && mat.rename(insert, "Flexible insert", me);
+        if (record(built5, "two finished solids: Housing and Flexible insert", me))
+        {
+            const auto used1 = mat.catalogCommand(args({ { "action", "useMaterial" }, { "material", petgEntry["id"] }, { "feature", housing } }));
+            const auto used2 = mat.catalogCommand(args({ { "action", "useMaterial" }, { "material", tpuEntry["id"] }, { "feature", insert } }));
+            record((bool) used1["ok"] && (bool) used2["ok"], "Housing assigned PETG, insert assigned TPU 95A", used1["error"].toString() + used2["error"].toString());
+            const auto materialOf = [](const CadCommandService& s, const juce::String& feature) { const auto* a = s.document().materialsData().assignmentFor(feature); const auto* m = a != nullptr ? s.document().materialsData().find(a->materialId) : nullptr; return m != nullptr ? m->name : juce::String(); };
+            record(materialOf(mat, housing) == "PETG - Standard" && materialOf(mat, insert) == "TPU 95A", "the two solids keep different material assignments");
+
+            const auto exportMat = [&](CadCommandService& s, CadExportFormat format, const juce::File& out, CadExportResult& result, juce::String& error)
+            {
+                CadExportSettings settings; settings.format = format; settings.output = out; settings.overwrite = true; CadExportPlan p;
+                if (!s.planExport(settings, p, error)) return false;
+                result = CadCommandService::runExport(p); if (!result.ok) error = result.error; return result.ok;
+            };
+            const auto modelXml = [](const juce::File& file)
+            {
+                juce::ChildProcess tar;   // Windows bsdtar reads the package independently of lib3mf and JUCE's zip reader
+                if (!tar.start(juce::StringArray { "tar", "-xOf", file.getFullPathName(), "3D/3dmodel.model" })) return juce::String();
+                return tar.readAllProcessOutput();
+            };
+            // 3MF: lib3mf (a standards reader) recovers both associations; the raw XML shows the standard elements.
+            const auto check3mf = [&](const juce::File& file, const juce::String& label)
+            {
+                std::map<juce::String, juce::String> byObject; int objects = 0, items = 0;
+                try
+                {
+                    auto wrapper = Lib3MF::CWrapper::loadLibrary(); auto m3 = wrapper->CreateModel(); m3->QueryReader("3mf")->ReadFromFile(file.getFullPathName().toStdString());
+                    auto it = m3->GetBuildItems();
+                    while (it->MoveNext())
+                    {
+                        ++items; auto object = it->GetCurrent()->GetObjectResource(); auto mesh = m3->GetMeshObjectByID(object->GetResourceID()); ++objects;
+                        Lib3MF_uint32 groupId = 0, propertyId = 0; juce::String materialName;
+                        if (mesh->GetObjectLevelProperty(groupId, propertyId)) materialName = juce::String(m3->GetBaseMaterialGroupByID(groupId)->GetName(propertyId));
+                        byObject[juce::String(object->GetName())] = materialName;
+                    }
+                }
+                catch (const std::exception& ex) { record(false, label + ": read-back", ex.what()); return; }
+                record(items == 2 && objects == 2 && byObject["Housing"] == "PETG - Standard" && byObject["Flexible insert"] == "TPU 95A",
+                       label + ": two separate objects, each with its own material association (lib3mf read-back)", "Housing=" + byObject["Housing"] + ", Flexible insert=" + byObject["Flexible insert"]);
+                const auto xml = modelXml(file);
+                record(xml.contains("<basematerials") && xml.contains("name=\"PETG - Standard\"") && xml.contains("name=\"TPU 95A\"") && xml.contains("pid=\"") && xml.contains("<object ") && !xml.contains("filament") && !xml.contains("extruder"),
+                       label + ": raw XML uses standard basematerials and pid references, no slicer-specific keys");
+            };
+            const auto file3mf = dir.getChildFile("materials.3mf"); CadExportResult r3; juce::String e3;
+            if (record(exportMat(mat, CadExportFormat::threeMF, file3mf, r3, e3), "3MF export of the two-material model", e3)) check3mf(file3mf, "3MF");
+            // OBJ keeps the names in the MTL; STEP carries material name and density per source body.
+            const auto fileObj = dir.getChildFile("materials.obj"); CadExportResult rObj; juce::String eObj;
+            if (record(exportMat(mat, CadExportFormat::obj, fileObj, rObj, eObj), "OBJ export of the two-material model", eObj))
+            {
+                const auto mtl = dir.getChildFile("materials.mtl").loadFileAsString();
+                record(mtl.contains("newmtl PETG_-_Standard") && mtl.contains("newmtl TPU_95A"), "OBJ/MTL carries both material names");
+            }
+            const auto fileStp = dir.getChildFile("materials.step"); CadExportResult rStp; juce::String eStp;
+            if (record(exportMat(mat, CadExportFormat::step, fileStp, rStp, eStp), "STEP export of the two-material model", eStp))
+            {
+                Handle(TDocStd_Document) doc; XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", doc);
+                STEPCAFControl_Reader reader; reader.SetNameMode(Standard_True); reader.SetMatMode(Standard_True);
+                std::map<juce::String, double> found;
+                if (reader.ReadFile(fileStp.getFullPathName().toRawUTF8()) == IFSelect_RetDone && reader.Transfer(doc))
+                {
+                    TDF_LabelSequence labels; XCAFDoc_DocumentTool::MaterialTool(doc->Main())->GetMaterialLabels(labels);
+                    for (int i = 1; i <= labels.Length(); ++i)
+                    {
+                        Handle(TCollection_HAsciiString) name, description, densName, densValType; Standard_Real density = 0.0;
+                        if (XCAFDoc_MaterialTool::GetMaterial(labels.Value(i), name, description, density, densName, densValType) && !name.IsNull()) found[juce::String(name->ToCString())] = density;
+                    }
+                }
+                XCAFApp_Application::GetApplication()->Close(doc);
+                record(found.count("PETG - Standard") == 1 && found.count("TPU 95A") == 1 && approx(found["PETG - Standard"], 1270.0, 1e-6) && approx(found["TPU 95A"], 1210.0, 1e-6),
+                       "STEP read-back recovers both materials with their catalog densities", juce::String((int) found.size()) + " materials, PETG " + juce::String(found["PETG - Standard"]) + ", TPU " + juce::String(found["TPU 95A"]));
+            }
+            // Assignments and export survive save / reopen.
+            const auto saved = dir.getChildFile("materials.djo"); juce::String eSave;
+            if (record(mat.save(saved, eSave), "save the two-material document", eSave))
+            {
+                CadCommandService reopened; juce::String eOpen;
+                const bool opened = reopened.load(saved, eOpen);
+                record(opened && materialOf(reopened, housing) == "PETG - Standard" && materialOf(reopened, insert) == "TPU 95A", "material assignments survive save and reopen", eOpen);
+                const auto again = dir.getChildFile("materials-reopened.3mf"); CadExportResult rAgain; juce::String eAgain;
+                if (opened && record(exportMat(reopened, CadExportFormat::threeMF, again, rAgain, eAgain), "3MF export after reopen", eAgain)) check3mf(again, "3MF after reopen");
+            }
+            // Parts without a material stay unassociated; no material is invented.
+            CadCommandService plain; juce::String ep, one;
+            if (plain.createBox(10, 10, 10, one, ep))
+            {
+                const auto plain3mf = dir.getChildFile("plain.3mf"); CadExportResult rPlain; juce::String ePlain;
+                bool noMaterial = false;
+                if (exportMat(plain, CadExportFormat::threeMF, plain3mf, rPlain, ePlain)) { const auto xml = modelXml(plain3mf); noMaterial = xml.isNotEmpty() && !xml.contains("basematerials") && !xml.contains("pid="); }
+                record(noMaterial, "an unassigned solid exports to 3MF with no material association");
+            }
+        }
     }
     return passed;
 }
