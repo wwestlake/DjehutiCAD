@@ -49,6 +49,14 @@ std::array<float, 16> columnMajor(const gp_Trsf& t, double dx, double dy)
 }
 
 juce::TextButton* styled(juce::TextButton& b, const juce::String& tip) { b.setTooltip(tip); return &b; }
+
+// The surfaces offered for a printer: the maker's own, then the project's custom ones.
+std::vector<mfg::BuildSurface> surfaceChoices(const mfg::Layout& layout, const mfg::PrinterProfile& printer)
+{
+    auto choices = mfg::builtInSurfaces(printer);
+    choices.insert(choices.end(), layout.customSurfaces.begin(), layout.customSurfaces.end());
+    return choices;
+}
 }
 
 //==============================================================================
@@ -79,11 +87,128 @@ public:
             g.setColour(juce::Colour(0xd0151d24)); g.fillRoundedRectangle(box, 4.0f);
             g.setColour(bad > 0 ? kError : active ? kAccent : kText); g.setFont(13.0f); g.drawText(text, box.toNearestInt(), juce::Justification::centred);
         }
+        paintPlateAnnotations(g, *printer);
         g.setColour(juce::Colour(0xff8fa4ad)); g.setFont(12.0f);
         g.drawFittedText("Left-drag a part to move it (drop it on another plate to move it there) | drag empty space to orbit | right-drag or Shift-drag to pan | wheel zooms | Del deletes, Ctrl+D copies, R rotates 90 deg, A arranges",
                          10, 26, getWidth() - 20, 18, juce::Justification::left, 1);
     }
 private:
+    // Coordinate labels along the plate edges, the (0, 0) origin marker and the information card of every plate. All of it is drawn
+    // in screen space from the plates' projected corners, so it follows the camera and is never part of the scene or the export.
+    void paintPlateAnnotations(juce::Graphics& g, const mfg::PrinterProfile& printer)
+    {
+        const auto& layout = owner.current;
+        struct Projected { juce::Point<float> s[4]; juce::Rectangle<float> bounds; bool ok = false; };
+        std::vector<Projected> plates(layout.plates.size());
+        const auto area = getLocalBounds().toFloat();
+        for (size_t k = 0; k < layout.plates.size(); ++k)
+        {
+            const auto o = owner.plateOrigin((int) k); const float x0 = (float) o.first, y0 = (float) o.second, x1 = x0 + (float) printer.bedWidthMm, y1 = y0 + (float) printer.bedDepthMm;
+            const std::array<std::array<float, 3>, 4> c { { { x0, y0, 0.0f }, { x1, y0, 0.0f }, { x1, y1, 0.0f }, { x0, y1, 0.0f } } };
+            auto& p = plates[k]; p.ok = true;
+            for (int i = 0; i < 4; ++i) p.ok = p.ok && owner.view.worldToScreen(c[(size_t) i], p.s[i]);
+            if (!p.ok) continue;
+            p.bounds = juce::Rectangle<float>::findAreaContainingPoints(p.s, 4);
+        }
+        const auto steps = mfg::gridSteps(layout);
+        const auto scales = owner.plateScales();
+        for (size_t k = 0; k < plates.size(); ++k)
+        {
+            const double scale = scales[k];
+            if (scale <= 0.0) continue;
+            // Zoomed in on a corner the plate is much bigger than the view; the labels and origin only need the plate to be on screen at a readable scale.
+            if (layout.showGrid && scale * printer.bedWidthMm >= 140.0)
+            {
+                juce::Point<float> originPoint;
+                if (!owner.view.worldToScreen({ (float) owner.plateOrigin((int) k).first, (float) owner.plateOrigin((int) k).second, 0.0f }, originPoint)) continue;
+                // Labels every major, reference or double-reference step: the first that leaves at least 44 px between labels.
+                double step = 0.0; for (double candidate : { steps.majorMm, steps.referenceMm, 2.0 * steps.referenceMm }) if (candidate * scale >= 44.0) { step = candidate; break; }
+                g.setFont(10.5f);
+                if (step > 0.0)
+                {
+                    for (double v = step; v <= printer.bedWidthMm + 1e-6; v += step)
+                    {
+                        juce::Point<float> at; const auto o = owner.plateOrigin((int) k);
+                        if (owner.view.worldToScreen({ (float) (o.first + v), (float) o.second, 0.0f }, at) && area.contains(at)) { g.setColour(juce::Colour(0xffd9e2c0).withAlpha(0.85f)); g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x - 24.0f, at.y - 15.0f, 48.0f, 12.0f), juce::Justification::centred); }
+                    }
+                    for (double v = step; v <= printer.bedDepthMm + 1e-6; v += step)
+                    {
+                        juce::Point<float> at; const auto o = owner.plateOrigin((int) k);
+                        if (owner.view.worldToScreen({ (float) o.first, (float) (o.second + v), 0.0f }, at) && area.contains(at)) { g.setColour(juce::Colour(0xffd9e2c0).withAlpha(0.85f)); g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x + 4.0f, at.y - 6.0f, 48.0f, 12.0f), juce::Justification::centredLeft); }
+                    }
+                }
+                // Origin marker.
+                if (area.expanded(10.0f).contains(originPoint))
+                {
+                    g.setColour(kAccent); g.fillEllipse(originPoint.x - 3.5f, originPoint.y - 3.5f, 7.0f, 7.0f);
+                    g.setFont(juce::Font(11.0f, juce::Font::bold)); g.drawText("(0, 0)", juce::Rectangle<float>(originPoint.x + 6.0f, originPoint.y - 17.0f, 50.0f, 13.0f), juce::Justification::centredLeft);
+                }
+            }
+        }
+        if (!layout.showCards) return;
+        // Information cards, just outside each plate: left, right, above or below it, wherever the card is on screen and clear of every plate.
+        std::vector<juce::Rectangle<float>> placed;
+        for (size_t k = 0; k < plates.size(); ++k)
+        {
+            const auto& p = plates[k];
+            if (!p.ok || p.bounds.getWidth() < 90.0f || !p.bounds.intersects(area)) continue;
+            std::vector<mfg::BuildSurface> storage; const auto* surface = mfg::surfaceOf(layout, layout.plates[k].id, printer, storage);
+            const auto usable = mfg::usableArea(surface, printer);
+            const auto times = juce::String::charToString((juce::juce_wchar) 0x00d7);
+            const auto size = [&](double w, double d) { return mfg::formatNumber(w, layout) + " " + times + " " + mfg::formatNumber(d, layout) + " " + mfg::unitSuffix(layout); };
+            const auto heading = "BUILD PLATE " + juce::String((int) k + 1).paddedLeft('0', 2);
+            juce::StringArray lines;
+            lines.add("Printer: " + printer.manufacturer + " " + printer.model);
+            lines.add("Surface: " + (surface != nullptr ? surface->name : juce::String("Not specified")));
+            lines.add("Dimensions: " + size(printer.bedWidthMm, printer.bedDepthMm));
+            lines.add("Usable area: " + size(usable.first, usable.second));
+            lines.add("Origin: (0, 0) " + mfg::unitSuffix(layout));
+            if (surface != nullptr)
+            {
+                if (surface->manufacturer.isNotEmpty()) lines.add("Maker: " + surface->manufacturer);
+                if (surface->material.isNotEmpty()) lines.add("Coating: " + surface->material);
+                if (surface->compatibleMaterials.isNotEmpty()) lines.add("Compatible: " + surface->compatibleMaterials);
+                if (surface->tempMaxC > 0.0) lines.add("Bed temp: " + juce::String(surface->tempMinC, 0) + "-" + juce::String(surface->tempMaxC, 0) + " " + juce::String::charToString((juce::juce_wchar) 0x00b0) + "C");
+            }
+            const juce::Font body(11.0f), head(12.0f, juce::Font::bold);
+            float width = head.getStringWidthFloat(heading); for (const auto& l : lines) width = juce::jmax(width, body.getStringWidthFloat(l));
+            const float w = width + 16.0f, h = 22.0f + 14.0f * (float) lines.size();
+            const auto& b = p.bounds;
+            const std::array<juce::Rectangle<float>, 4> candidates { { { b.getX() - w - 8.0f, b.getY(), w, h }, { b.getRight() + 8.0f, b.getY(), w, h }, { b.getX(), b.getY() - h - 6.0f, w, h }, { b.getX(), b.getBottom() + 28.0f, w, h } } };
+            std::optional<juce::Rectangle<float>> where;
+            for (const auto& c : candidates)
+            {
+                bool free = area.reduced(2.0f).contains(c);
+                for (size_t j = 0; free && j < plates.size(); ++j) if (plates[j].ok && plates[j].bounds.intersects(c)) free = false;
+                for (const auto& other : placed) if (free && other.intersects(c)) free = false;
+                if (free) { where = c; break; }
+            }
+            if (where.has_value())
+            {
+                g.setColour(juce::Colour(0xe0151d24)); g.fillRoundedRectangle(*where, 5.0f);
+                g.setColour(k < layout.plates.size() && layout.plates[k].id == owner.activePlate ? kAccent : kLine); g.drawRoundedRectangle(*where, 5.0f, 1.0f);
+                g.setColour(kText); g.setFont(head); g.drawText(heading, juce::Rectangle<float>(where->getX() + 8.0f, where->getY() + 4.0f, w - 16.0f, 16.0f), juce::Justification::centredLeft);
+                g.setFont(body); g.setColour(kDim.brighter(0.3f));
+                for (int i = 0; i < lines.size(); ++i) g.drawText(lines[i], juce::Rectangle<float>(where->getX() + 8.0f, where->getY() + 22.0f + 14.0f * (float) i, w - 12.0f, 14.0f), juce::Justification::centredLeft);
+                placed.push_back(*where);
+            }
+            else
+            {
+                // No clear room next to this plate at this zoom: a one-line label instead of the full card.
+                const auto text = heading + "  " + (surface != nullptr ? surface->name : juce::String("surface not specified"));
+                const float cw = head.getStringWidthFloat(text) + 12.0f;
+                for (const auto& r : { juce::Rectangle<float>(b.getX(), b.getBottom() + 28.0f, cw, 16.0f), juce::Rectangle<float>(b.getX(), b.getY() - 22.0f, cw, 16.0f) })
+                {
+                    bool free = area.reduced(2.0f).contains(r);
+                    for (size_t j = 0; free && j < plates.size(); ++j) if (plates[j].ok && plates[j].bounds.intersects(r)) free = false;
+                    for (const auto& other : placed) if (free && other.intersects(r)) free = false;
+                    if (!free) continue;
+                    g.setColour(juce::Colour(0xc0151d24)); g.fillRoundedRectangle(r, 4.0f); g.setColour(kDim.brighter(0.3f)); g.setFont(11.0f); g.drawText(text, r, juce::Justification::centred);
+                    placed.push_back(r); break;
+                }
+            }
+        }
+    }
     CadLayoutWorkspace& owner;
 };
 
@@ -167,9 +292,8 @@ public:
     }
     void selectedRowsChanged(int row) override
     {
-        if (owner.updating || row < 0 || row >= (int) owner.current.parts.size()) return;
-        juce::StringArray ids; for (const auto& i : owner.current.items) if (i.partId == owner.current.parts[(size_t) row].partId) ids.add(i.id);
-        owner.selectItems(ids);
+        if (owner.updating) return;
+        owner.selectPartRows(owner.partsList.getSelectedRows());
     }
 private:
     CadLayoutWorkspace& owner;
@@ -217,11 +341,45 @@ CadLayoutWorkspace::CadLayoutWorkspace(std::shared_ptr<CadCommandService> servic
     view.onManipulated = [this](const Viewport3D::Manipulation& m) { return manipulated(m); };
     view.onWorkspaceKey = [this](const juce::KeyPress& key) { return handleKey(key); };
     view.setTitle("Manufacturing Layout");
+    partsList.setMultipleSelectionEnabled(true);
     syncFromDocument(true);
     startTimerHz(60);
 }
 
-CadLayoutWorkspace::~CadLayoutWorkspace() { stopTimer(); }
+CadLayoutWorkspace::~CadLayoutWorkspace() { stopTimer(); if (keyHost != nullptr) keyHost->removeKeyListener(this); }
+
+// Keyboard focus is often outside the viewport (a list, a button, nothing at all) and JUCE then delivers keys to the window's
+// top-level component. Listening there lets the history and editing keys work wherever focus is while this tab is showing.
+void CadLayoutWorkspace::parentHierarchyChanged()
+{
+    auto* top = getTopLevelComponent();
+    if (top == this) top = nullptr;
+    if (top == keyHost.getComponent()) return;
+    if (keyHost != nullptr) keyHost->removeKeyListener(this);
+    keyHost = top;
+    if (keyHost != nullptr) keyHost->addKeyListener(this);
+}
+
+namespace
+{
+bool textFieldHasFocus()
+{
+    auto* focus = juce::Component::getCurrentlyFocusedComponent();
+    return focus != nullptr && (dynamic_cast<juce::TextEditor*>(focus) != nullptr || focus->findParentComponentOfClass<juce::TextEditor>() != nullptr);
+}
+}
+
+bool CadLayoutWorkspace::keyPressed(const juce::KeyPress& key) { return !textFieldHasFocus() && handleKey(key); }
+
+bool CadLayoutWorkspace::keyPressed(const juce::KeyPress& key, juce::Component*)
+{
+    if (!isShowing() || textFieldHasFocus()) return false;
+    auto* focus = juce::Component::getCurrentlyFocusedComponent();
+    const bool inside = focus != nullptr && (focus == this || isParentOf(focus));
+    const auto mods = key.getModifiers();
+    // Undo and redo work wherever focus is while this tab is showing; the single-letter and Delete keys only with focus here.
+    return (inside || (mods.isCommandDown() && !mods.isAltDown())) && handleKey(key);
+}
 
 void CadLayoutWorkspace::visibilityChanged() { if (isShowing()) { wake(); syncFromDocument(false); } }
 
@@ -231,6 +389,7 @@ void CadLayoutWorkspace::timerCallback()
 {
     if (!isShowing()) return;
     syncFromDocument(false);
+    if (gridKey() != lastGridKey) updateGrid();   // zoom crossed a detail threshold, or a plate scrolled into view
     const bool published = view.prepareFrame(0.0f, ++frameSerial);
     const auto invalidations = (std::uint64_t) view.overlayInvalidations();
     if (invalidations != shownOverlay) { shownOverlay = invalidations; if (overlay != nullptr) overlay->repaint(); }
@@ -262,8 +421,18 @@ void CadLayoutWorkspace::buildUi()
     for (auto* l : { &partTitle, &itemTitle, &colourTitle, &plateTitle, &exportTitle, &spacingLabel, &snapLabel, &qtyLabel }) { l->setColour(juce::Label::textColourId, kDim); l->setFont(juce::Font(13.0f, juce::Font::bold)); addAndMakeVisible(*l); }
     partTitle.setText("Parts and quantities", juce::dontSendNotification); itemTitle.setText("Selected part", juce::dontSendNotification); colourTitle.setText("Colour (material is separate)", juce::dontSendNotification);
     plateTitle.setText("Plates", juce::dontSendNotification); exportTitle.setText("Bambu Studio project", juce::dontSendNotification); spacingLabel.setText("Spacing mm", juce::dontSendNotification); snapLabel.setText("Snap mm", juce::dontSendNotification); qtyLabel.setText("Quantity", juce::dontSendNotification);
-    for (auto* l : { &printerNote, &status, &qtyValue }) { l->setColour(juce::Label::textColourId, kText); l->setJustificationType(juce::Justification::topLeft); addAndMakeVisible(*l); }
-    printerNote.setFont(juce::Font(12.0f)); status.setFont(juce::Font(13.0f)); qtyValue.setJustificationType(juce::Justification::centred);
+    nameLabel.setText("Name", juce::dontSendNotification); nameLabel.setColour(juce::Label::textColourId, kDim); nameLabel.setFont(juce::Font(13.0f, juce::Font::bold)); addAndMakeVisible(nameLabel);
+    for (auto* l : { &printerNote, &status }) { l->setColour(juce::Label::textColourId, kText); l->setJustificationType(juce::Justification::topLeft); addAndMakeVisible(*l); }
+    printerNote.setFont(juce::Font(12.0f)); status.setFont(juce::Font(13.0f));
+    // The quantity is typed directly (Return or leaving the field applies it); the + and - buttons step it. With several component types
+    // selected, the field is empty when their quantities differ, a typed number applies to every selected type and the buttons add or subtract one each.
+    qtyValue.setInputRestrictions(3, "0123456789"); qtyValue.setJustification(juce::Justification::centred); qtyValue.setTextToShowWhenEmpty("mixed", kDim);
+    qtyValue.onReturnKey = [this] { applyQuantityText(); }; qtyValue.onFocusLost = [this] { if (!updating) applyQuantityText(); };
+    qtyValue.onEscapeKey = [this] { updateControls(); };
+    qtyValue.setTooltip("Number of copies of the selected components (0 to 999). Type a number and press Return."); addAndMakeVisible(qtyValue);
+    partNameEdit.setTextToShowWhenEmpty("Manufacturing name", kDim); partNameEdit.onReturnKey = [this] { applyPartName(); }; partNameEdit.onFocusLost = [this] { if (!updating) applyPartName(); };
+    partNameEdit.onEscapeKey = [this] { updateControls(); };
+    partNameEdit.setTooltip("Name used in this layout and in the exported project. The CAD feature keeps its own name; clear the field to show it again."); addAndMakeVisible(partNameEdit);
 
     for (const auto& p : catalog.all()) printerBox.addItem(p.manufacturer + " " + p.model + (p.builtIn ? "" : " (custom)"), (int) (&p - catalog.all().data()) + 1);
     printerBox.setTooltip("The printer whose build plate, height and restricted areas the layout follows.");
@@ -291,12 +460,43 @@ void CadLayoutWorkspace::buildUi()
     const auto settingsEdited = [this]
     {
         if (updating) return;
-        const double s = spacing.getText().getDoubleValue(), n = snap.getText().getDoubleValue();
+        // Typed in the display unit; an untouched field (still showing the rounded stored value) changes nothing.
+        const double s = spacing.getText().trim() == mfg::formatNumber(current.spacingMm, current) ? current.spacingMm : mfg::fromDisplay(spacing.getText().getDoubleValue(), current);
+        const double n = snap.getText().trim() == mfg::formatNumber(current.snapMm, current) ? current.snapMm : mfg::fromDisplay(snap.getText().getDoubleValue(), current);
         if (std::abs(s - current.spacingMm) < 1e-9 && std::abs(n - current.snapMm) < 1e-9) return;
         edit([s, n](Layout& l, juce::String& e) { if (s < 0.0 || s > 100.0 || n <= 0.0 || n > 100.0) { e = "Spacing must be 0 to 100 mm and snap more than 0 up to 100 mm."; return false; } l.spacingMm = s; l.snapMm = n; return true; });
     };
     spacing.onReturnKey = settingsEdited; spacing.onFocusLost = settingsEdited; snap.onReturnKey = settingsEdited; snap.onFocusLost = settingsEdited;
     spacing.setTooltip("Minimum gap between parts when arranging."); snap.setTooltip("Grid used by snapping and by dragging.");
+    // Build surface of the active plate, display units, and the two viewport aids. All of them are saved in the layout (undoable).
+    surfaceBox.setTooltip("The physical printing surface on the active plate (textured PEI, engineering plate, your own). The printer profile still owns the machine size.");
+    surfaceBox.onChange = [this]
+    {
+        if (updating) return;
+        const auto* p = printer(); if (p == nullptr) return;
+        const auto choices = surfaceChoices(current, *p); const int index = surfaceBox.getSelectedId() - 2;
+        const juce::String id = index >= 0 && index < (int) choices.size() ? choices[(size_t) index].id : juce::String(), plate = activePlate;
+        edit([&](Layout& l, juce::String& e) { return mfg::setPlateSurface(l, plate, id, *p, e); });
+    };
+    addAndMakeVisible(surfaceBox);
+    surfaceLabel.setText("Surface", juce::dontSendNotification); surfaceLabel.setColour(juce::Label::textColourId, kDim); surfaceLabel.setFont(juce::Font(13.0f, juce::Font::bold)); addAndMakeVisible(surfaceLabel);
+    customSurfaceButton.setTooltip("Define your own build surface (name, maker, coating, bed temperature, usable size) and use it on the active plate."); customSurfaceButton.onClick = [this] { editSurfaceDialog(); }; addAndMakeVisible(customSurfaceButton);
+    allSurfacesButton.setTooltip("Use the active plate's surface on every plate."); addAndMakeVisible(allSurfacesButton);
+    allSurfacesButton.onClick = [this]
+    {
+        const auto* source = current.findPlate(activePlate); const auto* p = printer(); if (source == nullptr || p == nullptr) return;
+        const auto id = source->surfaceId;
+        edit([&](Layout& l, juce::String& e) { for (const auto& plate : l.plates) if (!mfg::setPlateSurface(l, plate.id, id, *p, e)) return false; return true; });
+    };
+    unitBox.addItem("Millimetres", 1); unitBox.addItem("Inches", 2);
+    unitBox.setTooltip("Units shown and typed in this workspace. Positions are stored and exported in millimetres either way.");
+    unitBox.onChange = [this] { if (updating) return; const juce::String unit = unitBox.getSelectedId() == 2 ? "in" : "mm"; edit([unit](Layout& l, juce::String& e) { return mfg::setDisplayUnit(l, unit, e); }); };
+    addAndMakeVisible(unitBox);
+    for (auto* t : { &gridToggle, &cardToggle }) { t->setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(*t); }
+    gridToggle.setTooltip("Graph-paper coordinate grid and edge labels on the build plates (a view aid; not exported).");
+    cardToggle.setTooltip("Information card beside each build plate (a view aid; not exported).");
+    gridToggle.onClick = [this] { if (!updating) { const bool on = gridToggle.getToggleState(); edit([on](Layout& l, juce::String&) { l.showGrid = on; return true; }); } };
+    cardToggle.onClick = [this] { if (!updating) { const bool on = cardToggle.getToggleState(); edit([on](Layout& l, juce::String&) { l.showCards = on; return true; }); } };
     snapToggle.setToggleState(true, juce::dontSendNotification); snapToggle.setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(snapToggle);
     snapToggle.setTooltip("Snap dropped and nudged parts to the snap grid.");
     bambuToggle.setToggleState(true, juce::dontSendNotification); bambuToggle.setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(bambuToggle);
@@ -319,7 +519,10 @@ void CadLayoutWorkspace::buildUi()
     add(focusButton, "Frame the active plate.", [this] { focusPlate(current.plateIndex(activePlate)); });
     add(topButton, "Look straight down.", [this] { view.setStandardView("top"); });
     add(isoButton, "Isometric view.", [this] { view.setStandardView("isometric"); });
-    add(updateButton, "Bring new CAD parts in and drop parts that no longer exist.", [this] { syncFromDocument(true); });
+    add(updateButton, "Bring new CAD parts in and drop parts that no longer exist. Deleted copies stay deleted: use Add parts for those.", [this] { syncFromDocument(true); });
+    add(addPartsButton, "Put back one copy of every part that has none (after deleting copies), and bring in new CAD parts. Set the quantity afterwards.", [this] { restoreParts(); });
+    add(undoButton, "Undo the last change (Ctrl+Z).", [this] { undoRedo(false); });
+    add(redoButton, "Redo (Ctrl+Y or Ctrl+Shift+Z).", [this] { undoRedo(true); });
     add(exportButton, "Write the layout as a Bambu Studio project (3MF).", [this] { chooseExport(); });
     add(profileButton, "Save a custom printer profile based on the selected printer.", [this] { editProfile(); });
     add(addPlateButton, "Add an empty plate.", [this] { edit([this](Layout& l, juce::String&) { activePlate = mfg::addPlate(l); return true; }); });
@@ -342,14 +545,18 @@ void CadLayoutWorkspace::resized()
     auto toolbar = area.removeFromTop(36).reduced(4, 3);
     const auto place = [&](juce::TextButton& b, int w) { b.setBounds(toolbar.removeFromLeft(w)); toolbar.removeFromLeft(4); };
     place(arrangeAllButton, 92); place(arrangeFreeButton, 96); toolbar.removeFromLeft(8); place(alignButton, 62); place(distributeButton, 84); place(gridButton, 50); place(snapNowButton, 96); toolbar.removeFromLeft(8);
-    place(copyButton, 56); place(deleteButton, 60); place(rotateButton, 82); toolbar.removeFromLeft(8); place(allPlatesButton, 82); place(focusButton, 90); place(topButton, 46); place(isoButton, 46);
-    exportButton.setBounds(toolbar.removeFromRight(180)); toolbar.removeFromRight(4); updateButton.setBounds(toolbar.removeFromRight(130));
+    place(copyButton, 56); place(deleteButton, 60); place(rotateButton, 82); toolbar.removeFromLeft(8); place(allPlatesButton, 82); place(focusButton, 90); place(topButton, 46); place(isoButton, 46); toolbar.removeFromLeft(8); place(undoButton, 52); place(redoButton, 52);
+    exportButton.setBounds(toolbar.removeFromRight(180)); toolbar.removeFromRight(4); updateButton.setBounds(toolbar.removeFromRight(130)); toolbar.removeFromRight(4); addPartsButton.setBounds(toolbar.removeFromRight(86));
     status.setBounds(area.removeFromBottom(40).reduced(8, 2));
     auto left = area.removeFromLeft(262).reduced(6, 4), right = area.removeFromRight(300).reduced(6, 4);
 
     printerBox.setBounds(left.removeFromTop(26)); left.removeFromTop(2);
     printerNote.setBounds(left.removeFromTop(70)); profileButton.setBounds(left.removeFromTop(24).removeFromLeft(110)); left.removeFromTop(6);
     auto settings = left.removeFromTop(24); spacingLabel.setBounds(settings.removeFromLeft(74)); spacing.setBounds(settings.removeFromLeft(44)); settings.removeFromLeft(8); snapLabel.setBounds(settings.removeFromLeft(54)); snap.setBounds(settings.removeFromLeft(44)); settings.removeFromLeft(6); snapToggle.setBounds(settings);
+    left.removeFromTop(4);
+    auto surfaceRow = left.removeFromTop(24); surfaceLabel.setBounds(surfaceRow.removeFromLeft(54)); surfaceBox.setBounds(surfaceRow); left.removeFromTop(2);
+    auto surfaceButtons = left.removeFromTop(24); surfaceButtons.removeFromLeft(54); customSurfaceButton.setBounds(surfaceButtons.removeFromLeft(80)); surfaceButtons.removeFromLeft(4); allSurfacesButton.setBounds(surfaceButtons.removeFromLeft(80)); left.removeFromTop(4);
+    auto unitRow = left.removeFromTop(24); unitBox.setBounds(unitRow.removeFromLeft(96)); unitRow.removeFromLeft(4); gridToggle.setBounds(unitRow.removeFromLeft(80)); cardToggle.setBounds(unitRow.removeFromLeft(80));
     left.removeFromTop(6);
     partTitle.setBounds(left.removeFromTop(20));
     auto bottomLeft = left.removeFromBottom(176);
@@ -358,8 +565,9 @@ void CadLayoutWorkspace::resized()
     plateName.setBounds(bottomLeft.removeFromTop(24)); bottomLeft.removeFromTop(4);
     auto plateButtons = bottomLeft.removeFromTop(24); addPlateButton.setBounds(plateButtons.removeFromLeft(70)); plateButtons.removeFromLeft(4); duplicatePlateButton.setBounds(plateButtons.removeFromLeft(80)); plateButtons.removeFromLeft(4); removePlateButton.setBounds(plateButtons.removeFromLeft(70));
 
-    itemTitle.setBounds(right.removeFromTop(20));
-    auto q = right.removeFromTop(26); qtyLabel.setBounds(q.removeFromLeft(62)); qtyMinus.setBounds(q.removeFromLeft(28)); qtyValue.setBounds(q.removeFromLeft(44)); qtyPlus.setBounds(q.removeFromLeft(28)); right.removeFromTop(6);
+    itemTitle.setBounds(right.removeFromTop(36));
+    auto nm = right.removeFromTop(26); nameLabel.setBounds(nm.removeFromLeft(62)); partNameEdit.setBounds(nm); right.removeFromTop(6);
+    auto q = right.removeFromTop(26); qtyLabel.setBounds(q.removeFromLeft(62)); qtyMinus.setBounds(q.removeFromLeft(28)); q.removeFromLeft(2); qtyValue.setBounds(q.removeFromLeft(54)); q.removeFromLeft(2); qtyPlus.setBounds(q.removeFromLeft(28)); right.removeFromTop(6);
     auto pose = right.removeFromTop(26); poseX.setBounds(pose.removeFromLeft(62)); pose.removeFromLeft(4); poseY.setBounds(pose.removeFromLeft(62)); pose.removeFromLeft(4); poseRot.setBounds(pose.removeFromLeft(62)); pose.removeFromLeft(6); poseApplyButton.setBounds(pose.removeFromLeft(60)); right.removeFromTop(6);
     auto turn = right.removeFromTop(26); turnLeft.setBounds(turn.removeFromLeft(60)); turn.removeFromLeft(4); turnRight.setBounds(turn.removeFromLeft(60)); right.removeFromTop(6);
     auto orient = right.removeFromTop(26); orientX.setBounds(orient.removeFromLeft(100)); orient.removeFromLeft(6); orientY.setBounds(orient.removeFromLeft(100)); right.removeFromTop(12);
@@ -394,7 +602,11 @@ juce::Colour CadLayoutWorkspace::effectiveColour(const juce::String& partId) con
     return juce::Colour(kDefaultPartColour);
 }
 
-juce::String CadLayoutWorkspace::partName(const juce::String& partId) const { const auto g = geometry.find(partId); return g != geometry.end() ? g->second.name : partId + " (missing)"; }
+juce::String CadLayoutWorkspace::partName(const juce::String& partId) const
+{
+    if (const auto* p = current.findPart(partId); p != nullptr && p->name.isNotEmpty()) return p->name;
+    const auto g = geometry.find(partId); return g != geometry.end() ? g->second.name : partId + " (missing)";
+}
 
 const mfg::OrientedPart* CadLayoutWorkspace::orientedFor(const juce::String& partId) const
 {
@@ -420,10 +632,33 @@ std::array<float, 3> CadLayoutWorkspace::itemCentreWorld(const juce::String& ite
 
 void CadLayoutWorkspace::showStatus(const juce::String& text, bool error) { status.setText(text, juce::dontSendNotification); status.setColour(juce::Label::textColourId, error ? kError : kText); }
 
+juce::StringArray CadLayoutWorkspace::activeParts() const
+{
+    juce::StringArray parts;
+    for (const auto& id : selected) if (const auto* item = current.findItem(id)) parts.addIfNotAlreadyThere(item->partId);
+    if (parts.isEmpty()) for (const auto& id : pickedParts) if (current.findPart(id) != nullptr) parts.addIfNotAlreadyThere(id);
+    return parts;
+}
+
 juce::String CadLayoutWorkspace::selectedPartId() const
 {
-    if (!selected.isEmpty()) if (const auto* item = current.findItem(selected[0])) return item->partId;
-    return {};
+    const auto parts = activeParts();
+    return parts.isEmpty() ? juce::String() : parts[0];
+}
+
+// A choice in the parts list: it selects every copy of those components, and still works for a component that has no copies left.
+void CadLayoutWorkspace::selectPartRows(const juce::SparseSet<int>& rows)
+{
+    juce::StringArray partIds, ids;
+    for (int k = 0; k < rows.size(); ++k)
+    {
+        const int row = rows[k];
+        if (row >= 0 && row < (int) current.parts.size()) partIds.add(current.parts[(size_t) row].partId);
+    }
+    for (const auto& i : current.items) if (partIds.contains(i.partId)) ids.add(i.id);
+    selectItems(ids);
+    pickedParts = partIds;
+    updateControls();
 }
 
 //==============================================================================
@@ -582,8 +817,112 @@ void CadLayoutWorkspace::updateColours()
         const int e[12][2] { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, { 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
         for (const auto& edge : e) lines.push_back({ c[(size_t) edge[0]], c[(size_t) edge[1]], 0x90c9d3dc });
     }
-    view.setInspectionLines(std::move(lines));
+    volumeLines = std::move(lines);
+    updateGrid();
     overlay->repaint(); strip->repaint();
+}
+
+//==============================================================================
+// The coordinate grid: minor, major and reference lines on every plate that is on screen, at the level of detail the zoom allows.
+// The plate's origin is its front-left corner, which is also where item positions are measured from. The lines are inspection lines
+// of the viewport (world coordinates, so they stay on the plate when the camera moves) and are not scene geometry or export data.
+namespace
+{
+constexpr juce::uint32 kMinorLine = 0x30e8eef2u, kMajorLine = 0x5ce8eef2u, kReferenceLine = 0xb8f2d77au, kAxisX = 0xe0e06a6au, kAxisY = 0xe06ad46au;
+constexpr double kMinPixelsBetweenLines = 10.0;
+
+// 0 = plate not shown, 1 = reference lines only, 2 = + major, 3 = + minor.
+int gridLevel(double pxPerMm, const mfg::GridSteps& steps)
+{
+    if (steps.minorMm * pxPerMm >= kMinPixelsBetweenLines) return 3;
+    if (steps.majorMm * pxPerMm >= kMinPixelsBetweenLines) return 2;
+    if (steps.referenceMm * pxPerMm >= kMinPixelsBetweenLines * 0.7) return 1;
+    return 0;
+}
+}
+
+// Scale is measured where the plate is actually on screen: rays from a 9 x 9 sample of the view are intersected with the plate plane,
+// and the plate's corners and centre count too when they are inside the view. Perspective makes the scale differ across a plate; the
+// largest value (the nearest part) decides how much detail to draw.
+std::vector<double> CadLayoutWorkspace::plateScales() const
+{
+    std::vector<double> scales(current.plates.size(), 0.0);
+    const auto* p = printer();
+    if (p == nullptr || view.getWidth() <= 0 || view.getHeight() <= 0) return scales;
+    const juce::Rectangle<float> area(0.0f, 0.0f, (float) view.getWidth(), (float) view.getHeight());
+    const auto scaleAt = [&](double x, double y) -> double
+    {
+        juce::Point<float> a, b;
+        if (!view.worldToScreen({ (float) x, (float) y, 0.0f }, a) || !view.worldToScreen({ (float) x + 10.0f, (float) y, 0.0f }, b) || !area.expanded(20.0f).contains(a)) return 0.0;
+        return a.getDistanceFrom(b) / 10.0;
+    };
+    std::vector<std::pair<double, double>> hits;
+    for (int iy = 0; iy < 9; ++iy) for (int ix = 0; ix < 9; ++ix)
+    {
+        std::array<float, 3> eye {}, dir {};
+        if (!view.screenRay({ area.getWidth() * ((float) ix + 0.5f) / 9.0f, area.getHeight() * ((float) iy + 0.5f) / 9.0f }, eye, dir) || std::abs(dir[2]) < 1e-6f) continue;
+        const float t = -eye[2] / dir[2];
+        if (t > 0.0f) hits.push_back({ eye[0] + t * dir[0], eye[1] + t * dir[1] });
+    }
+    for (size_t k = 0; k < current.plates.size(); ++k)
+    {
+        const auto o = plateOrigin((int) k); const double W = p->bedWidthMm, D = p->bedDepthMm;
+        double sum = 0.0; int count = 0;
+        const auto add = [&](double x, double y) { if (const double s = scaleAt(x, y); s > 0.0) { sum += s; ++count; } };
+        for (const auto& h : hits) if (h.first >= o.first - 4.0 && h.first <= o.first + W + 4.0 && h.second >= o.second - 4.0 && h.second <= o.second + D + 4.0) add(h.first, h.second);
+        for (const auto& c : { std::pair<double, double> { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.0 }, { 0.0, 1.0 }, { 0.5, 0.5 } }) add(o.first + c.first * W, o.second + c.second * D);
+        scales[k] = count > 0 ? sum / count : 0.0;   // the mean over the plate's visible part: a plate seen at an angle gets one steady level of detail
+    }
+    return scales;
+}
+
+juce::String CadLayoutWorkspace::gridKey() const
+{
+    if (printer() == nullptr || !current.showGrid || scene == nullptr || view.getWidth() <= 0) return "off";
+    const auto steps = mfg::gridSteps(current);
+    juce::String key = current.displayUnit;
+    for (const double scale : plateScales()) key += scale <= 0.0 ? juce::String("x") : juce::String(gridLevel(scale, steps));
+    return key;
+}
+
+void CadLayoutWorkspace::updateGrid()
+{
+    gridSegments.clear();
+    lastGridKey = gridKey();
+    if (const auto* p = printer(); p != nullptr && current.showGrid && scene != nullptr && lastGridKey != "off")
+    {
+        const auto steps = mfg::gridSteps(current);
+        const int minorPerMajor = (int) std::lround(steps.majorMm / steps.minorMm), minorPerReference = (int) std::lround(steps.referenceMm / steps.minorMm);
+        const float z = 0.06f;   // just above the plate surface, below the restricted-area tint
+        for (size_t k = 0; k < current.plates.size(); ++k)
+        {
+            const int level = lastGridKey.length() > current.displayUnit.length() + (int) k ? lastGridKey[(int) k + current.displayUnit.length()] - '0' : 0;
+            if (level < 1 || level > 3) continue;
+            const auto o = plateOrigin((int) k); const float x0 = (float) o.first, y0 = (float) o.second, W = (float) p->bedWidthMm, D = (float) p->bedDepthMm;
+            const double base = level == 3 ? steps.minorMm : level == 2 ? steps.majorMm : steps.referenceMm;
+            const auto tier = [&](double v)
+            {
+                const long n = std::lround(v / steps.minorMm);   // v is always a whole number of minor steps
+                if (n == 0) return 4;
+                if (n % minorPerReference == 0) return 3;
+                if (n % minorPerMajor == 0) return 2;
+                return 1;
+            };
+            const auto colour = [](int t, bool alongX) { return t == 4 ? (alongX ? kAxisX : kAxisY) : t == 3 ? kReferenceLine : t == 2 ? kMajorLine : kMinorLine; };
+            for (long i = 0; i * base <= p->bedWidthMm + 1e-6; ++i)   // lines of constant x
+            {
+                const double v = (double) i * base; const float x = x0 + (float) v;
+                gridSegments.push_back({ { x, y0, z }, { x, y0 + D, z }, colour(tier(v), false) });
+            }
+            for (long i = 0; i * base <= p->bedDepthMm + 1e-6; ++i)   // lines of constant y
+            {
+                const double v = (double) i * base; const float y = y0 + (float) v;
+                gridSegments.push_back({ { x0, y, z }, { x0 + W, y, z }, colour(tier(v), true) });
+            }
+        }
+    }
+    auto all = volumeLines; all.insert(all.end(), gridSegments.begin(), gridSegments.end());
+    view.setInspectionLines(std::move(all));
 }
 
 void CadLayoutWorkspace::updateGizmo()
@@ -609,32 +948,58 @@ void CadLayoutWorkspace::updateControls()
     int index = 0; for (const auto& p : catalog.all()) { if (p.id == current.printerId) printerBox.setSelectedId(index + 1, juce::dontSendNotification); ++index; }
     if (const auto* p = printer())
     {
-        juce::String zones; for (const auto& r : p->excluded) zones += (zones.isEmpty() ? "" : ", ") + juce::String(r.x1 - r.x0, 0) + " x " + juce::String(r.y1 - r.y0, 0) + " mm";
-        printerNote.setText(juce::String(p->bedWidthMm, 0) + " x " + juce::String(p->bedDepthMm, 0) + " mm plate, " + juce::String(p->maxHeightMm, 0) + " mm tall, " + juce::String(p->extruders) + (p->extruders == 1 ? " nozzle" : " nozzles")
+        const auto times = juce::String::charToString((juce::juce_wchar) 0x00d7);
+        juce::String zones; for (const auto& r : p->excluded) zones += (zones.isEmpty() ? "" : ", ") + mfg::formatNumber(r.x1 - r.x0, current) + " " + times + " " + mfg::formatLength(r.y1 - r.y0, current);
+        printerNote.setText(mfg::formatNumber(p->bedWidthMm, current) + " " + times + " " + mfg::formatLength(p->bedDepthMm, current) + " plate, " + mfg::formatLength(p->maxHeightMm, current) + " tall, " + juce::String(p->extruders) + (p->extruders == 1 ? " nozzle" : " nozzles")
                             + (zones.isEmpty() ? "" : "; restricted: " + zones) + ". " + p->sourceName, juce::dontSendNotification);
+        // Surface choices for this printer, with the active plate's choice selected.
+        surfaceBox.clear(juce::dontSendNotification); surfaceBox.addItem("Not specified", 1);
+        const auto choices = surfaceChoices(current, *p); int selectedId = 1;
+        for (size_t i = 0; i < choices.size(); ++i) { surfaceBox.addItem(choices[i].name + (choices[i].builtIn ? "" : " (custom)"), (int) i + 2); if (const auto* plate = current.findPlate(activePlate); plate != nullptr && plate->surfaceId == choices[i].id) selectedId = (int) i + 2; }
+        surfaceBox.setSelectedId(selectedId, juce::dontSendNotification);
     }
-    spacing.setText(juce::String(current.spacingMm), juce::dontSendNotification); snap.setText(juce::String(current.snapMm), juce::dontSendNotification);
+    unitBox.setSelectedId(mfg::isInches(current) ? 2 : 1, juce::dontSendNotification);
+    gridToggle.setToggleState(current.showGrid, juce::dontSendNotification); cardToggle.setToggleState(current.showCards, juce::dontSendNotification);
+    spacingLabel.setText("Spacing " + mfg::unitSuffix(current), juce::dontSendNotification); snapLabel.setText("Snap " + mfg::unitSuffix(current), juce::dontSendNotification);
+    spacing.setText(mfg::formatNumber(current.spacingMm, current), juce::dontSendNotification); snap.setText(mfg::formatNumber(current.snapMm, current), juce::dontSendNotification);
     const auto* plate = current.findPlate(activePlate);
     plateName.setText(plate != nullptr ? plate->name : juce::String(), juce::dontSendNotification);
+    const auto active = activeParts();
     const auto partId = selectedPartId(); const auto* lp = current.findPart(partId);
-    itemTitle.setText(lp != nullptr ? "Selected: " + partName(partId) + (selected.size() > 1 ? "  (" + juce::String(selected.size()) + " copies)" : juce::String()) : "Selected part (click a part in the scene)", juce::dontSendNotification);
-    qtyValue.setText(lp != nullptr ? juce::String(current.quantity(partId)) : juce::String(), juce::dontSendNotification);
+    if (active.size() > 1)
+    {
+        juce::StringArray names; for (const auto& id : active) names.add(partName(id));
+        itemTitle.setText(juce::String(active.size()) + " components selected: " + names.joinIntoString(", ") + ". Quantity, colour and orientation apply to all of them.", juce::dontSendNotification);
+    }
+    else itemTitle.setText(lp != nullptr ? "Selected: " + partName(partId) + (selected.size() > 1 ? "  (" + juce::String(selected.size()) + " copies)" : juce::String()) : "Selected part (click a part in the scene or the list)", juce::dontSendNotification);
+    bool sameQuantity = true; for (const auto& id : active) if (current.quantity(id) != current.quantity(active[0])) sameQuantity = false;
+    qtyValue.setText(lp != nullptr && sameQuantity ? juce::String(current.quantity(partId)) : juce::String(), juce::dontSendNotification);
+    partNameEdit.setText(lp != nullptr && active.size() == 1 ? lp->name : juce::String(), juce::dontSendNotification);
+    partNameEdit.setTextToShowWhenEmpty(lp != nullptr && active.size() == 1 ? "CAD name: " + partName(partId) : juce::String("Manufacturing name"), kDim);
     const auto* item = selected.size() == 1 ? current.findItem(selected[0]) : nullptr;
-    poseX.setText(item != nullptr ? juce::String(item->x, 2) : juce::String(), juce::dontSendNotification); poseY.setText(item != nullptr ? juce::String(item->y, 2) : juce::String(), juce::dontSendNotification); poseRot.setText(item != nullptr ? juce::String(item->rotZ, 1) : juce::String(), juce::dontSendNotification);
+    poseX.setText(item != nullptr ? mfg::formatNumber(item->x, current) : juce::String(), juce::dontSendNotification); poseY.setText(item != nullptr ? mfg::formatNumber(item->y, current) : juce::String(), juce::dontSendNotification); poseRot.setText(item != nullptr ? juce::String(item->rotZ, 1) : juce::String(), juce::dontSendNotification);
     orientX.setSelectedId(lp != nullptr ? lp->orientX / 90 + 1 : 1, juce::dontSendNotification); orientY.setSelectedId(lp != nullptr ? lp->orientY / 90 + 1 : 1, juce::dontSendNotification);
     colourHex.setText(lp != nullptr ? mfg::colourToHex(effectiveColour(partId).getARGB()) : juce::String(), juce::dontSendNotification);
     namedColours.setSelectedId(1000, juce::dontSendNotification);
     const bool has = lp != nullptr;
-    for (juce::Component* c : { (juce::Component*) &qtyMinus, (juce::Component*) &qtyPlus, (juce::Component*) &orientX, (juce::Component*) &orientY, (juce::Component*) &colourHex, (juce::Component*) &namedColours, (juce::Component*) &pickColourButton, (juce::Component*) &cadColourButton, (juce::Component*) &copyButton, (juce::Component*) &deleteButton, (juce::Component*) &rotateButton, (juce::Component*) &turnLeft, (juce::Component*) &turnRight })
+    partNameEdit.setEnabled(has && active.size() == 1);
+    qtyValue.setEnabled(has);
+    addPartsButton.setEnabled(true);
+    undoButton.setEnabled(true); redoButton.setEnabled(true);
+    for (juce::Component* c : { (juce::Component*) &qtyMinus, (juce::Component*) &qtyPlus, (juce::Component*) &orientX, (juce::Component*) &orientY, (juce::Component*) &colourHex, (juce::Component*) &namedColours, (juce::Component*) &pickColourButton, (juce::Component*) &cadColourButton })
         c->setEnabled(has);
+    for (juce::Component* c : { (juce::Component*) &copyButton, (juce::Component*) &deleteButton, (juce::Component*) &rotateButton, (juce::Component*) &turnLeft, (juce::Component*) &turnRight })
+        c->setEnabled(!selected.isEmpty());
     for (juce::Component* c : { (juce::Component*) &poseX, (juce::Component*) &poseY, (juce::Component*) &poseRot, (juce::Component*) &poseApplyButton }) c->setEnabled(item != nullptr);
     partsList.updateContent(); platesList.updateContent(); partsList.repaint(); platesList.repaint();
-    partsList.selectRow(lp != nullptr ? [&] { for (size_t i = 0; i < current.parts.size(); ++i) if (current.parts[i].partId == partId) return (int) i; return -1; }() : -1, true, false);
+    juce::SparseSet<int> rows; for (size_t i = 0; i < current.parts.size(); ++i) if (active.contains(current.parts[i].partId)) rows.addRange({ (int) i, (int) i + 1 });
+    partsList.setSelectedRows(rows, juce::dontSendNotification);
     platesList.selectRow(current.plateIndex(activePlate), true, false);
     int bad = 0; juce::StringArray lines;
     for (const auto& [id, flags] : issues) if (flags != 0) { ++bad; if (lines.size() < 2) { const auto* it = current.findItem(id); lines.add((it != nullptr ? partName(it->partId) : id) + ": " + mfg::describeIssues(flags)); } }
     const auto summary = juce::String((int) current.items.size()) + " parts on " + juce::String((int) current.plates.size()) + (current.plates.size() == 1 ? " plate. " : " plates. ");
     if (current.parts.empty()) showStatus("No parts to lay out yet. Model solid parts in the CAD workspace, then press Update from CAD.");
+    else if (current.items.empty()) showStatus("The layout is empty. Press Add parts to put the CAD parts back (Ctrl+Z also undoes a deletion), or pick a part in the list and type its quantity.");
     else if (bad == 0) showStatus(summary + "Every part is inside its plate, within the height limit and clear of the others.");
     else showStatus(summary + juce::String(bad) + " need attention (red): " + lines.joinIntoString("; ") + (bad > lines.size() ? "; ..." : ""), true);
     updating = false;
@@ -657,14 +1022,14 @@ void CadLayoutWorkspace::edit(const std::function<bool(Layout&, juce::String&)>&
 
 void CadLayoutWorkspace::selectItems(const juce::StringArray& ids)
 {
-    selected.clear(); for (const auto& id : ids) if (current.findItem(id) != nullptr) selected.add(id);
+    selected.clear(); pickedParts.clear(); for (const auto& id : ids) if (current.findItem(id) != nullptr) selected.add(id);
     if (!selected.isEmpty()) if (const auto* item = current.findItem(selected[0])) activePlate = item->plateId;
     updateColours(); updateControls(); updateGizmo();
 }
 
 bool CadLayoutWorkspace::pressed(const juce::String& drawId, const juce::ModifierKeys& mods)
 {
-    dragDelta.reset();
+    dragDelta.reset(); pickedParts.clear();
     if (drawId.isEmpty()) { if (!mods.isCtrlDown()) { selected.clear(); updateColours(); updateControls(); updateGizmo(); } return false; }
     for (const auto& prefix : { kPlatePrefix, kFramePrefix, kZonePrefix })
         if (drawId.startsWith(prefix))
@@ -787,7 +1152,13 @@ void CadLayoutWorkspace::contextMenu(const juce::String& drawId, juce::Point<int
 
 bool CadLayoutWorkspace::handleKey(const juce::KeyPress& key)
 {
-    const auto mods = key.getModifiers(); const auto code = key.getKeyCode();
+    const auto mods = key.getModifiers(); auto code = key.getKeyCode();
+    if (mods.isCtrlDown() && code >= 1 && code <= 26) code += 'A' - 1;   // Windows can report Ctrl+letter as the control character
+    if (mods.isCommandDown() && !mods.isAltDown() && (code == 'Z' || code == 'z' || code == 'Y' || code == 'y'))
+    {
+        undoRedo(code == 'Y' || code == 'y' || mods.isShiftDown());
+        return true;
+    }
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
     if (mods.isCtrlDown() && (code == 'D' || code == 'd')) { duplicateSelected(); return true; }
     if (mods.isCtrlDown() && (code == 'A' || code == 'a')) { juce::StringArray ids; for (const auto& i : current.items) if (i.plateId == activePlate) ids.add(i.id); selectItems(ids); return true; }
@@ -795,7 +1166,7 @@ bool CadLayoutWorkspace::handleKey(const juce::KeyPress& key)
     if (code == 'R' || code == 'r') { turnSelected(mods.isShiftDown() ? -90.0 : 90.0); return true; }
     if (code == 'A' || code == 'a') { arrangeAll(false); return true; }
     if (code == 'F' || code == 'f') { focusPlate(current.plateIndex(activePlate)); return true; }
-    if (code == juce::KeyPress::escapeKey) { selected.clear(); updateColours(); updateControls(); updateGizmo(); return true; }
+    if (code == juce::KeyPress::escapeKey) { selected.clear(); pickedParts.clear(); updateColours(); updateControls(); updateGizmo(); return true; }
     const double step = (mods.isShiftDown() ? 10.0 : 1.0) * juce::jmax(0.5, current.snapMm);
     if (code == juce::KeyPress::leftKey) { nudgeSelected(-step, 0); return true; }
     if (code == juce::KeyPress::rightKey) { nudgeSelected(step, 0); return true; }
@@ -846,13 +1217,14 @@ void CadLayoutWorkspace::duplicateSelected()
 void CadLayoutWorkspace::deleteSelected()
 {
     if (selected.isEmpty()) return;
-    const auto ids = selected;
+    const auto ids = selected; const auto types = activeParts();
     edit([&](Layout& l, juce::String&)
     {
         l.items.erase(std::remove_if(l.items.begin(), l.items.end(), [&](const mfg::LayoutItem& i) { return ids.contains(i.id); }), l.items.end());
         return true;
     });
-    selected.clear(); updateColours(); updateControls(); updateGizmo();
+    selected.clear(); pickedParts = types;   // the components stay active, so a quantity can be typed straight away
+    updateColours(); updateControls(); updateGizmo();
 }
 
 void CadLayoutWorkspace::moveSelectedTo(const juce::String& plateId)
@@ -893,25 +1265,94 @@ juce::StringArray CadLayoutWorkspace::selectionOrPlate(const Layout& l) const
 void CadLayoutWorkspace::applyPose()
 {
     if (selected.size() != 1) return;
-    const auto id = selected[0]; const double x = poseX.getText().getDoubleValue(), y = poseY.getText().getDoubleValue(), r = poseRot.getText().getDoubleValue();
+    const auto id = selected[0]; const auto* now = current.findItem(id); if (now == nullptr) return;
+    // Typed in the display unit and stored in millimetres; a field still showing the rounded stored value keeps the exact value.
+    const double x = poseX.getText().trim() == mfg::formatNumber(now->x, current) ? now->x : mfg::fromDisplay(poseX.getText().getDoubleValue(), current);
+    const double y = poseY.getText().trim() == mfg::formatNumber(now->y, current) ? now->y : mfg::fromDisplay(poseY.getText().getDoubleValue(), current);
+    const double r = poseRot.getText().getDoubleValue();
     edit([&](Layout& l, juce::String& e) { return mfg::setPose(l, id, x, y, r, e); });
 }
 
+// The +/- buttons step every selected component type by one; each keeps its own count.
 void CadLayoutWorkspace::applyQuantity(int delta)
 {
-    const auto partId = selectedPartId(); if (partId.isEmpty()) return;
+    const auto types = activeParts(); if (types.isEmpty()) return;
     const auto* p = printer(); if (p == nullptr) return;
-    const int n = juce::jlimit(0, 999, current.quantity(partId) + delta);
     const auto plate = activePlate;
-    edit([&](Layout& l, juce::String& e) { if (!mfg::setQuantity(l, partId, n, plate, e)) return false; mfg::arrange(l, geometry, *p, true); return true; });
+    edit([&](Layout& l, juce::String& e)
+    {
+        for (const auto& id : types) if (!mfg::setQuantity(l, id, juce::jlimit(0, 999, l.quantity(id) + delta), plate, e)) return false;
+        mfg::arrange(l, geometry, *p, true);
+        return true;
+    });
+}
+
+// A typed quantity sets every selected component type to that number. Anything that is not a whole number from 0 to 999 is refused.
+void CadLayoutWorkspace::applyQuantityText()
+{
+    const auto types = activeParts(); if (types.isEmpty()) return;
+    const auto text = qtyValue.getText().trim();
+    if (text.isEmpty()) { updateControls(); return; }   // untouched "mixed" field
+    if (!text.containsOnly("0123456789") || text.getIntValue() > 999) { updateControls(); showStatus("Quantity must be a whole number from 0 to 999.", true); return; }
+    const int n = text.getIntValue();
+    bool changed = false; for (const auto& id : types) if (current.quantity(id) != n) changed = true;
+    if (!changed) { updateControls(); return; }
+    const auto* p = printer(); if (p == nullptr) return;
+    const auto plate = activePlate;
+    edit([&](Layout& l, juce::String& e)
+    {
+        for (const auto& id : types) if (!mfg::setQuantity(l, id, n, plate, e)) return false;
+        mfg::arrange(l, geometry, *p, true);
+        return true;
+    });
+}
+
+void CadLayoutWorkspace::applyPartName()
+{
+    const auto types = activeParts(); if (types.size() != 1) return;
+    const auto id = types[0]; const auto* lp = current.findPart(id); if (lp == nullptr) return;
+    const auto name = partNameEdit.getText().trim();
+    if (name == lp->name) return;
+    edit([&](Layout& l, juce::String& e) { return mfg::setPartName(l, id, name, e); });
+}
+
+// Puts one copy of every part without copies back on the active plate and brings in parts the CAD model gained, without
+// touching the CAD model. Copies and placements that exist are left alone.
+void CadLayoutWorkspace::restoreParts()
+{
+    const auto* p = printer(); if (p == nullptr) return;
+    if (geometry.empty()) { syncFromDocument(true); if (geometry.empty()) { showStatus("The CAD model has no solid parts to add.", true); return; } }
+    const auto plate = activePlate; int restored = 0;
+    auto probe = current;
+    for (const auto& [id, g] : geometry) if (probe.findPart(id) == nullptr) probe.parts.push_back({ id, 0, 0, std::nullopt });
+    restored = mfg::restoreParts(probe, plate);
+    if (restored > 0)
+        edit([&](Layout& l, juce::String&)
+        {
+            for (const auto& [id, g] : geometry) if (l.findPart(id) == nullptr) l.parts.push_back({ id, 0, 0, std::nullopt });
+            mfg::restoreParts(l, plate);
+            mfg::arrange(l, geometry, *p, true);
+            return true;
+        });
+    pickedParts.clear();
+    showStatus(restored > 0 ? juce::String(restored) + (restored == 1 ? " part" : " parts") + " added back to the layout. Type a quantity to make more copies." : "Every CAD part already has copies in the layout.");
+}
+
+// Layout changes are steps of the one document history, so undo and redo here are the document's undo and redo.
+void CadLayoutWorkspace::undoRedo(bool redo)
+{
+    juce::String error;
+    if (!(redo ? service->redo(error) : service->undo(error))) { showStatus(error, true); return; }
+    syncFromDocument(false);
+    showStatus(redo ? "Redone." : "Undone.");
 }
 
 void CadLayoutWorkspace::applyOrientation()
 {
-    const auto partId = selectedPartId(); if (partId.isEmpty()) return;
+    const auto types = activeParts(); if (types.isEmpty()) return;
     const int ox = (orientX.getSelectedId() - 1) * 90, oy = (orientY.getSelectedId() - 1) * 90;
     orientCache.clear();
-    edit([&](Layout& l, juce::String& e) { return mfg::setOrientation(l, partId, ox, oy, e); });
+    edit([&](Layout& l, juce::String& e) { for (const auto& id : types) if (!mfg::setOrientation(l, id, ox, oy, e)) return false; return true; });
 }
 
 void CadLayoutWorkspace::applyColourText()
@@ -927,9 +1368,9 @@ void CadLayoutWorkspace::applyColourText()
 
 void CadLayoutWorkspace::setOverride(std::optional<juce::uint32> colour)
 {
-    const auto partId = selectedPartId(); if (partId.isEmpty()) return;
-    colourPreview.erase(partId);
-    edit([&](Layout& l, juce::String&) { if (auto* p = l.findPart(partId)) p->colourOverride = colour; return true; });
+    const auto types = activeParts(); if (types.isEmpty()) return;
+    for (const auto& id : types) colourPreview.erase(id);
+    edit([&](Layout& l, juce::String&) { for (const auto& id : types) if (auto* p = l.findPart(id)) p->colourOverride = colour; return true; });
 }
 
 namespace
@@ -1013,6 +1454,29 @@ void CadLayoutWorkspace::editProfile()
     }), true);
 }
 
+// A custom build surface is saved in the project (with the layout) and put on the active plate. Every field but the name is optional.
+void CadLayoutWorkspace::editSurfaceDialog()
+{
+    const auto* p = printer(); if (p == nullptr) return;
+    auto* window = new juce::AlertWindow("Custom build surface", "Describe the surface printed on. Leave a field empty when it is unknown; nothing is assumed. Sizes and temperatures are in mm and degrees C.", juce::MessageBoxIconType::NoIcon, this);
+    window->addTextEditor("name", {}, "Name"); window->addTextEditor("maker", {}, "Maker and model (optional)"); window->addTextEditor("coating", {}, "Surface material or coating (optional)");
+    window->addTextEditor("compatible", {}, "Compatible materials (optional)"); window->addTextEditor("tmin", {}, "Bed temperature minimum (optional)"); window->addTextEditor("tmax", {}, "Bed temperature maximum (optional)");
+    window->addTextEditor("w", {}, "Usable width mm (optional, default: the printer's bed)"); window->addTextEditor("d", {}, "Usable depth mm (optional)");
+    window->addButton("Save and use", 1, juce::KeyPress(juce::KeyPress::returnKey)); window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    window->enterModalState(true, juce::ModalCallbackFunction::create([safe = juce::Component::SafePointer<CadLayoutWorkspace>(this), window](int result)
+    {
+        if (safe == nullptr || result != 1) return;
+        const auto* printer = safe->printer(); if (printer == nullptr) return;
+        mfg::BuildSurface s; s.name = window->getTextEditorContents("name").trim();
+        s.id = "custom-" + juce::String(s.name.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789").isEmpty() ? juce::String(juce::Time::currentTimeMillis()) : s.name.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789"));
+        s.manufacturer = window->getTextEditorContents("maker").trim(); s.material = window->getTextEditorContents("coating").trim(); s.compatibleMaterials = window->getTextEditorContents("compatible").trim();
+        s.tempMinC = window->getTextEditorContents("tmin").getDoubleValue(); s.tempMaxC = window->getTextEditorContents("tmax").getDoubleValue();
+        s.usableWidthMm = window->getTextEditorContents("w").getDoubleValue(); s.usableDepthMm = window->getTextEditorContents("d").getDoubleValue();
+        const auto plate = safe->activePlate; const auto& pr = *printer;
+        safe->edit([&](Layout& l, juce::String& e) { return mfg::saveCustomSurface(l, s, e) && mfg::setPlateSurface(l, plate, s.id, pr, e); });
+    }), true);
+}
+
 void CadLayoutWorkspace::chooseExport()
 {
     const auto* p = printer(); if (p == nullptr) return;
@@ -1091,6 +1555,17 @@ public:
             [this] { return interactionTwo(); },
             [this] { return interactionThree(); },
             [this] { return capture("after-edits"); },
+            [this] { return keysAndHistory(); },
+            [this] { return restoreAndQuantities(); },
+            [this] { return namesAndExport(); },
+            [this] { return gridFrame(); },
+            [this] { return gridZoomedIn(); },
+            [this] { return capture("grid-zoomed-in"); },
+            [this] { workspace->showAllPlates(); return true; },
+            [this] { return gridZoomedOut(); },
+            [this] { return capture("grid-and-cards"); },
+            [this] { return unitsStart(); },
+            [this] { return unitsAndSurfaces(); },
             [this] { finish(); return true; },
         };
         startTimerHz(20);
@@ -1221,9 +1696,272 @@ private:
         service->undo(e); workspace->refresh(true);
         return true;
     }
+    // Keys go through the window's own key dispatch (focused component, its parents, then the top-level key listeners),
+    // the same path a physical key press takes after the window has decoded it.
+    bool press(const juce::KeyPress& key) { auto* peer = workspace->getPeer(); return peer != nullptr && peer->handleKeyPress(key); }
+    static juce::KeyPress ctrl(int code, bool shift = false) { return juce::KeyPress(code, juce::ModifierKeys::ctrlModifier | (shift ? juce::ModifierKeys::shiftModifier : 0), (juce::juce_wchar) code); }
+    int quantityOf(const juce::String& id) const { return workspace->layout().quantity(id); }
+    void typeQuantity(const juce::String& text)
+    {
+        auto& field = workspace->quantityField();
+        field.setText(text, juce::dontSendNotification);
+        lastReturnConsumed = submit(field);   // the editor's own Return handling (the test window cannot hold OS keyboard focus)
+    }
+    // Return in a text editor: the editor consumes the key and posts its "return pressed" message, which only arrives on a later message-loop
+    // turn; the handler is called here as well (it is idempotent) so the result can be checked in the same step.
+    static bool submit(juce::TextEditor& editor)
+    {
+        const bool consumed = editor.keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+        if (editor.onReturnKey) editor.onReturnKey();
+        return consumed;
+    }
+    bool lastReturnConsumed = false;
+
+    // Issue 3: Delete and Ctrl+Z / Ctrl+Y by key, with focus in the viewport and with focus nowhere.
+    bool keysAndHistory()
+    {
+        auto& view = workspace->viewport(); const auto& layout = workspace->layout();
+        juce::String target; for (const auto& i : layout.items) if (i.partId == housingId) { target = i.id; break; }
+        const auto before = *layout.findItem(target); const int count = (int) layout.items.size(), housings = quantityOf(housingId);
+        workspace->selectItems(juce::StringArray(target)); view.grabKeyboardFocus();
+        check(press(juce::KeyPress(juce::KeyPress::deleteKey)) && (int) workspace->layout().items.size() == count - 1 && workspace->layout().findItem(target) == nullptr, "the Delete key removes the selected copy");
+        check(press(ctrl('Z')) && (int) workspace->layout().items.size() == count && quantityOf(housingId) == housings, "Ctrl+Z restores the deleted copy and the quantity");
+        const auto* back = workspace->layout().findItem(target);
+        check(back != nullptr && back->plateId == before.plateId && std::abs(back->x - before.x) < 1e-6 && std::abs(back->y - before.y) < 1e-6 && std::abs(back->rotZ - before.rotZ) < 1e-6, "the restored copy has its old plate, position and rotation");
+        check(press(ctrl('Y')) && (int) workspace->layout().items.size() == count - 1, "Ctrl+Y redoes the deletion");
+        check(press(ctrl('Z')) && (int) workspace->layout().items.size() == count, "Ctrl+Z restores it again");
+        // Focus on nothing at all (e.g. after a dialog or a button click): the history keys still reach the workspace.
+        workspace->selectItems(juce::StringArray(target)); view.grabKeyboardFocus(); press(juce::KeyPress(juce::KeyPress::deleteKey));
+        juce::Component::unfocusAllComponents();
+        check(press(ctrl('Z')) && (int) workspace->layout().items.size() == count, "Ctrl+Z works when no component has keyboard focus");
+        // Focus in the parts list: the list passes the keys on.
+        workspace->selectItems(juce::StringArray(target)); view.grabKeyboardFocus(); press(juce::KeyPress(juce::KeyPress::deleteKey));
+        workspace->partsListBox().grabKeyboardFocus();
+        check(press(ctrl('Z')) && (int) workspace->layout().items.size() == count, "Ctrl+Z works with keyboard focus in the parts list");
+        // Delete everything, then undo the whole deletion in one step.
+        juce::StringArray all; for (const auto& i : workspace->layout().items) all.add(i.id);
+        workspace->selectItems(all); view.grabKeyboardFocus();
+        check(press(juce::KeyPress(juce::KeyPress::deleteKey)) && workspace->layout().items.empty(), "deleting every copy empties the layout");
+        check(press(ctrl('Z')) && (int) workspace->layout().items.size() == count, "one Ctrl+Z restores every deleted copy with its placement");
+        const auto buttonState = workspace->statusText();
+        return true;
+    }
+
+    // Issues 1, 2, 4: restoring from an empty layout, typed quantities, and quantity steps on several component types.
+    bool restoreAndQuantities()
+    {
+        auto& view = workspace->viewport();
+        juce::StringArray all; for (const auto& i : workspace->layout().items) all.add(i.id);
+        workspace->selectItems(all); view.grabKeyboardFocus(); press(juce::KeyPress(juce::KeyPress::deleteKey));
+        check(workspace->layout().items.empty() && workspace->statusText().contains("Add parts"), "an empty layout tells the user how to get the parts back: " + workspace->statusText());
+        workspace->addPartsToolbarButton().onClick();
+        check(quantityOf(housingId) == 1 && quantityOf(insertId) == 1 && workspace->layout().items.size() == 2, "Add parts puts one copy of every CAD part back from an empty layout");
+        // Select the housing in the parts list and type 50.
+        const auto rowOf = [&](const juce::String& id) { for (size_t i = 0; i < workspace->layout().parts.size(); ++i) if (workspace->layout().parts[i].partId == id) return (int) i; return -1; };
+        workspace->partsListBox().selectRow(rowOf(housingId), false, true);
+        typeQuantity("50");
+        check(quantityOf(housingId) == 50 && quantityOf(insertId) == 1 && (int) workspace->layout().items.size() == 51, "typing 50 and pressing Return makes 50 copies at once (housings " + juce::String(quantityOf(housingId)) + ", inserts " + juce::String(quantityOf(insertId)) + "; Return consumed " + juce::String((int) lastReturnConsumed) + "; active types " + juce::String(workspace->activeParts().size()) + "; field enabled " + juce::String((int) workspace->quantityField().isEnabled()) + "; status: " + workspace->statusText() + ")");
+        check(workspace->quantityField().getText() == "50", "the quantity field shows 50");
+        typeQuantity("1000");
+        check(quantityOf(housingId) == 50 && workspace->statusText().contains("0 to 999"), "an out-of-range quantity is refused with a message");
+        typeQuantity("0");
+        check(quantityOf(housingId) == 0 && quantityOf(insertId) == 1, "typing 0 removes every copy of that component only");
+        check(press(ctrl('Z')) && quantityOf(housingId) == 50, "Ctrl+Z undoes a typed quantity");
+        // Two component types, each 7 copies, then + once.
+        juce::SparseSet<int> both; both.addRange({ 0, (int) workspace->layout().parts.size() });
+        workspace->partsListBox().setSelectedRows(both, juce::sendNotification);
+        check(workspace->quantityField().getText().isEmpty() && workspace->quantityField().isEnabled(), "mixed quantities leave the field empty ('mixed')");
+        typeQuantity("7");
+        check(quantityOf(housingId) == 7 && quantityOf(insertId) == 7, "a typed quantity applies to every selected component type");
+        workspace->quantityPlusButton().onClick();
+        check(quantityOf(housingId) == 8 && quantityOf(insertId) == 8, "+ with two component types selected raises both from 7 to 8");
+        workspace->quantityPlusButton().onClick();
+        // Selecting one copy of each in the scene (as Ctrl-click does) behaves the same way.
+        juce::StringArray one; for (const auto& id : { housingId, insertId }) for (const auto& i : workspace->layout().items) if (i.partId == id) { one.add(i.id); break; }
+        workspace->selectItems(one);
+        check(workspace->activeParts().size() == 2 && workspace->statusText().isNotEmpty(), "selecting a copy of each type in the scene makes both active");
+        workspace->quantityPlusButton().onClick();
+        check(quantityOf(housingId) == 10 && quantityOf(insertId) == 10, "+ works the same for a selection made in the scene");
+        // Different counts keep their difference when stepped.
+        workspace->selectItems(juce::StringArray(one[0])); typeQuantity("3"); workspace->selectItems(one); workspace->quantityPlusButton().onClick();
+        check(quantityOf(housingId) == 4 && quantityOf(insertId) == 11, "mixed counts each step by one (3 -> 4 and 10 -> 11)");
+        return true;
+    }
+
+    // Issue 5: manufacturing names; the CAD features keep their own names and the names survive an update from CAD and the export.
+    bool namesAndExport()
+    {
+        auto& field = workspace->nameField();
+        workspace->partsListBox().selectRow(0, false, true);
+        const auto partId = workspace->layout().parts[0].partId;
+        const auto cadName = service->document().find(partId)->name;
+        field.setText("Towel bar housing", juce::dontSendNotification); submit(field);
+        const auto* part = workspace->layout().findPart(partId);
+        check(part != nullptr && part->name == "Towel bar housing", "the manufacturing name is stored in the layout");
+        check(service->document().find(partId)->name == cadName, "the CAD feature keeps its own name ('" + cadName + "')");
+        workspace->updateFromCad();
+        const auto* kept = workspace->layout().findPart(partId);
+        check(kept != nullptr && kept->name == "Towel bar housing", "the name stays with its source part after Update from CAD");
+        mfg::Geometry geometry; juce::String ge; mfg::extractParts(service->document(), geometry, ge);
+        const auto printer = *mfg::PrinterCatalog().find(workspace->layout().printerId);
+        mfg::ExportOptions options; options.output = folder.getChildFile("named.3mf"); CadExportPlan plan; juce::String pe;
+        check(mfg::planLayoutExport(service->document(), workspace->layout(), geometry, printer, options, plan, pe) && !plan.sources.empty() && [&] { for (const auto& s : plan.sources) if (s.id == partId) return s.name == "Towel bar housing"; return false; }(), "the export object carries the manufacturing name: " + pe);
+        field.setText({}, juce::dontSendNotification); submit(field);
+        check(workspace->layout().findPart(partId)->name.isEmpty(), "clearing the field shows the CAD name again");
+        return true;
+    }
+
+    //---- Addendum: coordinate grid, units, build surfaces, information cards, persistence ----
+    bool poll(const std::function<bool()>& condition, const juce::String& what)
+    {
+        if (condition()) { attempts = 0; return true; }
+        if (++attempts > 80) { attempts = 0; check(false, "timed out waiting for " + what); return true; }
+        return false;
+    }
+    // Grid lines of plate 0 (its origin is the world origin; plate 1 starts beyond x = 300).
+    std::vector<CadOverlayLine> plateLines(bool vertical) const
+    {
+        std::vector<CadOverlayLine> out;
+        for (const auto& l : workspace->gridLines())
+        {
+            const bool isVertical = std::abs(l.a[0] - l.b[0]) < 1e-4f;
+            if (isVertical == vertical && l.a[0] >= -0.01f && l.b[0] <= 256.01f && l.a[1] >= -0.01f && l.b[1] <= 256.01f) out.push_back(l);
+        }
+        return out;
+    }
+    static int countColour(const std::vector<CadOverlayLine>& lines, juce::uint32 argb) { int n = 0; for (const auto& l : lines) if (l.argb == argb) ++n; return n; }
+    static const CadOverlayLine* lineAt(const std::vector<CadOverlayLine>& lines, bool vertical, double mm) { for (const auto& l : lines) if (std::abs((vertical ? l.a[0] : l.a[1]) - mm) < 1e-3) return &l; return nullptr; }
+    void frameCorner() { workspace->viewport().frameBox({ 0.0f, 0.0f, 0.0f }, { 20.0f, 20.0f, 5.0f }); }
+
+    bool gridFrame() { frameCorner(); return true; }
+    bool gridZoomedIn()
+    {
+        if (!poll([&] { return plateLines(true).size() == 257; }, "1 mm grid lines when zoomed in (have " + juce::String((int) plateLines(true).size()) + ")")) return false;
+        const auto vertical = plateLines(true);
+        check(vertical.size() == 257 && plateLines(false).size() == 257, "zoomed in, plate 0 has a line every 1 mm in both directions (257 + 257)");
+        const auto* axis = lineAt(vertical, true, 0.0); const auto* major = lineAt(vertical, true, 10.0); const auto* reference = lineAt(vertical, true, 50.0); const auto* minor = lineAt(vertical, true, 1.0); const auto* major2 = lineAt(vertical, true, 120.0);
+        check(minor != nullptr && minor->argb == kMinorLine && major != nullptr && major->argb == kMajorLine && major2 != nullptr && major2->argb == kMajorLine && reference != nullptr && reference->argb == kReferenceLine, "1 mm lines are minor, 10 mm lines major and 50 mm lines stronger reference lines");
+        const auto* axisY = lineAt(plateLines(false), false, 0.0);
+        check(axis != nullptr && axisY != nullptr && axis->argb != axisY->argb && axis->argb != kReferenceLine, "the X and Y axes through the (0, 0) origin have their own colours");
+        bool onPlate = true; for (const auto& l : workspace->gridLines()) onPlate = onPlate && l.a[2] > 0.0f && l.a[2] < 1.0f && l.b[2] == l.a[2];
+        check(onPlate, "the grid lies on the plate surface");
+        const auto scene = workspace->sceneSnapshot(); bool noGridMesh = scene != nullptr;
+        if (scene != nullptr) for (const auto& m : scene->meshes) noGridMesh = noGridMesh && (m.featureId.startsWith("part:") || m.featureId.startsWith("plate:") || m.featureId.startsWith("frame:") || m.featureId.startsWith("zone:"));
+        check(noGridMesh, "the grid is not scene geometry (only parts, plates, frames and restricted areas are)");
+        // The origin label and edge labels are drawn by the overlay; paint it and look for ink near the projected origin.
+        juce::Point<float> origin; const bool visible = workspace->viewport().worldToScreen({ 0.0f, 0.0f, 0.0f }, origin);
+        auto* overlay = workspace->overlayComponent(); const auto snap = overlay->createComponentSnapshot(overlay->getLocalBounds()); int ink = 0;
+        if (visible) for (int y = (int) origin.y - 22; y < (int) origin.y + 6; ++y) for (int x = (int) origin.x - 4; x < (int) origin.x + 60; ++x) if (snap.getBounds().contains(x, y) && snap.getPixelAt(x, y).getAlpha() > 0) ++ink;
+        check(visible && ink > 40, "the (0, 0) origin is marked and labelled next to the plate corner (" + juce::String(ink) + " painted pixels)");
+        savedVertical = (int) vertical.size();
+        return true;
+    }
+    bool gridZoomedOut()
+    {
+        // The camera glides to the new view; wait until it has stopped (the same camera state on 6 consecutive ticks) and the grid has followed.
+        const auto camera = juce::JSON::toString(workspace->viewport().cameraState(), true);
+        stillTicks = camera == lastCamera ? stillTicks + 1 : 0; lastCamera = camera;
+        if (stillTicks < 6) return false;
+        if (!poll([&] { return countColour(plateLines(true), kMinorLine) == 0 && !workspace->gridLines().empty(); }, "the grid to thin out when zoomed out")) return false;
+        const auto vertical = plateLines(true);
+        check(countColour(vertical, kMinorLine) == 0 && (int) vertical.size() < savedVertical && !vertical.empty(), "zoomed out, the 1 mm lines drop away (" + juce::String((int) vertical.size()) + " vertical lines instead of " + juce::String(savedVertical) + ")");
+        check(countColour(vertical, kReferenceLine) >= 5, "zoomed out, the 50 mm reference lines remain");
+        // Information cards sit outside the plates: anything the cards add to the overlay is outside every plate's outline.
+        auto* overlay = workspace->overlayComponent(); auto& view = workspace->viewport(); const auto& layout = workspace->layout();
+        const auto withCards = overlay->createComponentSnapshot(overlay->getLocalBounds());
+        workspace->cardToggleButton().setToggleState(false, juce::dontSendNotification); workspace->cardToggleButton().onClick();
+        const auto without = overlay->createComponentSnapshot(overlay->getLocalBounds());
+        workspace->cardToggleButton().setToggleState(true, juce::dontSendNotification); workspace->cardToggleButton().onClick();
+        std::vector<juce::Rectangle<float>> plates;
+        for (size_t k = 0; k < layout.plates.size(); ++k)
+        {
+            const auto o = workspace->plateWorldOrigin((int) k); std::vector<juce::Point<float>> points;
+            for (const auto& c : { std::array<float, 3> { (float) o.first, (float) o.second, 0 }, { (float) o.first + 256, (float) o.second, 0 }, { (float) o.first + 256, (float) o.second + 256, 0 }, { (float) o.first, (float) o.second + 256, 0 } })
+            { juce::Point<float> s; if (view.worldToScreen(c, s)) points.push_back(s); }
+            if (!points.empty()) plates.push_back(juce::Rectangle<float>::findAreaContainingPoints(points.data(), (int) points.size()));
+        }
+        int differing = 0, insidePlate = 0;
+        for (int y = 0; y < withCards.getHeight(); ++y) for (int x = 0; x < withCards.getWidth(); ++x)
+            if (withCards.getPixelAt(x, y) != without.getPixelAt(x, y)) { ++differing; for (const auto& r : plates) if (r.contains((float) x, (float) y)) { ++insidePlate; break; } }
+        check(differing > 100 && insidePlate == 0, "the information cards are drawn outside the plates (" + juce::String(differing) + " card pixels, " + juce::String(insidePlate) + " inside a plate outline)");
+        check(layout.showCards, "the card toggle restored");
+        return true;
+    }
+    bool unitsStart()
+    {
+        const auto& layout = workspace->layout();
+        unitItemBefore = layout.items.front();
+        workspace->unitSelector().setSelectedId(2, juce::sendNotificationSync);
+        check(workspace->layout().displayUnit == "in", "choosing Inches changes the display unit of the layout");
+        check(std::abs(workspace->layout().items.front().x - unitItemBefore.x) < 1e-12 && std::abs(workspace->layout().items.front().y - unitItemBefore.y) < 1e-12, "stored positions stay in millimetres when the unit changes");
+        frameCorner();
+        return true;
+    }
+    bool unitsAndSurfaces()
+    {
+        if (!poll([&] { return plateLines(true).size() == 101; }, "the imperial grid (have " + juce::String((int) plateLines(true).size()) + " vertical lines)")) return false;
+        auto vertical = plateLines(true);
+        check(vertical.size() == 101 && plateLines(false).size() == 101, "in inches the grid has a line every 0.1 in (101 + 101 on a 256 mm plate), not relabelled millimetres");
+        const auto* oneInch = lineAt(vertical, true, 25.4); const auto* fiveInch = lineAt(vertical, true, 127.0); const auto* tenth = lineAt(vertical, true, 2.54);
+        check(oneInch != nullptr && oneInch->argb == kMajorLine && fiveInch != nullptr && fiveInch->argb == kReferenceLine && tenth != nullptr && tenth->argb == kMinorLine, "1 in lines are major, 5 in lines are reference lines, 0.1 in lines minor");
+        const auto layout = workspace->layout();
+        check(mfg::formatLength(256.0, layout) == "10.079 in" && std::abs(mfg::fromDisplay(1.0, layout) - 25.4) < 1e-12 && std::abs(mfg::toDisplay(25.4, layout) - 1.0) < 1e-12, "256 mm reads 10.079 in and 1 in is 25.4 mm");
+        auto mm = layout; mm.displayUnit = "mm";
+        check(mfg::formatLength(256.0, mm) == "256 mm" && mfg::formatNumber(100.0, mm) == "100" && mfg::formatNumber(12.5, mm) == "12.5", "millimetres format without stray zeros");
+        // Typed values: the spacing field takes inches and stores millimetres.
+        workspace->spacingField().setText("0.2", juce::dontSendNotification); submit(workspace->spacingField());
+        check(std::abs(workspace->layout().spacingMm - 5.08) < 1e-9, "typing 0.2 in the spacing field stores 5.08 mm");
+        workspace->selectItems(juce::StringArray(workspace->layout().items.front().id));
+        check(workspace->poseXField().getText() == mfg::formatNumber(workspace->layout().items.front().x, workspace->layout()), "the position field shows inches");
+        // Export keeps millimetre coordinates whatever the display unit.
+        mfg::Geometry geometry; juce::String ge; mfg::extractParts(service->document(), geometry, ge);
+        const auto printer = *mfg::PrinterCatalog().find(layout.printerId);
+        mfg::ExportOptions options; options.output = folder.getChildFile("units.3mf"); CadExportPlan inchPlan, mmPlan; juce::String pe;
+        auto mmLayout = layout; mmLayout.displayUnit = "mm";
+        const bool planned = mfg::planLayoutExport(service->document(), layout, geometry, printer, options, inchPlan, pe) && mfg::planLayoutExport(service->document(), mmLayout, geometry, printer, options, mmPlan, pe);
+        bool same = planned && inchPlan.parts.size() == mmPlan.parts.size() && !mmPlan.parts.empty();
+        if (same) for (size_t i = 0; i < mmPlan.parts.size(); ++i) for (int r = 1; r <= 3; ++r) for (int c = 1; c <= 4; ++c) same = same && std::abs(inchPlan.parts[i].placement.Value(r, c) - mmPlan.parts[i].placement.Value(r, c)) < 1e-12;
+        check(same, "the export plan is identical (millimetre placements) with inches or millimetres selected: " + pe);
+        // Build surfaces: the selector offers the printer's surfaces, the choice belongs to the plate, and a custom one is saved in the project.
+        auto& box = workspace->surfaceSelector(); int texturedId = 0; juce::StringArray names;
+        for (int i = 0; i < box.getNumItems(); ++i) { names.add(box.getItemText(i)); if (box.getItemText(i) == "Textured PEI Plate") texturedId = box.getItemId(i); }
+        check(texturedId != 0 && names.contains("Not specified") && names.contains("Engineering Plate"), "the surface list for the P2S offers the Bambu Studio bed types: " + names.joinIntoString(", "));
+        const auto activeId = workspace->activePlateId(); box.setSelectedId(texturedId, juce::sendNotificationSync);
+        const auto* active = workspace->layout().findPlate(activeId);
+        int others = 0; for (const auto& p : workspace->layout().plates) if (p.id != activeId && p.surfaceId.isNotEmpty()) ++others;
+        check(active != nullptr && active->surfaceId == "bambu-textured-pei-plate" && others == 0, "choosing Textured PEI Plate sets the surface of the active plate only");
+        auto l = workspace->layout(); mfg::BuildSurface custom; custom.id = "custom-smoothpeisheet"; custom.name = "Smooth PEI sheet"; custom.manufacturer = "Test maker"; custom.material = "PEI"; custom.compatibleMaterials = "PLA, PETG"; custom.tempMinC = 50; custom.tempMaxC = 70; custom.usableWidthMm = 250; custom.usableDepthMm = 250;
+        juce::String se; std::vector<mfg::BuildSurface> storage;
+        const auto otherPlate = l.plates.back().id;
+        check(mfg::saveCustomSurface(l, custom, se) && mfg::setPlateSurface(l, otherPlate, custom.id, printer, se), "a custom surface can be defined and given to a plate: " + se);
+        check(!mfg::setPlateSurface(l, otherPlate, "no-such-surface", printer, se), "an unknown surface is refused");
+        const auto* resolved = mfg::surfaceOf(l, otherPlate, printer, storage); const auto usable = mfg::usableArea(resolved, printer);
+        check(resolved != nullptr && usable.first == 250.0 && usable.second == 250.0, "the usable area follows the surface (250 x 250 mm on a 256 x 256 mm bed)");
+        l.showGrid = false; l.showCards = false;
+        check(service->document().setManufacturingLayout(l, se), "layout with surfaces and view preferences stored: " + se);
+        // Save and reopen the project.
+        const auto file = folder.getChildFile("surfaces.djo"); file.deleteFile();
+        juce::String saveError, loadError;
+        const bool saved = service->save(file, saveError); CadCommandService reopened; const bool loaded = reopened.load(file, loadError);
+        se = "save: " + saveError + " load: " + loadError;
+        const auto& back = reopened.document().manufacturingData().layout;
+        const auto* backOther = back.findPlate(otherPlate); const auto* backActive = back.findPlate(activeId);
+        check(saved && loaded && backActive != nullptr && backActive->surfaceId == "bambu-textured-pei-plate" && backOther != nullptr && backOther->surfaceId == custom.id, "each plate's build surface survives save and reopen: " + se);
+        const auto* backCustom = back.findCustomSurface(custom.id);
+        check(backCustom != nullptr && backCustom->name == custom.name && backCustom->tempMaxC == 70 && backCustom->usableWidthMm == 250 && backCustom->compatibleMaterials == "PLA, PETG", "the custom surface definition survives save and reopen");
+        check(back.displayUnit == "in" && !back.showGrid && !back.showCards, "display unit, grid and card visibility survive save and reopen");
+        // A project saved before these settings existed loads with sensible defaults.
+        auto oldJson = mfg::toJson(service->document().manufacturingData());
+        if (auto* root = oldJson.getDynamicObject()) if (auto* lay = root->getProperty("layout").getDynamicObject()) { for (const char* key : { "units", "grid", "cards", "surfaces" }) lay->removeProperty(key); if (auto* plates = lay->getProperty("plates").getArray()) for (auto& p : *plates) if (auto* o = p.getDynamicObject()) o->removeProperty("surface"); }
+        mfg::ManufacturingData old; juce::String oe; const bool oldOk = mfg::fromJson(oldJson, old, oe);
+        bool noSurfaces = true; for (const auto& p : old.layout.plates) noSurfaces = noSurfaces && p.surfaceId.isEmpty();
+        check(oldOk && old.layout.displayUnit == "mm" && old.layout.showGrid && old.layout.showCards && old.layout.customSurfaces.empty() && noSurfaces && !old.layout.plates.empty(), "an older layout loads with millimetres, grid and cards on, and no surfaces: " + oe);
+        return true;
+    }
+
     void timerCallback() override
     {
-        if (++ticks > 600) { check(false, "workspace check finished within its time limit (step " + juce::String(step) + ", " + error + ")"); finish(); return; }
+        if (++ticks > 1200) { check(false, "workspace check finished within its time limit (step " + juce::String(step) + ", " + error + ")"); finish(); return; }
         workspace->viewport().prepareFrame(0.0f, (std::uint64_t) ticks + 1000000);
         if (step < (int) steps.size() && steps[(size_t) step]()) ++step;
     }
@@ -1242,7 +1980,8 @@ private:
     std::unique_ptr<CadLayoutWorkspace> workspace;
     std::unique_ptr<juce::DocumentWindow> window;
     juce::String housingId, insertId, moved, error;
-    juce::Array<juce::var> checks; int failures = 0, ticks = 0, step = 0; bool capturing = false;
+    juce::Array<juce::var> checks; int failures = 0, ticks = 0, step = 0, attempts = 0, savedVertical = 0; bool capturing = false;
+    mfg::LayoutItem unitItemBefore; juce::String lastCamera; int stillTicks = 0;
     juce::Image lastImage;
     std::vector<std::function<bool()>> steps;
 };

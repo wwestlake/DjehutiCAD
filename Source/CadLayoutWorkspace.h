@@ -14,7 +14,7 @@
 // orbits, pans and zooms; parts are picked, dragged between plates, rotated with a gizmo, duplicated and deleted in the viewport.
 // Toolbar, parts and plates lists, plate strip and inspector are ordinary panels of the workspace; nothing needs a modal dialog.
 // The manufacturing engine (mfg::) and the document commands are unchanged: every edit is one undoable layout command.
-class CadLayoutWorkspace final : public juce::Component, private juce::Timer
+class CadLayoutWorkspace final : public juce::Component, public juce::KeyListener, private juce::Timer
 {
 public:
     explicit CadLayoutWorkspace(std::shared_ptr<djehuti::cad::CadCommandService> service);
@@ -23,6 +23,9 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     void visibilityChanged() override;
+    void parentHierarchyChanged() override;
+    bool keyPressed(const juce::KeyPress&) override;
+    bool keyPressed(const juce::KeyPress&, juce::Component*) override;
 
     // Inspection and test access (message thread).
     Viewport3D& viewport() { return view; }
@@ -41,8 +44,27 @@ public:
     void arrangeAll(bool onlyFree);
     void duplicateSelected();
     void deleteSelected();
+    void undoRedo(bool redo);
+    void restoreParts();
+    void applyQuantity(int delta);
+    void applyQuantityText();
+    void selectPartRows(const juce::SparseSet<int>& rows);
+    juce::StringArray activeParts() const;   // the component types the inspector acts on: those of the selected copies, or the ones picked in the parts list
     void refresh(bool forceScene = false);   // re-read the document now
     juce::String statusText() const { return status.getText(); }
+    const std::vector<djehuti::cad::CadOverlayLine>& gridLines() const { return gridSegments; }
+    juce::ComboBox& surfaceSelector() { return surfaceBox; }
+    juce::ComboBox& unitSelector() { return unitBox; }
+    juce::ToggleButton& gridToggleButton() { return gridToggle; }
+    juce::ToggleButton& cardToggleButton() { return cardToggle; }
+    juce::TextEditor& spacingField() { return spacing; }
+    juce::TextEditor& poseXField() { return poseX; }
+    juce::TextEditor& quantityField() { return qtyValue; }
+    juce::TextEditor& nameField() { return partNameEdit; }
+    juce::TextButton& quantityPlusButton() { return qtyPlus; }
+    juce::TextButton& addPartsToolbarButton() { return addPartsButton; }
+    juce::ListBox& partsListBox() { return partsList; }
+    void updateFromCad() { syncFromDocument(true); }
 
 private:
     class Overlay;
@@ -64,6 +86,10 @@ private:
     void rebuildPose();
     void updateColours();
     void updateGizmo();
+    void updateGrid();                        // the build plate coordinate grid (a viewport aid: inspection lines, never scene geometry)
+    std::vector<double> plateScales() const;  // screen pixels per millimetre on each plate near its visible part; 0 when the plate is off screen
+    juce::String gridKey() const;            // which grid level each plate shows at the current zoom; changes when the camera crosses a threshold
+    void editSurfaceDialog();
     void updateControls();
     void showStatus(const juce::String& text, bool error = false);
     const djehuti::cad::mfg::PrinterProfile* printer() const;
@@ -80,7 +106,7 @@ private:
     void contextMenu(const juce::String& drawId, juce::Point<int> screen);
     bool handleKey(const juce::KeyPress& key);
     void applyPose();
-    void applyQuantity(int delta);
+    void applyPartName();
     void applyOrientation();
     void applyColourText();
     void chooseColour();
@@ -105,7 +131,10 @@ private:
     mutable std::map<juce::String, djehuti::cad::mfg::OrientedPart> orientCache;
     std::map<juce::String, djehuti::cad::CadMesh> partMeshes;
     juce::String activePlate, scenePlateSignature, scenePartSignature;
-    juce::StringArray selected;
+    juce::StringArray selected, pickedParts;
+    std::vector<djehuti::cad::CadOverlayLine> volumeLines, gridSegments;
+    juce::String lastGridKey;
+    juce::Component::SafePointer<juce::Component> keyHost;
     std::shared_ptr<const djehuti::cad::CadRenderSnapshot> scene;
     std::shared_ptr<const djehuti::cad::CadPoseSnapshot> pose;
     std::uint64_t sceneRevision = 0, poseSerial = 0, shownLayoutRevision = ~0ull, shownDocumentRevision = ~0ull, shownDocumentInstance = ~0ull, frameSerial = 0, shownOverlay = 0;
@@ -120,14 +149,14 @@ private:
     std::unique_ptr<PartsModel> partsModel;
     std::unique_ptr<PlatesModel> platesModel;
     juce::ListBox partsList, platesList;
-    juce::ComboBox printerBox, orientX, orientY, namedColours;
-    juce::TextEditor poseX, poseY, poseRot, plateName, colourHex, filaments, spacing, snap;
-    juce::ToggleButton snapToggle { "Snap" }, bambuToggle { "Bambu Studio project metadata" };
-    juce::Label printerNote, partTitle, itemTitle, colourTitle, plateTitle, exportTitle, status, spacingLabel, snapLabel, qtyLabel, qtyValue;
+    juce::ComboBox printerBox, orientX, orientY, namedColours, surfaceBox, unitBox;
+    juce::TextEditor poseX, poseY, poseRot, plateName, colourHex, filaments, spacing, snap, qtyValue, partNameEdit;
+    juce::ToggleButton gridToggle { "Plate grid" }, cardToggle { "Plate info" }, snapToggle { "Snap" }, bambuToggle { "Bambu Studio project metadata" };
+    juce::Label printerNote, partTitle, itemTitle, colourTitle, plateTitle, exportTitle, status, spacingLabel, snapLabel, qtyLabel, nameLabel, surfaceLabel;
     juce::TextButton arrangeAllButton { "Arrange all" }, arrangeFreeButton { "Arrange free" }, alignButton { "Align" }, distributeButton { "Distribute" }, gridButton { "Grid" }, snapNowButton { "Snap to grid" },
         copyButton { "Copy" }, deleteButton { "Delete" }, rotateButton { "Rotate 90" }, allPlatesButton { "All plates" }, focusButton { "Focus plate" }, topButton { "Top" }, isoButton { "Iso" },
-        updateButton { "Update from CAD" }, exportButton { "Export Bambu project..." }, profileButton { "Printer..." }, addPlateButton { "+ Plate" }, duplicatePlateButton { "Duplicate" }, removePlateButton { "Remove" },
-        qtyMinus { "-" }, qtyPlus { "+" }, poseApplyButton { "Apply" }, turnLeft { "-90" }, turnRight { "+90" }, pickColourButton { "Pick..." }, cadColourButton { "CAD colour" };
+        updateButton { "Update from CAD" }, addPartsButton { "Add parts" }, undoButton { "Undo" }, redoButton { "Redo" }, exportButton { "Export Bambu project..." }, profileButton { "Printer..." }, addPlateButton { "+ Plate" }, duplicatePlateButton { "Duplicate" }, removePlateButton { "Remove" },
+        customSurfaceButton { "Custom..." }, allSurfacesButton { "All plates" }, qtyMinus { "-" }, qtyPlus { "+" }, poseApplyButton { "Apply" }, turnLeft { "-90" }, turnRight { "+90" }, pickColourButton { "Pick..." }, cadColourButton { "CAD colour" };
     juce::Rectangle<int> colourSwatch;
     std::unique_ptr<juce::FileChooser> chooser;
 

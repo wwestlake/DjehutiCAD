@@ -218,11 +218,25 @@ juce::var toJson(const ManufacturingData& data)
     auto* layout = new juce::DynamicObject();
     layout->setProperty("printerId", l.printerId); layout->setProperty("spacingMm", l.spacingMm); layout->setProperty("snapMm", l.snapMm); layout->setProperty("nextNumber", l.nextNumber);
     juce::Array<juce::var> plates, parts, items;
-    for (const auto& p : l.plates) { auto* o = new juce::DynamicObject(); o->setProperty("id", p.id); o->setProperty("name", p.name); plates.add(juce::var(o)); }
+    for (const auto& p : l.plates) { auto* o = new juce::DynamicObject(); o->setProperty("id", p.id); o->setProperty("name", p.name); if (p.surfaceId.isNotEmpty()) o->setProperty("surface", p.surfaceId); plates.add(juce::var(o)); }
+    layout->setProperty("units", l.displayUnit); layout->setProperty("grid", l.showGrid); layout->setProperty("cards", l.showCards);
+    juce::Array<juce::var> surfaces;
+    for (const auto& s : l.customSurfaces)
+    {
+        auto* o = new juce::DynamicObject(); o->setProperty("id", s.id); o->setProperty("name", s.name);
+        for (const auto& [key, text] : { std::pair<const char*, const juce::String&> { "manufacturer", s.manufacturer }, { "material", s.material }, { "compatible", s.compatibleMaterials } }) if (text.isNotEmpty()) o->setProperty(key, text);
+        if (s.tempMinC > 0.0) o->setProperty("tempMinC", s.tempMinC);
+        if (s.tempMaxC > 0.0) o->setProperty("tempMaxC", s.tempMaxC);
+        if (s.usableWidthMm > 0.0) o->setProperty("usableWidthMm", s.usableWidthMm);
+        if (s.usableDepthMm > 0.0) o->setProperty("usableDepthMm", s.usableDepthMm);
+        surfaces.add(juce::var(o));
+    }
+    layout->setProperty("surfaces", surfaces);
     for (const auto& p : l.parts)
     {
         auto* o = new juce::DynamicObject(); o->setProperty("partId", p.partId); o->setProperty("orientX", p.orientX); o->setProperty("orientY", p.orientY);
         if (p.colourOverride.has_value()) o->setProperty("colour", colourToHex(*p.colourOverride));
+        if (p.name.isNotEmpty()) o->setProperty("name", p.name);
         parts.add(juce::var(o));
     }
     for (const auto& i : l.items)
@@ -254,11 +268,24 @@ bool fromJson(const juce::var& json, ManufacturingData& data, juce::String& erro
     if (l.hasProperty("spacingMm")) out.spacingMm = l["spacingMm"];
     if (l.hasProperty("snapMm")) out.snapMm = l["snapMm"];
     if (l.hasProperty("nextNumber")) out.nextNumber = l["nextNumber"];
-    if (const auto* list = l["plates"].getArray()) for (const auto& v : *list) out.plates.push_back({ v["id"].toString(), v["name"].toString() });
+    if (const auto* list = l["plates"].getArray()) for (const auto& v : *list) out.plates.push_back({ v["id"].toString(), v["name"].toString(), v["surface"].toString() });
+    // Older projects have none of these: millimetres, grid and cards on, no custom surfaces.
+    if (l.hasProperty("units")) { const auto u = l["units"].toString(); if (u != "mm" && u != "in") { error = "Unknown display unit '" + u + "' in the layout."; return false; } out.displayUnit = u; }
+    if (l.hasProperty("grid")) out.showGrid = (bool) l["grid"];
+    if (l.hasProperty("cards")) out.showCards = (bool) l["cards"];
+    if (const auto* list = l["surfaces"].getArray())
+        for (const auto& v : *list)
+        {
+            BuildSurface s; s.id = v["id"].toString(); s.name = v["name"].toString(); s.manufacturer = v["manufacturer"].toString(); s.material = v["material"].toString(); s.compatibleMaterials = v["compatible"].toString();
+            s.tempMinC = v["tempMinC"]; s.tempMaxC = v["tempMaxC"]; s.usableWidthMm = v["usableWidthMm"]; s.usableDepthMm = v["usableDepthMm"];
+            if (s.id.isEmpty() || s.name.isEmpty()) { error = "A custom build surface needs an id and a name."; return false; }
+            out.customSurfaces.push_back(s);
+        }
     if (const auto* list = l["parts"].getArray())
         for (const auto& v : *list)
         {
             LayoutPart p; p.partId = v["partId"].toString(); p.orientX = v["orientX"]; p.orientY = v["orientY"];
+            if (v.hasProperty("name")) p.name = v["name"].toString();
             if (v.hasProperty("colour")) { juce::uint32 argb = 0; if (!colourFromText(v["colour"].toString(), argb)) { error = "Invalid colour override for " + p.partId; return false; } p.colourOverride = argb; }
             out.parts.push_back(p);
         }
@@ -275,6 +302,53 @@ bool fromJson(const juce::var& json, ManufacturingData& data, juce::String& erro
     }
     return true;
 }
+
+// ---------------- Build surfaces and display units ----------------
+const BuildSurface* Layout::findCustomSurface(const juce::String& id) const { for (const auto& s : customSurfaces) if (s.id == id) return &s; return nullptr; }
+
+std::vector<BuildSurface> builtInSurfaces(const PrinterProfile& printer)
+{
+    std::vector<BuildSurface> out;
+    if (printer.exportAdapter != "bambu-3mf") return out;
+    // The surface choices Bambu Studio offers for its printers (the bed_type setting). Bambu's machine profiles publish no
+    // per-surface size, material or temperature, so those stay unspecified here rather than being guessed.
+    for (const char* name : { "Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate" })
+    {
+        BuildSurface s; s.name = name; s.id = "bambu-" + juce::String(name).toLowerCase().replaceCharacter(' ', '-'); s.manufacturer = "Bambu Lab";
+        s.sourceName = "Bambu Studio bed_type setting (surface name only; no size or temperature published in the machine profiles)"; s.builtIn = true;
+        out.push_back(s);
+    }
+    return out;
+}
+
+const BuildSurface* surfaceOf(const Layout& layout, const juce::String& plateId, const PrinterProfile& printer, std::vector<BuildSurface>& storage)
+{
+    const auto* plate = layout.findPlate(plateId);
+    if (plate == nullptr || plate->surfaceId.isEmpty()) return nullptr;
+    if (const auto* custom = layout.findCustomSurface(plate->surfaceId)) return custom;
+    storage = builtInSurfaces(printer);
+    for (const auto& s : storage) if (s.id == plate->surfaceId) return &s;
+    return nullptr;
+}
+
+std::pair<double, double> usableArea(const BuildSurface* surface, const PrinterProfile& printer)
+{
+    const double w = surface != nullptr && surface->usableWidthMm > 0.0 ? std::min(surface->usableWidthMm, printer.bedWidthMm) : printer.bedWidthMm;
+    const double d = surface != nullptr && surface->usableDepthMm > 0.0 ? std::min(surface->usableDepthMm, printer.bedDepthMm) : printer.bedDepthMm;
+    return { w, d };
+}
+
+bool isInches(const Layout& layout) { return layout.displayUnit == "in"; }
+double toDisplay(double mm, const Layout& layout) { return isInches(layout) ? mm / 25.4 : mm; }
+double fromDisplay(double value, const Layout& layout) { return isInches(layout) ? value * 25.4 : value; }
+juce::String unitSuffix(const Layout& layout) { return isInches(layout) ? "in" : "mm"; }
+juce::String formatNumber(double mm, const Layout& layout)
+{
+    const auto text = juce::String(toDisplay(mm, layout), isInches(layout) ? 3 : 2);
+    return text.contains(".") ? text.trimCharactersAtEnd("0").trimCharactersAtEnd(".") : text;   // only fractional zeros go
+}
+juce::String formatLength(double mm, const Layout& layout) { return formatNumber(mm, layout) + " " + unitSuffix(layout); }
+GridSteps gridSteps(const Layout& layout) { return isInches(layout) ? GridSteps { 2.54, 25.4, 127.0 } : GridSteps { 1.0, 10.0, 50.0 }; }
 
 // ---------------- Geometry ----------------
 namespace
@@ -505,11 +579,43 @@ juce::String duplicatePlate(Layout& layout, const juce::String& plateId, juce::S
     const auto* source = layout.findPlate(plateId);
     if (source == nullptr) { error = "Unknown plate " + plateId; return {}; }
     const auto name = source->name + " copy";
+    const auto surface = source->surfaceId;
     const auto id = addPlate(layout, name);
+    for (auto& p : layout.plates) if (p.id == id) p.surfaceId = surface;   // a copy of a plate keeps its build surface
     std::vector<LayoutItem> copies;
     for (const auto& i : layout.items) if (i.plateId == plateId) { auto c = i; c.plateId = id; copies.push_back(c); }
     for (auto& c : copies) { c.id = newItemId(layout); layout.items.push_back(c); }
     return id;
+}
+
+bool setPlateSurface(Layout& layout, const juce::String& plateId, const juce::String& surfaceId, const PrinterProfile& printer, juce::String& error)
+{
+    for (auto& p : layout.plates) if (p.id == plateId)
+    {
+        if (surfaceId.isNotEmpty() && layout.findCustomSurface(surfaceId) == nullptr)
+        {
+            const auto builtIn = builtInSurfaces(printer);
+            if (std::none_of(builtIn.begin(), builtIn.end(), [&](const BuildSurface& s) { return s.id == surfaceId; })) { error = "Unknown build surface " + surfaceId; return false; }
+        }
+        p.surfaceId = surfaceId; return true;
+    }
+    error = "Unknown plate " + plateId; return false;
+}
+
+bool saveCustomSurface(Layout& layout, const BuildSurface& surface, juce::String& error)
+{
+    if (surface.id.isEmpty() || surface.name.trim().isEmpty()) { error = "A build surface needs a name."; return false; }
+    if (surface.id.startsWith("bambu-")) { error = "The id 'bambu-...' is reserved for built-in surfaces."; return false; }
+    if (surface.usableWidthMm < 0.0 || surface.usableDepthMm < 0.0 || surface.tempMinC < 0.0 || surface.tempMaxC < surface.tempMinC) { error = "Sizes must not be negative and the maximum temperature must not be below the minimum."; return false; }
+    auto stored = surface; stored.builtIn = false; stored.name = surface.name.trim();
+    for (auto& s : layout.customSurfaces) if (s.id == stored.id) { s = stored; return true; }
+    layout.customSurfaces.push_back(stored); return true;
+}
+
+bool setDisplayUnit(Layout& layout, const juce::String& unit, juce::String& error)
+{
+    if (unit != "mm" && unit != "in") { error = "Display unit must be mm or in."; return false; }
+    layout.displayUnit = unit; return true;
 }
 
 bool renamePlate(Layout& layout, const juce::String& plateId, const juce::String& name, juce::String& error)
@@ -554,6 +660,23 @@ bool setPose(Layout& layout, const juce::String& itemId, double x, double y, dou
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(rotZ)) { error = "Position and rotation must be finite numbers."; return false; }
     item->x = x; item->y = y; item->rotZ = std::fmod(rotZ, 360.0);
     return true;
+}
+
+bool setPartName(Layout& layout, const juce::String& partId, const juce::String& name, juce::String& error)
+{
+    auto* part = layout.findPart(partId);
+    if (part == nullptr) { error = "Unknown layout part " + partId; return false; }
+    if (name.length() > 120) { error = "A part name can have at most 120 characters."; return false; }
+    part->name = name.trim();
+    return true;
+}
+
+int restoreParts(Layout& layout, const juce::String& plateId)
+{
+    int restored = 0;
+    for (const auto& part : layout.parts)
+        if (layout.quantity(part.partId) == 0) { juce::String ignored; if (setQuantity(layout, part.partId, 1, plateId, ignored)) ++restored; }
+    return restored;
 }
 
 bool setOrientation(Layout& layout, const juce::String& partId, int ox, int oy, juce::String& error)
@@ -840,9 +963,10 @@ bool planLayoutExport(const CadDocument&, const Layout& layout, const Geometry& 
     {
         const auto g = geometry.find(item.partId); const auto* lp = layout.findPart(item.partId); const int plate = layout.plateIndex(item.plateId);
         if (g == geometry.end() || lp == nullptr || plate < 0) { error = "A layout part no longer exists in the CAD model; update the layout first."; return false; }
-        if (sourced.insert(item.partId).second) plan.sources.push_back({ item.partId, g->second.name, g->second.shape });
+        const auto& shownName = lp->name.isNotEmpty() ? lp->name : g->second.name;   // the manufacturing name, when one was given
+        if (sourced.insert(item.partId).second) plan.sources.push_back({ item.partId, shownName, g->second.shape });
         CadExportPart part;
-        part.id = item.id; part.name = g->second.name; part.sourceId = item.partId; part.materialName = g->second.materialName;
+        part.id = item.id; part.name = shownName; part.sourceId = item.partId; part.materialName = g->second.materialName;
         part.colourArgb = lp->colourOverride.has_value() ? lp->colourOverride : g->second.cadColour;
         part.plate = plate + 1; part.placement = itemTransform(g->second, *lp, item);
         for (int k = 0; k < 3; ++k) { part.min[k] = 1e300; part.max[k] = -1e300; }

@@ -64,13 +64,26 @@ private:
     std::vector<PrinterProfile> profiles;
 };
 
-struct LayoutPlate { juce::String id, name; };
+// The physical printing surface on a plate (textured PEI, an engineering plate, a user's own sheet). It is separate from the printer:
+// the printer profile owns the machine dimensions, build volume and restrictions; a surface only describes what is printed on.
+// Optional numbers are 0 when the maker did not publish them; nothing is invented for built-in entries.
+struct BuildSurface
+{
+    juce::String id, name, manufacturer, material, compatibleMaterials, sourceName;
+    double tempMinC = 0.0, tempMaxC = 0.0;               // recommended bed temperature range; 0 = not specified
+    double usableWidthMm = 0.0, usableDepthMm = 0.0;     // printable area on this surface; 0 = the printer's whole bed
+    bool builtIn = false;
+};
+std::vector<BuildSurface> builtInSurfaces(const PrinterProfile& printer);   // the surfaces the printer's maker offers (Bambu Studio's bed types for Bambu printers)
+
+struct LayoutPlate { juce::String id, name, surfaceId; };   // surfaceId: a built-in or custom BuildSurface id; empty = not specified
 // One physical part in the layout. Quantity is the number of items that refer to it.
 struct LayoutPart
 {
     juce::String partId;
     int orientX = 0, orientY = 0;                // degrees, multiples of 90: how the part lies before it is turned about Z
     std::optional<juce::uint32> colourOverride;  // manufacturing colour; empty inherits the CAD appearance colour
+    juce::String name;                           // manufacturing name; empty shows the CAD part's name. Never renames the CAD feature
 };
 struct LayoutItem { juce::String id, partId, plateId; double x = 0.0, y = 0.0, rotZ = 0.0; };   // x, y: centre of the footprint on the plate
 
@@ -82,7 +95,11 @@ struct Layout
     std::vector<LayoutPart> parts;
     std::vector<LayoutItem> items;
     int nextNumber = 1;
+    std::vector<BuildSurface> customSurfaces;   // user-defined surfaces, saved with the project
+    juce::String displayUnit = "mm";            // "mm" or "in" (the keys the export units use); positions are always stored in millimetres
+    bool showGrid = true, showCards = true;     // viewport aids; never part of the exported geometry
     bool empty() const { return plates.empty() && parts.empty() && items.empty() && printerId.isEmpty(); }
+    const BuildSurface* findCustomSurface(const juce::String& id) const;
     const LayoutPart* findPart(const juce::String& partId) const;
     LayoutPart* findPart(const juce::String& partId);
     const LayoutItem* findItem(const juce::String& id) const;
@@ -91,6 +108,21 @@ struct Layout
     int quantity(const juce::String& partId) const;
     int plateIndex(const juce::String& plateId) const;   // 0-based, -1 when unknown
 };
+
+// The surface a plate uses (custom surfaces first, then the printer's own); null when none is chosen or the id is unknown.
+const BuildSurface* surfaceOf(const Layout& layout, const juce::String& plateId, const PrinterProfile& printer, std::vector<BuildSurface>& storage);
+// Usable area on a plate: the surface's own size when it gives one, never larger than the printer's bed.
+std::pair<double, double> usableArea(const BuildSurface* surface, const PrinterProfile& printer);
+
+// ---- Display units. Millimetres are authoritative; inches only change what is shown and typed. ----
+bool isInches(const Layout& layout);
+double toDisplay(double mm, const Layout& layout);
+double fromDisplay(double value, const Layout& layout);
+juce::String unitSuffix(const Layout& layout);                         // "mm" or "in"
+juce::String formatLength(double mm, const Layout& layout);            // "256 mm", "10.079 in"
+juce::String formatNumber(double mm, const Layout& layout);            // the number only, for editable fields
+struct GridSteps { double minorMm, majorMm, referenceMm; };
+GridSteps gridSteps(const Layout& layout);                             // mm: 1/10/50; inches: 0.1/1/5 in
 
 // Document record: default appearance colour per CAD part (ARGB) and the manufacturing layout.
 struct ManufacturingData
@@ -139,10 +171,15 @@ Layout createFromParts(const Geometry& geometry, const PrinterProfile& printer);
 juce::String addPlate(Layout& layout, const juce::String& name = {});
 bool removePlate(Layout& layout, const juce::String& plateId, const juce::String& moveItemsTo, juce::String& error);
 juce::String duplicatePlate(Layout& layout, const juce::String& plateId, juce::String& error);   // copies items; quantities rise
+bool setPlateSurface(Layout& layout, const juce::String& plateId, const juce::String& surfaceId, const PrinterProfile& printer, juce::String& error);   // empty = not specified
+bool saveCustomSurface(Layout& layout, const BuildSurface& surface, juce::String& error);   // creates or replaces a custom surface
+bool setDisplayUnit(Layout& layout, const juce::String& unit, juce::String& error);          // "mm" or "in"
 bool renamePlate(Layout& layout, const juce::String& plateId, const juce::String& name, juce::String& error);
 bool moveItems(Layout& layout, const juce::StringArray& itemIds, const juce::String& plateId, juce::String& error);
 bool setQuantity(Layout& layout, const juce::String& partId, int quantity, const juce::String& plateId, juce::String& error);
 bool setPose(Layout& layout, const juce::String& itemId, double x, double y, double rotZ, juce::String& error);
+bool setPartName(Layout& layout, const juce::String& partId, const juce::String& name, juce::String& error);   // empty restores the CAD name
+int restoreParts(Layout& layout, const juce::String& plateId);   // one copy of every part that has none; returns how many parts came back
 bool setOrientation(Layout& layout, const juce::String& partId, int orientX, int orientY, juce::String& error);
 
 struct ArrangeResult { int placed = 0, unplaced = 0, platesUsed = 0; juce::StringArray notes; };

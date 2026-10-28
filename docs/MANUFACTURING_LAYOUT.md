@@ -24,6 +24,45 @@ a real 3-D scene of build plates with the actual parts on them, and integrated p
   status line; plates with problems are marked in the strip and in their label.
 * Every change is one undoable document command; the workspace follows the document (undo, redo, open, CAD edits).
 
+## Interactive corrections (first user testing)
+
+* **Quantity.** The quantity field is a text field: type a number (0 to 999) and press Return or leave the field. The + and - buttons remain.
+  A number outside 0 to 999 is refused with a message and the old value stays.
+* **Several component types.** The inspector acts on every component type in the selection (copies picked in the scene, or rows picked in the parts
+  list with Ctrl/Shift). A typed quantity applies to all of them; + and - step each by one, so 7 and 3 become 8 and 4. When the quantities differ the
+  field is empty and shows "mixed". Colour and orientation apply to all selected types; the name applies to one, and its field is disabled otherwise.
+  The title above the inspector names the selected components.
+* **Restoring parts.** "Add parts" (toolbar) puts one copy of every part that has none back on the active plate and brings in parts the CAD model gained.
+  After deleting every copy the parts stay in the list (quantity 0) and stay selected, so a quantity can be typed straight away. "Update from CAD" still
+  only adds parts that are new to the layout and drops parts that no longer exist; deleted copies stay deleted (its tooltip says so).
+* **Undo and redo.** Layout edits were already undoable document commands; the keys never reached them (root cause: the workspace did not handle
+  Ctrl+Z / Ctrl+Y, and no key listener caught them when focus was outside the 3-D view). Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z now work with focus in the
+  view, in the parts list, or nowhere, while the tab is showing; text fields keep their own text undo. Undo and Redo buttons are in the toolbar.
+  The layout shares the one document history with CAD edits.
+* **Names.** Each part has an optional manufacturing name (inspector, "Name"), saved in the layout and used in the parts list, labels and the exported
+  object names. The CAD feature is never renamed, the name stays with its part id through "Update from CAD", and clearing the field shows the CAD name again.
+
+## Build plate presentation (grid, units, surfaces, information card)
+
+* **Coordinate grid** (toolbar-independent toggle "Plate grid", saved in the layout). Graph-paper lines on every plate that is on screen: minor 1 mm,
+  major 10 mm, reference 50 mm (inches: 0.1 in, 1 in, 5 in). The X axis (y = 0) and Y axis (x = 0) through the plate's front-left origin have their
+  own colours; the origin is marked "(0, 0)". Edge labels show coordinates at 10/50/100 mm style steps spaced at least 44 px apart. The level of detail
+  follows the zoom: 1 mm lines appear only when they are at least 7 px apart, then 10 mm, then 50 mm only. The lines are viewport inspection lines in
+  world coordinates (they stay on the plate while the camera moves) and are not scene geometry or export data.
+* **Units.** Millimetres are stored and exported; a display unit (mm or in) is saved with the layout and changes the displayed and typed coordinates,
+  spacing and snap, grid steps and labels, and the printer note. Imperial uses imperial intervals, not relabelled millimetres. The unit keys "mm" / "in"
+  are those of the export dialog's units; the application had no other display-unit setting to reuse. The export plan is identical for either unit.
+* **Build surface.** Chosen per plate, independent of the printer ("Surface" selector, "Custom...", "All plates"). Printer profiles stay authoritative for
+  machine size, height and restricted areas. For Bambu printers the list is Bambu Studio's bed types (Cool Plate, Engineering Plate, High Temp Plate,
+  Textured PEI Plate); Bambu's machine profiles publish no size, coating or temperature for them, so those are shown as not specified. Custom surfaces
+  (name, maker, coating, compatible materials, bed temperature range, usable area) are saved in the project. Usable area is informational: arrangement
+  still follows the printer's bed.
+* **Information card** (toggle "Plate info"). BUILD PLATE nn, printer, surface, dimensions, usable area and origin, plus maker, coating, compatible materials and
+  bed temperature when the surface gives them, in the display unit. It is drawn beside the plate (left, right, above or below, wherever it fits clear of
+  every plate); when there is no room it shrinks to one line. It is a screen annotation, not geometry.
+* **Persistence.** Surface per plate, custom surfaces, display unit, grid and card visibility are part of the layout record (OCAF container 12). Older
+  projects load with millimetres, grid and cards on and no surface.
+
 ## Architecture (four separate layers)
 
 | Layer | Where | Knows about |
