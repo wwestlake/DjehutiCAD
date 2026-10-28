@@ -1492,6 +1492,95 @@ bool runCadExportCheck(juce::var& report)
                 const auto again = dir.getChildFile("materials-reopened.3mf"); CadExportResult rAgain; juce::String eAgain;
                 if (opened && record(exportMat(reopened, CadExportFormat::threeMF, again, rAgain, eAgain), "3MF export after reopen", eAgain)) check3mf(again, "3MF after reopen");
             }
+            // Bambu Studio / OrcaSlicer compatibility: per-object filament numbers in Metadata/model_settings.config, only from an explicit mapping.
+            {
+                const auto entryText = [](const juce::File& file, const juce::String& entry)
+                {
+                    juce::ChildProcess tar;
+                    if (!tar.start(juce::StringArray { "tar", "-xOf", file.getFullPathName(), entry })) return juce::String();
+                    return tar.readAllProcessOutput();
+                };
+                const auto hasEntry = [](const juce::File& file, const juce::String& entry)
+                {
+                    juce::ChildProcess tar;
+                    return tar.start(juce::StringArray { "tar", "-tf", file.getFullPathName() }) && tar.readAllProcessOutput().contains(entry);
+                };
+                const auto exportWith = [&](const juce::File& out, bool bambu, const juce::String& mapText, CadExportResult& result, juce::String& error)
+                {
+                    CadExportSettings settings; settings.format = CadExportFormat::threeMF; settings.output = out; settings.overwrite = true; settings.bambuCompatibility = bambu;
+                    if (!exporting::parseFilamentMap(mapText, settings.filamentMap, error)) return false;
+                    CadExportPlan p;
+                    if (!mat.planExport(settings, p, error)) return false;
+                    result = CadCommandService::runExport(p); if (!result.ok) error = result.error; return result.ok;
+                };
+                std::map<juce::String, CadFilamentSlot> parsed; juce::String parseError;
+                record(exporting::parseFilamentMap("PETG - Standard = 1; TPU 95A = 2 external", parsed, parseError) && parsed.size() == 2 && parsed["PETG - Standard"].slot == 1 && !parsed["PETG - Standard"].external
+                           && parsed["TPU 95A"].slot == 2 && parsed["TPU 95A"].external, "filament mapping text parses material = slot [external]");
+                std::map<juce::String, CadFilamentSlot> bad; juce::String badError;
+                record(!exporting::parseFilamentMap("PETG - Standard", bad, badError) && !exporting::parseFilamentMap("PETG = 0", bad, badError) && !exporting::parseFilamentMap("PETG = 33", bad, badError) && !exporting::parseFilamentMap("PETG = 1 sideways", bad, badError),
+                       "filament mapping refuses a missing slot, slot 0, slot above 32 and unknown words");
+                CadExportSettings fromJson; juce::String jsonError;
+                const bool jsonOk = exporting::settingsFromJson(juce::JSON::parse(R"({"format":"3mf","path":")" + dir.getChildFile("x.3mf").getFullPathName().replace("\\", "\\\\") + R"(","filament_map":{"PETG - Standard":1,"TPU 95A":{"slot":2,"external":true}}})"), fromJson, jsonError);
+                record(jsonOk && fromJson.bambuCompatibility && fromJson.filamentMap.size() == 2 && fromJson.filamentMap["TPU 95A"].external, "Bambu compatibility defaults to ON and the API accepts a filament map", jsonError);
+
+                // Ids as written in the package (a reader may renumber resources), by object name.
+                const auto objectIds = [&](const juce::File& file)
+                {
+                    std::map<juce::String, int> ids;
+                    if (const auto model = std::unique_ptr<juce::XmlElement>(juce::XmlDocument::parse(modelXml(file))))
+                        if (const auto* resources = model->getChildByName("resources"))
+                            for (auto* o : resources->getChildWithTagNameIterator("object")) ids[o->getStringAttribute("name")] = o->getIntAttribute("id");
+                    return ids;
+                };
+                const auto withMap = dir.getChildFile("bambu-mapped.3mf"); CadExportResult rMap; juce::String eMap;
+                if (record(exportWith(withMap, true, "PETG - Standard = 1; TPU 95A = 2 external", rMap, eMap), "3MF export with Bambu compatibility and a filament mapping", eMap))
+                {
+                    const auto config = entryText(withMap, "Metadata/model_settings.config");
+                    const auto ids = objectIds(withMap);
+                    const auto h = ids.count("Housing") != 0 ? juce::String(ids.at("Housing")) : juce::String("?"), f = ids.count("Flexible insert") != 0 ? juce::String(ids.at("Flexible insert")) : juce::String("?");
+                    const auto xml = std::unique_ptr<juce::XmlElement>(juce::XmlDocument::parse(config));
+                    std::map<juce::String, std::pair<juce::String, juce::String>> byId;   // object id -> name, extruder
+                    if (xml != nullptr)
+                        for (auto* o : xml->getChildWithTagNameIterator("object"))
+                        {
+                            std::pair<juce::String, juce::String> value;
+                            for (auto* m : o->getChildWithTagNameIterator("metadata")) { if (m->getStringAttribute("key") == "name") value.first = m->getStringAttribute("value"); if (m->getStringAttribute("key") == "extruder") value.second = m->getStringAttribute("value"); }
+                            byId[o->getStringAttribute("id")] = value;
+                        }
+                    record(xml != nullptr && byId.size() == 2 && byId[h].first == "Housing" && byId[h].second == "1" && byId[f].first == "Flexible insert" && byId[f].second == "2",
+                           "model_settings.config gives the Housing extruder 1 and the Flexible insert extruder 2, keyed by the 3MF object ids", "Housing id " + h + ", insert id " + f + "\n" + config);
+                    const auto model = modelXml(withMap);
+                    record(model.contains("name=\"Application\" type=\"string\">DjehutiCAD<") || model.contains(">DjehutiCAD</metadata>"), "the file still names DjehutiCAD as its application (no Bambu impersonation)");
+                    check3mf(withMap, "3MF with Bambu metadata");
+                    bool externalWarned = false, caveat = false;
+                    for (const auto& w : rMap.warnings) { externalWarned = externalWarned || w.contains("external spool"); caveat = caveat || w.contains("filament number per object"); }
+                    record(externalWarned && caveat, "the export reports the external spool and what the metadata cannot carry");
+                    record(hasEntry(withMap, "Metadata/model_settings.config"), "the package contains Metadata/model_settings.config");
+                }
+                // The standard part of the file is the same with the option off.
+                const auto withoutBambu = dir.getChildFile("bambu-off.3mf"); CadExportResult rOff; juce::String eOff;
+                if (record(exportWith(withoutBambu, false, "PETG - Standard = 1; TPU 95A = 2", rOff, eOff), "3MF export with Bambu compatibility turned off", eOff))
+                {
+                    record(!hasEntry(withoutBambu, "model_settings.config") && modelXml(withoutBambu).contains("<basematerials"), "turned off: standard 3MF with basematerials and no Bambu metadata");
+                    check3mf(withoutBambu, "3MF without Bambu metadata");
+                }
+                // No mapping: identities preserved, no invented filament numbers.
+                const auto unmapped = dir.getChildFile("bambu-unmapped.3mf"); CadExportResult rNone; juce::String eNone;
+                if (record(exportWith(unmapped, true, "", rNone, eNone), "3MF export with Bambu compatibility on and no mapping", eNone))
+                {
+                    bool warned = false; for (const auto& w : rNone.warnings) warned = warned || w.contains("no document material has a filament slot");
+                    record(!hasEntry(unmapped, "model_settings.config") && warned && modelXml(unmapped).contains("name=\"TPU 95A\""), "no mapping: no filament numbers written, material names kept, and the user is told");
+                    check3mf(unmapped, "3MF with no mapping");
+                }
+                // A partial mapping leaves the other material at the slicer default.
+                const auto partial = dir.getChildFile("bambu-partial.3mf"); CadExportResult rPart; juce::String ePart;
+                if (record(exportWith(partial, true, "TPU 95A = 3", rPart, ePart), "3MF export with only one material mapped", ePart))
+                {
+                    const auto config = entryText(partial, "Metadata/model_settings.config");
+                    bool warned = false; for (const auto& w : rPart.warnings) warned = warned || w.contains("PETG - Standard has no filament slot");
+                    record(config.contains("value=\"3\"") && !config.contains("Housing") && warned, "partial mapping: only the mapped material gets a filament number; the other is reported");
+                }
+            }
             // Parts without a material stay unassociated; no material is invented.
             CadCommandService plain; juce::String ep, one;
             if (plain.createBox(10, 10, 10, one, ep))

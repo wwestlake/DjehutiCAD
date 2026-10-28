@@ -70,6 +70,16 @@ public:
         quality.onChange = [this] { qualityChanged(); };
         addAndMakeVisible(quality);
         for (auto* e : { &chordal, &angular }) { e->setInputRestrictions(8, "0123456789."); e->onTextChange = [this] { refreshSummary(); }; addAndMakeVisible(*e); }
+        // Bambu Studio / OrcaSlicer filament metadata (3MF only). Slot numbers are the user's; nothing is guessed.
+        bambuToggle.setToggleState(true, juce::dontSendNotification);
+        bambuToggle.setColour(juce::ToggleButton::textColourId, kText);
+        bambuToggle.onClick = [this] { formatChanged(); };
+        filamentMap.setMultiLine(false); filamentMap.setTextToShowWhenEmpty("e.g. PETG - Standard = 1; TPU 95A = 2 external", kDim);
+        filamentMap.setTooltip("Material = filament number in your slicer project (1, 2, ...). Add \"external\" if that filament is an external spool. Unlisted materials keep the slicer's default filament.");
+        filamentMap.onTextChange = [this] { refreshSummary(); };
+        prefillFilamentMap();
+        for (juce::Component* c : { (juce::Component*) &bambuToggle, (juce::Component*) &filamentMap, (juce::Component*) &filamentLabel }) addAndMakeVisible(*c);
+        filamentLabel.setColour(juce::Label::textColourId, kDim);
         chordalUnit.setText("mm surface (chordal)", juce::dontSendNotification); angularUnit.setText("deg between facets", juce::dontSendNotification);
         for (auto* l : { &chordalUnit, &angularUnit }) { l->setColour(juce::Label::textColourId, kDim); addAndMakeVisible(*l); }
 
@@ -109,7 +119,7 @@ public:
         bar.setVisible(false);
         qualityChanged();
         formatChanged();
-        setSize(620, 680);
+        setSize(620, 740);
     }
 
     ~ExportDialog() override { stopTimer(); job.reset(); }
@@ -135,6 +145,9 @@ public:
         auto tolerances = area.removeFromTop(26).withTrimmedLeft(110); area.removeFromTop(8);
         chordal.setBounds(tolerances.removeFromLeft(60)); chordalUnit.setBounds(tolerances.removeFromLeft(150));
         angular.setBounds(tolerances.removeFromLeft(60)); angularUnit.setBounds(tolerances);
+        auto bambu = area.removeFromTop(24).withTrimmedLeft(110); area.removeFromTop(4);
+        bambuToggle.setBounds(bambu);
+        filamentMap.setBounds(row(filamentLabel, 26));
         auto out = row(outputLabel, 26);
         chooseButton.setBounds(out.removeFromRight(90)); out.removeFromRight(6); path.setBounds(out);
         auto bottom = area.removeFromBottom(30);
@@ -178,8 +191,20 @@ private:
         exporting::qualityPreset(qualityKey(), s.quality, ignored);
         s.units = unitsBox.getSelectedId() == 2 ? CadExportUnit::centimetre : unitsBox.getSelectedId() == 3 ? CadExportUnit::metre : unitsBox.getSelectedId() == 4 ? CadExportUnit::inch : CadExportUnit::millimetre;
         s.yUp = upBox.getSelectedId() == 2;
+        s.bambuCompatibility = bambuToggle.getToggleState();
+        filamentError = {};
+        if (s.format == CadExportFormat::threeMF && s.bambuCompatibility && !exporting::parseFilamentMap(filamentMap.getText(), s.filamentMap, filamentError)) s.filamentMap.clear();
         if (quality.getSelectedId() == 3) { s.quality.chordalMm = number(chordal); s.quality.angularDeg = number(angular); }
         return s;
+    }
+
+    // The hint names the materials this model actually uses; no slot is ever filled in for the user.
+    void prefillFilamentMap()
+    {
+        CadExportPlan preview; juce::String ignored; CadExportSettings all; all.format = CadExportFormat::step;
+        juce::StringArray names;
+        if (service->planExport(all, preview, ignored)) for (const auto& part : preview.parts) if (part.materialName.isNotEmpty()) names.addIfNotAlreadyThere(part.materialName);
+        if (!names.isEmpty()) filamentMap.setTextToShowWhenEmpty(names.joinIntoString(" = ?;  ") + " = ?   (slot number in your slicer project)", kDim);
     }
 
     juce::String qualityKey() const { return quality.getSelectedId() == 2 ? "fine" : quality.getSelectedId() == 3 ? "custom" : quality.getSelectedId() == 4 ? "low" : "standard"; }
@@ -194,6 +219,9 @@ private:
         else if (f == CadExportFormat::threeMF || f == CadExportFormat::step) upBox.setSelectedId(1, juce::dontSendNotification);
         updateFileControls();
         for (juce::Component* c : { (juce::Component*) &quality, (juce::Component*) &qualityLabel, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &chordalUnit, (juce::Component*) &angularUnit }) c->setVisible(mesh);
+        const bool threeMF = f == CadExportFormat::threeMF;
+        for (juce::Component* c : { (juce::Component*) &bambuToggle, (juce::Component*) &filamentLabel }) c->setVisible(threeMF);
+        filamentMap.setVisible(threeMF && bambuToggle.getToggleState());
         formatNote.setText(f == CadExportFormat::threeMF ? "Millimetre units; one named object per part, placed by its build transform. Slicer settings stay in the slicer."
                            : f == CadExportFormat::stl ? "Binary STL has no units: coordinates are millimetres. Several parts give one file per part (<name>-<part>.stl); use 3MF to keep an assembly in one file."
                            : f == CadExportFormat::glb ? "glTF 2.0 Binary: metres and Y up (the glTF rules), indexed triangles, normals, named nodes, assembly hierarchy, joint pivots and document material names."
@@ -235,6 +263,7 @@ private:
         int checked = extraIds.size();
         for (auto* t : partToggles) if (t->getToggleState()) ++checked;
         if (checked == 0) { summary.setText("No parts checked.", juce::dontSendNotification); exportButton.setEnabled(false); return; }
+        if (filamentError.isNotEmpty()) { summary.setText({}, juce::dontSendNotification); status.setText(filamentError, juce::dontSendNotification); status.setColour(juce::Label::textColourId, kError); exportButton.setEnabled(false); return; }
         if (!service->planExport(s, preview, error)) { summary.setText({}, juce::dontSendNotification); status.setText(error, juce::dontSendNotification); status.setColour(juce::Label::textColourId, kError); exportButton.setEnabled(false); return; }
         summary.setText("Sizes in mm; file units " + exporting::unitName(exporting::effectiveUnits(s)) + ", " + (exporting::effectiveYUp(s) ? "Y up. " : "Z up. ") + preview.scope + ", overall " + juce::String(preview.max[0] - preview.min[0], 2) + " x " + juce::String(preview.max[1] - preview.min[1], 2)
                         + " x " + juce::String(preview.max[2] - preview.min[2], 2) + " mm (X x Y x Z).", juce::dontSendNotification);
@@ -316,7 +345,7 @@ private:
 
     void setRunning(bool running)
     {
-        for (juce::Component* c : { (juce::Component*) &format, (juce::Component*) &quality, (juce::Component*) &unitsBox, (juce::Component*) &upBox, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &path,
+        for (juce::Component* c : { (juce::Component*) &bambuToggle, (juce::Component*) &filamentMap, (juce::Component*) &format, (juce::Component*) &quality, (juce::Component*) &unitsBox, (juce::Component*) &upBox, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &path,
                                     (juce::Component*) &chooseButton, (juce::Component*) &exportButton, (juce::Component*) &partsView, (juce::Component*) &allButton, (juce::Component*) &noneButton })
             c->setEnabled(!running);
         if (!running) { qualityChanged(); updateFileControls(); }
@@ -334,7 +363,10 @@ private:
     juce::Label formatLabel { {}, "Format" }, partsLabel { {}, "Parts" }, unitsLabel { {}, "Units and size" }, placementLabel { {}, "Placement" },
                 qualityLabel { {}, "Mesh quality" }, fileUnitsLabel { {}, "Units / axes" }, outputLabel { {}, "Output" }, summary, placementNote, formatNote, status, chordalUnit, angularUnit;
     juce::ComboBox format, quality, unitsBox, upBox;
-    juce::TextEditor chordal, angular, path;
+    juce::TextEditor chordal, angular, path, filamentMap;
+    juce::ToggleButton bambuToggle { "Bambu Studio / OrcaSlicer compatibility (filament numbers per object)" };
+    juce::Label filamentLabel { {}, "Filaments" };
+    mutable juce::String filamentError;
     juce::OwnedArray<juce::ToggleButton> partToggles;
     juce::StringArray extraIds;
     juce::Component partsContent;

@@ -35,6 +35,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
@@ -309,6 +310,50 @@ bool validateQuality(const CadMeshQuality& quality, juce::String& error)
     return true;
 }
 
+namespace
+{
+constexpr int kMaxFilamentSlot = 32;
+
+bool addFilamentSlot(std::map<juce::String, CadFilamentSlot>& map, const juce::String& material, const juce::var& value, juce::String& error)
+{
+    CadFilamentSlot slot;
+    if (const auto* object = value.getDynamicObject()) { slot.slot = (int) object->getProperty("slot"); slot.external = (bool) object->getProperty("external"); }
+    else slot.slot = (int) value;
+    if (material.isEmpty()) { error = "A filament mapping needs a material name."; return false; }
+    if (slot.slot < 1 || slot.slot > kMaxFilamentSlot) { error = "Filament slot for " + material + " must be a whole number from 1 to " + juce::String(kMaxFilamentSlot) + "."; return false; }
+    map[material] = slot;
+    return true;
+}
+}
+
+bool parseFilamentMap(const juce::String& text, std::map<juce::String, CadFilamentSlot>& map, juce::String& error)
+{
+    map.clear();
+    juce::StringArray entries;
+    entries.addTokens(text.replace("\r", "\n"), ";\n", "");
+    for (auto entry : entries)
+    {
+        entry = entry.trim();
+        if (entry.isEmpty()) continue;
+        const auto equals = entry.lastIndexOfChar('=');
+        if (equals <= 0) { error = "Filament mapping \"" + entry + "\" must look like: material name = slot."; return false; }
+        const auto material = entry.substring(0, equals).trim();
+        juce::StringArray words; words.addTokens(entry.substring(equals + 1).trim(), " ,", "");
+        words.removeEmptyStrings();
+        if (words.isEmpty() || !words[0].containsOnly("0123456789")) { error = "Filament slot for " + material + " must be a whole number from 1 to " + juce::String(kMaxFilamentSlot) + "."; return false; }
+        bool external = false;
+        for (int i = 1; i < words.size(); ++i)
+        {
+            if (words[i].equalsIgnoreCase("external") || words[i].equalsIgnoreCase("ext")) external = true;
+            else { error = "Unknown word \"" + words[i] + "\" in the filament mapping for " + material + "; only \"external\" is allowed after the slot."; return false; }
+        }
+        auto* object = new juce::DynamicObject();
+        object->setProperty("slot", words[0].getIntValue()); object->setProperty("external", external);
+        if (!addFilamentSlot(map, material, juce::var(object), error)) return false;
+    }
+    return true;
+}
+
 bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::String& error)
 {
     settings = {};
@@ -331,6 +376,14 @@ bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::
     const auto axis = args.getProperty("up_axis", "z").toString().trim().toLowerCase();
     if (axis != "z" && axis != "y" && !axis.isEmpty()) { error = "up_axis must be z or y."; return false; }
     settings.yUp = axis == "y";
+    settings.bambuCompatibility = (bool) args.getProperty("bambu", true);
+    const auto filaments = args.getProperty("filament_map", juce::var());
+    if (const auto* object = filaments.getDynamicObject())
+    {
+        for (const auto& property : object->getProperties())
+            if (!addFilamentSlot(settings.filamentMap, property.name.toString(), property.value, error)) return false;
+    }
+    else if (filaments.isString() && !parseFilamentMap(filaments.toString(), settings.filamentMap, error)) return false;
     return true;
 }
 
@@ -650,6 +703,10 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             // object's pid/pindex. The colour is required by the specification; it is the neutral placeholder grey used for OBJ/glTF, never a filament colour.
             Lib3MF::PBaseMaterialGroup materialGroup;
             std::map<juce::String, Lib3MF_uint32> materialIndex;
+            // Bambu Studio / OrcaSlicer read each object's filament from Metadata/model_settings.config, keyed by the object's resource id.
+            struct SlicerObject { Lib3MF_uint32 id; juce::String name; int slot; };
+            std::vector<SlicerObject> slicerObjects;
+            std::set<juce::String> unmappedMaterials;
             for (const auto& part : plan.parts)
             {
                 // Vertices in the source body's coordinates; the build item transform carries the placement once.
@@ -669,6 +726,9 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
                     auto found = materialIndex.find(part.materialName);
                     if (found == materialIndex.end()) found = materialIndex.emplace(part.materialName, materialGroup->AddMaterial(part.materialName.toStdString(), wrapper->RGBAToColor(204, 204, 204, 255))).first;
                     object->SetObjectLevelProperty(materialGroup->GetResourceID(), found->second);
+                    const auto mapped = plan.settings.filamentMap.find(part.materialName);
+                    if (mapped != plan.settings.filamentMap.end()) slicerObjects.push_back({ object->GetResourceID(), part.name, mapped->second.slot });
+                    else unmappedMaterials.insert(part.materialName);
                 }
                 Lib3MF::sTransform transform {};
                 for (int axis = 0; axis < 3; ++axis)
@@ -679,6 +739,40 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             }
             if (materialGroup)
                 result.warnings.add("3MF records each part's DjehutiCAD material by name (standard basematerials, neutral placeholder colour). Slicers are not required to map it to a filament: check the filament of every object after import.");
+            if (plan.settings.bambuCompatibility)
+            {
+                if (slicerObjects.empty())
+                    result.warnings.add("Bambu Studio compatibility is on but no document material has a filament slot, so no slicer metadata was written and every object keeps the slicer's default filament. Give each material a slot (for example PETG - Standard = 1) to assign filaments.");
+                else
+                {
+                    // Only the object name and its 1-based filament number are written; printer, AMS and filament presets stay the slicer's.
+                    juce::XmlElement config("config");
+                    for (const auto& item : slicerObjects)
+                    {
+                        auto* object = config.createNewChildElement("object");
+                        object->setAttribute("id", (int) item.id);
+                        const auto addMetadata = [object](const char* key, const juce::String& value)
+                        {
+                            auto* entry = object->createNewChildElement("metadata");
+                            entry->setAttribute("key", key); entry->setAttribute("value", value);
+                        };
+                        addMetadata("name", item.name);
+                        addMetadata("extruder", juce::String(item.slot));
+                    }
+                    const auto xml = config.toString();   // includes the XML declaration
+                    const auto utf8 = xml.toRawUTF8();
+                    std::vector<Lib3MF_uint8> bytes(utf8, utf8 + std::strlen(utf8));
+                    model->AddCustomContentType("config", "application/xml");
+                    model->AddAttachment("/Metadata/model_settings.config", "http://schemas.djehuticad.dev/package/2025/slicer-model-settings")->ReadFromBuffer(bytes);
+                    std::set<int> slotsUsed; for (const auto& item : slicerObjects) slotsUsed.insert(item.slot);
+                    for (const auto& pair : plan.settings.filamentMap)
+                        if (pair.second.external && slotsUsed.count(pair.second.slot) > 0)
+                            result.warnings.add("Filament slot " + juce::String(pair.second.slot) + " (" + pair.first + ") is marked as an external spool. A 3MF cannot say that: choose the external spool for that filament in Bambu Studio.");
+                    result.warnings.add("Bambu Studio metadata names a filament number per object (the position in your project's filament list); it does not carry filament presets, colours or AMS slots. If the project has fewer filaments than the highest slot, add filaments in Bambu Studio.");
+                }
+                for (const auto& name : unmappedMaterials)
+                    if (!slicerObjects.empty()) result.warnings.add("Material " + name + " has no filament slot; its objects keep the slicer's default filament.");
+            }
             model->QueryWriter("3mf")->WriteToFile(temporaries[0].getFullPathName().toStdString());
         }
         else if (format == CadExportFormat::obj)

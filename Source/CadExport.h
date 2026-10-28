@@ -7,6 +7,7 @@
 #include <gp_Trsf.hxx>
 
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace djehuti::cad
@@ -29,6 +30,15 @@ struct CadMeshQuality
     double chordalMm = 0.05, angularDeg = 15.0;
 };
 
+// A slicer filament slot chosen by the user for one document material: the 1-based position in the slicer project's
+// filament list. It lives in the export settings only, never in the material, and is never guessed. "external" records
+// that the user feeds that slot from an external spool; a 3MF cannot express that, so it is reported, not written.
+struct CadFilamentSlot
+{
+    int slot = 0;
+    bool external = false;
+};
+
 struct CadExportSettings
 {
     CadExportFormat format = CadExportFormat::threeMF;
@@ -38,6 +48,11 @@ struct CadExportSettings
     bool overwrite = false;
     CadExportUnit units = CadExportUnit::millimetre;   // ignored by glTF/GLB (always metres)
     bool yUp = false;            // Y-up instead of CAD Z-up for STL, OBJ and PLY; glTF/GLB are always Y-up; 3MF and STEP always Z-up
+    // 3MF only. On: also write Metadata/model_settings.config, the per-object filament (extruder) assignment that Bambu Studio
+    // and OrcaSlicer read, for the materials listed in filamentMap. Off: standard 3MF only. The standard geometry and
+    // basematerials are identical either way, and the application name stays "DjehutiCAD".
+    bool bambuCompatibility = true;
+    std::map<juce::String, CadFilamentSlot> filamentMap;   // by document material name; unmapped materials get no slot
 };
 
 // One exported part: a copy of a source body and the placement applied to it exactly once.
@@ -103,10 +118,13 @@ double unitsPerMillimetre(CadExportUnit unit);
 CadExportUnit effectiveUnits(const CadExportSettings& settings);
 bool effectiveYUp(const CadExportSettings& settings);
 bool qualityPreset(const juce::String& name, CadMeshQuality& quality, juce::String& error);
+// "PETG - Standard = 1; TPU 95A = 2 external": material name = slot [external], separated by ';' or new lines.
+bool parseFilamentMap(const juce::String& text, std::map<juce::String, CadFilamentSlot>& map, juce::String& error);
 bool validateQuality(const CadMeshQuality& quality, juce::String& error);
 // Arguments shared by the agent tool, FRust and nodes:
 // { format, path, parts: [ids] or "a,b", quality: low|standard|fine|custom, chordal_mm, angular_deg, units: mm|cm|m|in,
-//   up_axis: "z"|"y", overwrite }
+//   up_axis: "z"|"y", overwrite, bambu: true|false (3MF, default true),
+//   filament_map: { "<material name>": slot | { slot, external } } or the text form of parseFilamentMap }
 bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::String& error);
 // Message thread. Resolves the parts, copies their geometry and computes placed bounds and destinations.
 // With no output file it only previews the parts and bounds (outputs stays empty).
