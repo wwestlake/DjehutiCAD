@@ -25,6 +25,7 @@
 #include "CadMechanics.h"
 #include "CadConstruction.h"
 #include "CadMaterials.h"
+#include "CadManufacturing.h"
 #include "CadSheetStock.h"
 #include "CadEngineeringCatalog.h"
 #include "CadAnalysisCases.h"
@@ -339,6 +340,11 @@ public:
     bool removeMaterial(const juce::String& id, bool clearAssignments, juce::String& error);            // refused while assigned unless clearAssignments
     bool assignMaterial(const juce::String& featureId, const juce::String& materialId, juce::String& error);
     bool clearMaterialAssignment(const juce::String& featureId, juce::String& error);
+    // Appearance colour (default colour of a CAD part; independent of its material) and the manufacturing layout
+    // (mfg:: records, separate from the CAD model). Each call is one undoable command that does not rebuild geometry.
+    bool setAppearanceColour(const juce::String& featureId, std::optional<juce::uint32> argb, juce::String& error);   // empty clears
+    bool setManufacturingLayout(const mfg::Layout& layout, juce::String& error);
+    const mfg::ManufacturingData& manufacturingData() const { return manufacturing; }
     bool createStock(const CadSheetStock&, juce::String& id, juce::String& error);
     bool updateStock(const juce::String& id, const CadSheetStock&, juce::String& error);
     bool removeStock(const juce::String& id, juce::String& error);
@@ -414,6 +420,8 @@ public:
 
 private:
     bool mutate(std::function<bool(juce::String&)> action, juce::String& error);
+    bool mutateManufacturing(std::function<bool(mfg::ManufacturingData&, juce::String&)> action, juce::String& error);
+    bool restoreManufacturingFromOCAF(juce::String& error);
     bool rebuild(juce::String& error);
     TopoDS_Shape evaluate(const juce::String& id, juce::String& error, juce::StringArray& active, CadFaceOrigins* origins = nullptr);
     TopoDS_Shape place(const TopoDS_Shape& source, const CadFeature& feature, CadFaceOrigins* origins = nullptr) const;
@@ -482,6 +490,7 @@ private:
     std::map<juce::String, CadSketchFrame> sketchFrames;   // derived on rebuild
     CadMechanics mechanics;
     CadMaterials materials;
+    mfg::ManufacturingData manufacturing;
     CadSheetStocks sheetStocks;
     CadAnalysisCases analysisCases;
     std::optional<kit::CadCraftKitMetadata> kitMetadata;

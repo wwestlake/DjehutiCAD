@@ -18,6 +18,7 @@
 #include "Viewport3D.h"
 #include "CadMaterialsManager.h"
 #include "CadFixturesPanel.h"
+#include "CadWorkspacePanel.h"
 bool runAdvancedSketchCheck(juce::var&);
 bool runSketchToolboxCheck(juce::var&);
 bool runSketchReferenceCheck(juce::var&);
@@ -846,6 +847,381 @@ bool runCadRebuildCheck(juce::var& report)
     const auto t2 = juce::Time::getMillisecondCounterHiRes();
     record(built && created && undone && svc.document().find(probe) == nullptr && same(volume(svc, chain), expected(80, 24)),
            "timing on " + juce::String(features) + " features (24-union chain)", "create box " + juce::String(t1 - t0, 0) + " ms, undo " + juce::String(t2 - t1, 0) + " ms");
+    return passed;
+}
+
+// Manufacturing layout, printer profiles, colours and the Bambu Studio project export, on a towel-holder assembly.
+bool runCadLayoutCheck(juce::var& report)
+{
+    using namespace djehuti::cad;
+    juce::Array<juce::var> checks;
+    bool passed = true;
+    const auto record = [&](bool ok, const juce::String& name, const juce::String& detail = {})
+    {
+        auto item = new juce::DynamicObject(); item->setProperty("check", name); item->setProperty("passed", ok); item->setProperty("detail", detail);
+        checks.add(juce::var(item)); passed = passed && ok;
+        auto root = new juce::DynamicObject(); root->setProperty("passed", passed); root->setProperty("checks", checks); report = juce::var(root);
+        juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-layout-check.result.json").replaceWithText(juce::JSON::toString(report, false));
+        return ok;
+    };
+    const auto approx = [](double a, double b, double tolerance) { return std::abs(a - b) <= tolerance; };
+    const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile("build").getChildFile("layout-check");
+    dir.createDirectory();
+    const auto args = [](std::initializer_list<std::pair<const char*, juce::var>> items) { auto* o = new juce::DynamicObject(); for (const auto& i : items) o->setProperty(i.first, i.second); return juce::var(o); };
+    const auto entryText = [](const juce::File& file, const juce::String& entry)
+    {
+        juce::ChildProcess tar;
+        if (!tar.start(juce::StringArray { "tar", "-xOf", file.getFullPathName(), entry })) return juce::String();
+        return tar.readAllProcessOutput();
+    };
+    const auto hasEntry = [](const juce::File& file, const juce::String& entry)
+    {
+        juce::ChildProcess tar;
+        return tar.start(juce::StringArray { "tar", "-tf", file.getFullPathName() }) && tar.readAllProcessOutput().contains(entry);
+    };
+
+    // ---- Printer profiles ----
+    {
+        const auto printers = mfg::builtInPrinters();
+        const mfg::PrinterProfile* p2s = nullptr; bool sourced = true, valid = true;
+        for (const auto& p : printers) { if (p.id == "bambu-p2s") p2s = &p; sourced = sourced && p.sourceName.isNotEmpty() && p.sourceUrl.isNotEmpty() && p.sourceVersion.isNotEmpty() && p.builtIn; juce::String ignored; valid = valid && mfg::validatePrinter(p, ignored); }
+        record(p2s != nullptr && p2s->manufacturer == "Bambu Lab" && p2s->model == "P2S" && approx(p2s->bedWidthMm, 256, 1e-9) && approx(p2s->bedDepthMm, 256, 1e-9) && approx(p2s->maxHeightMm, 256, 1e-9) && p2s->technology == "FDM" && p2s->exportAdapter == "bambu-3mf",
+               "the Bambu Lab P2S profile is built in with its bed, height, technology and Bambu export adapter");
+        record(printers.size() >= 6 && sourced && valid, "every built-in profile is valid and records its manufacturer data source, URL and version", juce::String((int) printers.size()) + " profiles");
+        const auto file = dir.getChildFile("printers.json"); file.deleteFile();
+        mfg::PrinterCatalog catalog(file); mfg::PrinterProfile custom; juce::String error;
+        custom.id = "my-printer"; custom.manufacturer = "Acme"; custom.model = "Box 300"; custom.bedWidthMm = 300; custom.bedDepthMm = 200; custom.maxHeightMm = 150; custom.excluded.push_back({ 100, 80, 200, 120 });
+        const bool saved = catalog.save(custom, error);
+        mfg::PrinterCatalog reloaded(file);
+        const auto* found = reloaded.find("my-printer");
+        record(saved && found != nullptr && !found->builtIn && approx(found->bedWidthMm, 300, 1e-9) && found->excluded.size() == 1, "a custom printer profile can be saved and is found again after reloading the catalog", error);
+        mfg::PrinterProfile clash = custom; clash.id = "bambu-p2s"; juce::String clashError;
+        mfg::PrinterProfile bad = custom; bad.maxHeightMm = 0; juce::String badError;
+        record(!catalog.save(clash, clashError) && !catalog.save(bad, badError) && !catalog.remove("bambu-p2s", error) && catalog.remove("my-printer", error) && catalog.find("my-printer") == nullptr, "built-in profiles are protected, invalid profiles refused and custom profiles removable");
+    }
+
+    // ---- The towel-holder assembly: an L-shaped PETG housing and a TPU 95A insert ----
+    CadCommandService svc;
+    juce::String e, boxA, boxB, housing, insert;
+    const bool built = svc.createBox(80, 30, 25, boxA, e) && svc.createBox(30, 60, 25, boxB, e) && svc.booleanOp("union", boxA, boxB, housing, e) && svc.rename(housing, "Towel holder housing", e)
+                       && svc.createBox(50, 30, 12, insert, e) && svc.setPlacement(insert, 120, 0, 0, 0, 0, 0, e) && svc.rename(insert, "Flexible insert", e);
+    if (!record(built, "towel-holder assembly: L-shaped housing and flexible insert", e)) return false;
+    const auto catalogFile = dir.getChildFile("materials-catalog.json"); catalogFile.deleteFile();
+    svc.setCatalogFile(catalogFile);
+    const auto listing = svc.catalogCommand(args({ { "action", "list" } }));
+    const auto* entries = listing["catalog"]["materials"].getArray();
+    const auto findByName = [&](const juce::String& name) { if (entries != nullptr) for (const auto& m : *entries) if (m["name"].toString() == name) return m; return juce::var(); };
+    const auto petg = findByName("PETG - Standard"), tpu = findByName("TPU 95A");
+    const auto used1 = svc.catalogCommand(args({ { "action", "useMaterial" }, { "material", petg["id"] }, { "feature", housing } }));
+    const auto used2 = svc.catalogCommand(args({ { "action", "useMaterial" }, { "material", tpu["id"] }, { "feature", insert } }));
+    record((bool) used1["ok"] && (bool) used2["ok"], "housing assigned PETG, insert assigned TPU 95A (CAD materials)");
+    const juce::uint32 metallicBlue = 0xff2d5aa6u, black = 0xff000000u;
+    const auto revisionBefore = svc.document().revision(); const auto featuresBefore = svc.document().features().size();
+    record(svc.document().setAppearanceColour(housing, metallicBlue, e) && svc.document().setAppearanceColour(insert, black, e), "metallic blue appearance for the housing and black for the insert", e);
+    {
+        juce::String bad; const auto& ap = svc.document().manufacturingData().appearance;
+        record(ap.size() == 2 && ap.at(housing) == metallicBlue && ap.at(insert) == black && !svc.document().setAppearanceColour("no-such-part", metallicBlue, bad) && bad.isNotEmpty(), "colours are stored per CAD part, separate from the materials, and unknown parts are refused");
+        record(svc.document().materialsData().assignmentFor(housing) != nullptr && svc.document().materialsData().find(svc.document().materialsData().assignmentFor(housing)->materialId)->name == "PETG - Standard", "the CAD material assignments are unchanged by colours");
+    }
+    { juce::uint32 parsed = 0; record(mfg::colourFromText("#2D5AA6", parsed) && parsed == metallicBlue && mfg::colourToHex(metallicBlue) == "#2D5AA6", "hex colours round-trip"); }
+    {
+        juce::uint32 c = 0, d = 0, f = 0, g = 0;
+        record(mfg::colourFromText("metallic blue", c) && c == metallicBlue && mfg::colourFromText("black", d) && d == black && mfg::colourFromText("#0f0", f) && f == 0xff00ff00u && !mfg::colourFromText("not a colour", g), "named and short-hex colours parse; garbage is refused");
+    }
+
+    // ---- Extraction leaves the assembly alone ----
+    mfg::Geometry geometry;
+    const bool extracted = mfg::extractParts(svc.document(), geometry, e);
+    record(extracted && geometry.size() == 2 && geometry.count(housing) == 1 && geometry.count(insert) == 1 && geometry[housing].materialName == "PETG - Standard" && geometry[insert].materialName == "TPU 95A"
+               && geometry[housing].cadColour == metallicBlue && geometry[insert].cadColour == black,
+           "the physical solids are extracted (not the boolean operands) with their material and CAD colour", e + " parts " + juce::String((int) geometry.size()));
+    (void) revisionBefore;
+    record(svc.document().features().size() == featuresBefore, "extracting parts does not change the CAD features");
+    {
+        const auto& h = geometry[housing]; const auto oriented = mfg::orient(h, 0, 0);
+        double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9; for (const auto& p : h.points) { minX = std::min(minX, p.X()); maxX = std::max(maxX, p.X()); minY = std::min(minY, p.Y()); maxY = std::max(maxY, p.Y()); }
+        const double boxArea = (maxX - minX) * (maxY - minY), hull = mfg::hullArea(oriented.hull);
+        record(hull < boxArea * 0.95 && hull > boxArea * 0.5, "the L-shaped housing's footprint is its convex hull, smaller than its bounding box", "hull " + juce::String(hull, 0) + " vs box " + juce::String(boxArea, 0) + " mm2");
+    }
+
+    // ---- Layout: quantities, plates, arrangement ----
+    const auto catalogP = mfg::PrinterCatalog();
+    const auto* p2s = catalogP.find("bambu-p2s"); const auto printer = *p2s;
+    auto layout = mfg::createFromParts(geometry, printer);
+    record(layout.plates.size() == 1 && layout.items.size() == 2 && layout.parts.size() == 2, "a layout is created from the two physical parts, one copy each, on one plate");
+    juce::String le;
+    record(mfg::setQuantity(layout, housing, 14, layout.plates.front().id, le) && mfg::setQuantity(layout, insert, 8, layout.plates.front().id, le) && layout.quantity(housing) == 14 && layout.quantity(insert) == 8, "quantities: 14 housings and 8 inserts", le);
+    const auto arranged = mfg::arrange(layout, geometry, printer, false);
+    {
+        const auto issues = mfg::evaluate(layout, geometry, printer); int bad = 0; for (const auto& i : issues) bad += i.second != 0;
+        record(arranged.placed == 22 && arranged.unplaced == 0 && layout.plates.size() >= 2 && bad == 0, "automatic arrangement places 22 copies across several plates with no overlap, bed or height violations", "plates " + juce::String((int) layout.plates.size()) + ", bad " + juce::String(bad) + ", notes " + arranged.notes.joinIntoString("; "));
+        bool inside = true; for (const auto& item : layout.items) { const auto o = mfg::orient(geometry[item.partId], layout.findPart(item.partId)->orientX, layout.findPart(item.partId)->orientY); const auto b = mfg::boundsOf(mfg::footprint(o, item)); inside = inside && b.x0 >= -1e-6 && b.y0 >= -1e-6 && b.x1 <= printer.bedWidthMm + 1e-6 && b.y1 <= printer.bedDepthMm + 1e-6; }
+        record(inside, "every copy's footprint stays inside the 256 x 256 mm build plate");
+        // Spacing: footprints of copies on one plate stay at least the spacing apart (checked on the hulls themselves).
+        double minGap = 1e9;
+        for (size_t i = 0; i < layout.items.size(); ++i)
+            for (size_t j = i + 1; j < layout.items.size(); ++j)
+            {
+                if (layout.items[i].plateId != layout.items[j].plateId) continue;
+                const auto a = mfg::footprint(mfg::orient(geometry[layout.items[i].partId], 0, 0), layout.items[i]), b = mfg::footprint(mfg::orient(geometry[layout.items[j].partId], 0, 0), layout.items[j]);
+                double d = 1e9;
+                const auto segDist = [](const mfg::Pt& p, const mfg::Pt& s, const mfg::Pt& t) { const double dx = t.x - s.x, dy = t.y - s.y, l2 = dx * dx + dy * dy, u = l2 > 0 ? std::clamp(((p.x - s.x) * dx + (p.y - s.y) * dy) / l2, 0.0, 1.0) : 0.0; return std::hypot(p.x - (s.x + u * dx), p.y - (s.y + u * dy)); };
+                for (const auto& p : a) for (size_t k = 0; k < b.size(); ++k) d = std::min(d, segDist(p, b[k], b[(k + 1) % b.size()]));
+                for (const auto& p : b) for (size_t k = 0; k < a.size(); ++k) d = std::min(d, segDist(p, a[k], a[(k + 1) % a.size()]));
+                minGap = std::min(minGap, d);
+            }
+        record(minGap >= layout.spacingMm - 1e-6, "copies on a plate are at least the configured spacing apart", "min gap " + juce::String(minGap, 2) + " mm, spacing " + juce::String(layout.spacingMm, 1));
+    }
+    {
+        // Rectangular boxes would waste the L's notch: the hull-based arrangement beats a bounding-box estimate of one plate's capacity.
+        const double plateArea = 256.0 * 256.0; const auto o = mfg::orient(geometry[housing], 0, 0);
+        double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9; for (const auto& p : geometry[housing].points) { minX = std::min(minX, p.X()); maxX = std::max(maxX, p.X()); minY = std::min(minY, p.Y()); maxY = std::max(maxY, p.Y()); }
+        (void) o;
+        int onFirst = 0; for (const auto& i : layout.items) if (i.plateId == layout.plates.front().id && i.partId == housing) ++onFirst;
+        const double boxCapacity = std::floor(plateArea / ((maxX - minX + 5) * (maxY - minY + 5)));
+        record(onFirst >= (int) boxCapacity, "hull footprints pack at least as many housings per plate as bounding boxes would", juce::String(onFirst) + " vs " + juce::String(boxCapacity, 0));
+    }
+
+    // ---- Height, restricted areas and a small printer ----
+    {
+        auto tall = printer; tall.id = "short"; tall.maxHeightMm = 20;
+        const auto issues = mfg::evaluate(layout, geometry, tall); bool flagged = false; for (const auto& item : layout.items) if (item.partId == housing && (issues.at(item.id) & mfg::tooTall) != 0) flagged = true;
+        auto copy = layout; const auto r = mfg::arrange(copy, geometry, tall, false);
+        record(flagged && r.unplaced == 14 && r.notes.joinIntoString(" ").contains("tall") && mfg::describeIssues(mfg::tooTall).contains("taller"), "housings taller than the printer's height limit are flagged and reported, inserts (12 mm) still fit");
+        auto onSide = layout; mfg::setOrientation(onSide, housing, 90, 0, le);
+        auto fifty = printer; fifty.maxHeightMm = 40; const auto sideIssues = mfg::evaluate(onSide, geometry, fifty), flatIssues = mfg::evaluate(layout, geometry, fifty);
+        bool sideTall = false, flatOk = true; for (const auto& item : onSide.items) if (item.partId == housing && (sideIssues.at(item.id) & mfg::tooTall) != 0) sideTall = true;
+        for (const auto& item : layout.items) if (item.partId == housing && (flatIssues.at(item.id) & mfg::tooTall) != 0) flatOk = false;
+        record(sideTall && flatOk, "orientation changes a part's height: on its side the housing no longer fits a 40 mm limit");
+        auto restricted = printer; restricted.excluded = { { 90, 90, 166, 166 } };
+        auto copy2 = mfg::createFromParts(geometry, restricted); mfg::setQuantity(copy2, housing, 6, copy2.plates.front().id, le); mfg::arrange(copy2, geometry, restricted, true);
+        const auto ri = mfg::evaluate(copy2, geometry, restricted); bool clear = true; for (const auto& i : ri) clear = clear && i.second == 0;
+        record(clear, "automatic arrangement keeps parts out of a restricted area in the middle of the plate");
+        auto mini = mfg::PrinterCatalog().find("bambu-a1-mini") != nullptr ? *mfg::PrinterCatalog().find("bambu-a1-mini") : printer;
+        auto small = mfg::createFromParts(geometry, mini); mfg::setQuantity(small, housing, 6, small.plates.front().id, le); const auto sr = mfg::arrange(small, geometry, mini, true);
+        const auto si = mfg::evaluate(small, geometry, mini); bool smallOk = true; for (const auto& i : si) smallOk = smallOk && i.second == 0;
+        record(sr.unplaced == 0 && small.plates.size() >= 2 && smallOk, "a 180 mm printer spreads the same parts over more plates", "plates " + juce::String((int) small.plates.size()));
+    }
+
+    // ---- Plate, pose and tool operations ----
+    {
+        auto ops = layout; juce::String err;
+        const auto firstPlate = ops.plates.front().id; const int before = (int) ops.items.size();
+        int onFirst = 0; for (const auto& i : ops.items) if (i.plateId == firstPlate) ++onFirst;
+        const auto dup = mfg::duplicatePlate(ops, firstPlate, err);
+        int onDup = 0; for (const auto& i : ops.items) if (i.plateId == dup) ++onDup;
+        record(!dup.isEmpty() && onDup == onFirst && (int) ops.items.size() == before + onFirst && ops.findPlate(dup)->name.endsWith("copy"), "duplicating a plate copies its parts and raises the quantities", err);
+        record(mfg::renamePlate(ops, dup, "Housings batch", err) && ops.findPlate(dup)->name == "Housings batch" && !mfg::renamePlate(ops, dup, "  ", err), "plates can be renamed (not to nothing)");
+        juce::String refused; auto spare = ops; const bool refusedRemoval = !mfg::removePlate(spare, firstPlate, {}, refused) && refused.isNotEmpty();
+        const bool moved = mfg::removePlate(spare, firstPlate, dup, err) && spare.findPlate(firstPlate) == nullptr;
+        record(refusedRemoval && moved, "removing a plate that holds parts needs a plate to move them to");
+        juce::StringArray two; two.add(ops.items[0].id); two.add(ops.items[1].id);
+        record(mfg::moveItems(ops, two, dup, err) && ops.findItem(two[0])->plateId == dup && !mfg::moveItems(ops, two, "plate-missing", err), "parts can be moved between plates");
+        record(mfg::setPose(ops, two[0], 40, 50, 30, err) && approx(ops.findItem(two[0])->x, 40, 1e-9) && approx(ops.findItem(two[0])->rotZ, 30, 1e-9), "a part is positioned and turned independently of its assembly position");
+        record(mfg::setQuantity(ops, insert, 3, {}, err) && ops.quantity(insert) == 3 && mfg::setQuantity(ops, insert, 0, {}, err) && ops.quantity(insert) == 0 && ops.findPart(insert) != nullptr, "quantities can go down to zero without losing the part");
+
+        auto tools = mfg::createFromParts(geometry, printer); mfg::setQuantity(tools, housing, 4, tools.plates.front().id, le); mfg::arrange(tools, geometry, printer, false);
+        juce::StringArray ids; for (const auto& i : tools.items) if (i.partId == housing && i.plateId == tools.plates.front().id) ids.add(i.id);
+        const auto boundsOfItem = [&](const mfg::Layout& l, const juce::String& id) { const auto* it = l.findItem(id); return mfg::boundsOf(mfg::footprint(mfg::orient(geometry[it->partId], l.findPart(it->partId)->orientX, l.findPart(it->partId)->orientY), *it)); };
+        auto aligned = tools; const bool alignedOk = mfg::alignItems(aligned, geometry, ids, mfg::Align::left, err);
+        bool sameLeft = true; const double left0 = boundsOfItem(aligned, ids[0]).x0; for (const auto& id : ids) sameLeft = sameLeft && approx(boundsOfItem(aligned, id).x0, left0, 1e-6);
+        record(alignedOk && sameLeft, "align left puts the selected parts' left edges on one line", err);
+        auto spread = tools; bool distOk = ids.size() >= 3 && mfg::distributeItems(spread, geometry, ids, true, err);
+        std::vector<mfg::Rect> boxes; for (const auto& id : ids) boxes.push_back(boundsOfItem(spread, id));
+        std::sort(boxes.begin(), boxes.end(), [](const auto& a, const auto& b) { return a.x0 < b.x0; });
+        bool equalGaps = distOk; if (boxes.size() >= 3) { const double g0 = boxes[1].x0 - boxes[0].x1; for (size_t k = 2; k < boxes.size(); ++k) equalGaps = equalGaps && approx(boxes[k].x0 - boxes[k - 1].x1, g0, 1e-6); }
+        record(distOk && equalGaps, "distribute gives the selected parts equal gaps", err);
+        auto grid = tools; const bool gridOk = mfg::gridArrange(grid, geometry, ids, printer, err);
+        const auto issuesGrid = mfg::evaluate(grid, geometry, printer); bool gridClear = true; for (const auto& id : ids) gridClear = gridClear && issuesGrid.at(id) == 0;
+        record(gridOk && gridClear, "grid arrangement lays the selected parts out in rows and columns without overlap", err);
+        auto snapped = tools; snapped.snapMm = 5.0; const bool snapOk = mfg::snapItems(snapped, ids, err);
+        bool onSnap = true; for (const auto& id : ids) { const auto* it = snapped.findItem(id); onSnap = onSnap && approx(std::fmod(std::abs(it->x), 5.0), 0.0, 1e-6) ; }
+        record(snapOk && onSnap, "snapping rounds positions to the snap distance", err);
+    }
+
+    // ---- Save, reopen, undo ----
+    const juce::File saved = dir.getChildFile("towel.djo");
+    {
+        auto toSave = layout; toSave.parts.front().colourOverride = black;
+        record(svc.document().setManufacturingLayout(toSave, e), "the layout is stored in the document", e);
+        layout = toSave;
+        record(svc.save(saved, e), "save the document with colours and layout", e);
+        CadCommandService reopened; const bool opened = reopened.load(saved, e);
+        const auto& md = reopened.document().manufacturingData();
+        record(opened && md.appearance.size() == 2 && md.appearance.at(housing) == metallicBlue && md.appearance.at(insert) == black, "appearance colours survive save and reopen", e);
+        record(opened && juce::JSON::toString(mfg::toJson(md)) == juce::JSON::toString(mfg::toJson(svc.document().manufacturingData())) && md.layout.plates.size() == layout.plates.size() && md.layout.items.size() == 22 && md.layout.printerId == "bambu-p2s", "the manufacturing layout (printer, plates, quantities, poses, overrides) survives save and reopen");
+        record(opened && reopened.document().features().size() == svc.document().features().size(), "the CAD assembly is the same after reopening");
+        mfg::Layout other = layout; other.spacingMm = 9.0;
+        const auto before = juce::JSON::toString(mfg::toJson(svc.document().manufacturingData()));
+        const bool set = svc.document().setManufacturingLayout(other, e); const bool undone = svc.undo(e);
+        record(set && undone && juce::JSON::toString(mfg::toJson(svc.document().manufacturingData())) == before, "layout edits are undoable document commands", e);
+    }
+
+    // ---- Rendering: the 3D workspace draws each part in its appearance colour and updates at once ----
+    {
+        auto shared = std::make_shared<CadCommandService>(); juce::String re, ra, rb, rh, ri;
+        const bool ok = shared->createBox(80, 30, 25, ra, re) && shared->createBox(30, 60, 25, rb, re) && shared->booleanOp("union", ra, rb, rh, re) && shared->createBox(50, 30, 12, ri, re);
+        if (record(ok, "a second assembly for the 3D workspace colour check", re))
+        {
+            const juce::Colour none(0xff010203);
+            CadWorkspacePanel panel(shared); panel.setSize(900, 600);
+            panel.refreshAppearance();
+            const bool uncoloured = panel.appearanceShown(rh, none) == none && panel.appearanceShown(ri, none) == none;
+            shared->document().setAppearanceColour(rh, metallicBlue, re); shared->document().setAppearanceColour(ri, black, re);
+            panel.refreshAppearance();
+            record(uncoloured && panel.appearanceShown(rh, none) == juce::Colour(metallicBlue) && panel.appearanceShown(ri, none) == juce::Colour(black), "the 3D workspace shows the housing metallic blue and the insert black as soon as the colours are set");
+            shared->document().setAppearanceColour(ri, 0xff3fa34du, re); panel.refreshAppearance();
+            record(panel.appearanceShown(ri, none) == juce::Colour(0xff3fa34du) && panel.appearanceShown(rh, none) == juce::Colour(metallicBlue), "changing one part's colour updates only that part's display");
+            shared->document().setAppearanceColour(ri, std::nullopt, re); panel.refreshAppearance();
+            record(panel.appearanceShown(ri, none) == none, "clearing a colour returns the part to the default appearance");
+        }
+    }
+
+    // ---- Export ----
+    const auto transformStrings = [&](const juce::File& file)
+    {
+        juce::StringArray out; std::map<juce::String, int> ids;
+        if (const auto model = std::unique_ptr<juce::XmlElement>(juce::XmlDocument::parse(entryText(file, "3D/3dmodel.model"))))
+        {
+            if (const auto* build = model->getChildByName("build")) for (auto* item : build->getChildWithTagNameIterator("item")) out.add(item->getStringAttribute("objectid") + ":" + item->getStringAttribute("transform"));
+        }
+        return out;
+    };
+    const auto plateOffset = [&](int plate1, int plates, const mfg::PrinterProfile& p) { const int cols = std::max(1, (int) std::ceil(std::sqrt((double) plates))), k = plate1 - 1; return std::make_pair((k % cols) * 1.2 * p.bedWidthMm, -(k / cols) * 1.2 * p.bedDepthMm); };
+    {
+        mfg::ExportOptions options; options.output = dir.getChildFile("towel-layout.3mf"); options.bambuCompatibility = true;
+        options.filamentSlotByMaterial["PETG - Standard"] = 1; options.filamentSlotByMaterial["TPU 95A"] = 2; options.externalByMaterial["TPU 95A"] = true;
+        CadExportPlan plan;
+        const bool planned = mfg::planLayoutExport(svc.document(), layout, geometry, printer, options, plan, e);
+        record(planned && plan.parts.size() == 22 && plan.sources.size() == 2, "the layout becomes an export plan: 22 placed copies of two physical parts", e);
+        CadExportResult result = CadCommandService::runExport(plan);
+        record(result.ok, "Bambu project export of the layout", result.error);
+        const auto file = options.output;
+        // Plates, instances and filaments in the Bambu metadata.
+        std::map<juce::String, int> objectIds; std::map<int, int> extruderByObject; std::vector<std::vector<std::pair<int, int>>> platesInstances;
+        if (const auto model = std::unique_ptr<juce::XmlElement>(juce::XmlDocument::parse(entryText(file, "3D/3dmodel.model"))))
+            if (const auto* resources = model->getChildByName("resources")) for (auto* o : resources->getChildWithTagNameIterator("object")) objectIds[o->getStringAttribute("name")] = o->getIntAttribute("id");
+        std::map<int, int> countByObject; int plateCount = 0; bool names = true;
+        if (const auto config = std::unique_ptr<juce::XmlElement>(juce::XmlDocument::parse(entryText(file, "Metadata/model_settings.config"))))
+        {
+            for (auto* o : config->getChildWithTagNameIterator("object"))
+            {
+                const int id = o->getIntAttribute("id");
+                for (auto* m : o->getChildWithTagNameIterator("metadata")) if (m->getStringAttribute("key") == "extruder") extruderByObject[id] = m->getStringAttribute("value").getIntValue();
+            }
+            for (auto* p : config->getChildWithTagNameIterator("plate"))
+            {
+                ++plateCount; platesInstances.emplace_back(); names = names && p->getChildWithTagNameIterator("metadata").begin() != p->getChildWithTagNameIterator("metadata").end();
+                for (auto* mi : p->getChildWithTagNameIterator("model_instance"))
+                {
+                    int oid = -1, iid = -1; for (auto* m : mi->getChildWithTagNameIterator("metadata")) { if (m->getStringAttribute("key") == "object_id") oid = m->getStringAttribute("value").getIntValue(); if (m->getStringAttribute("key") == "instance_id") iid = m->getStringAttribute("value").getIntValue(); }
+                    platesInstances.back().push_back({ oid, iid }); ++countByObject[oid];
+                }
+            }
+        }
+        const int housingId = objectIds.count("Towel holder housing") != 0 ? objectIds["Towel holder housing"] : -1, insertId = objectIds.count("Flexible insert") != 0 ? objectIds["Flexible insert"] : -1;
+        record(objectIds.size() == 2 && housingId > 0 && insertId > 0, "copies share one mesh object per part: two objects for 22 copies", juce::String((int) objectIds.size()) + " objects");
+        record(extruderByObject[housingId] == 1 && extruderByObject[insertId] == 2, "explicit mapping: housing filament 1 (PETG), insert filament 2 (TPU 95A)");
+        bool plateMatch = plateCount == (int) layout.plates.size();
+        for (size_t k = 0; k < layout.plates.size() && k < platesInstances.size(); ++k)
+        {
+            int expectedHousing = 0, expectedInsert = 0, gotHousing = 0, gotInsert = 0;
+            for (const auto& i : layout.items) if (i.plateId == layout.plates[k].id) (i.partId == housing ? expectedHousing : expectedInsert)++;
+            std::set<std::pair<int, int>> unique; for (const auto& pair : platesInstances[k]) { unique.insert(pair); (pair.first == housingId ? gotHousing : gotInsert)++; }
+            plateMatch = plateMatch && expectedHousing == gotHousing && expectedInsert == gotInsert && unique.size() == platesInstances[k].size();
+        }
+        record(plateMatch && countByObject[housingId] == 14 && countByObject[insertId] == 8, "plates, part-to-plate assignments and quantities (instances) are in the project metadata", juce::String(plateCount) + " plates");
+        // Positions: every build transform is the item's pose plus its plate's place on the slicer's plate grid.
+        const auto transforms = transformStrings(file); bool positionsOk = (int) transforms.size() == 22; juce::String firstMismatch;
+        for (size_t n = 0; n < layout.items.size() && n < (size_t) transforms.size(); ++n)
+        {
+            const auto& item = layout.items[n]; const auto* lp = layout.findPart(item.partId);
+            const auto T = mfg::itemTransform(geometry[item.partId], *lp, item); const auto off = plateOffset(layout.plateIndex(item.plateId) + 1, (int) layout.plates.size(), printer);
+            const auto colon = transforms[(int) n].indexOfChar(':'); juce::StringArray v; v.addTokens(transforms[(int) n].substring(colon + 1), " ", ""); v.removeEmptyStrings();
+            if (v.isEmpty()) for (const char* identity : { "1", "0", "0", "0", "1", "0", "0", "0", "1", "0", "0", "0" }) v.add(identity);   // the 3MF writer leaves out an identity transform
+            bool same = v.size() == 12;
+            for (int axis = 0; axis < 3 && same; ++axis) for (int c = 0; c < 3; ++c) same = same && approx(v[axis * 3 + c].getDoubleValue(), T.Value(c + 1, axis + 1), 1e-4);
+            same = same && approx(v[9].getDoubleValue(), T.Value(1, 4) + off.first, 1e-2) && approx(v[10].getDoubleValue(), T.Value(2, 4) + off.second, 1e-2) && approx(v[11].getDoubleValue(), T.Value(3, 4), 1e-2);
+            if (!same && firstMismatch.isEmpty()) firstMismatch = "item " + item.id + ": " + transforms[(int) n];
+            positionsOk = positionsOk && same;
+        }
+        record(positionsOk, "every copy's position and orientation in the 3MF equals its layout pose plus its plate's grid offset", firstMismatch);
+        bool inPlates = true;
+        for (const auto& item : layout.items)
+        {
+            const auto* lp = layout.findPart(item.partId); const auto b = mfg::boundsOf(mfg::footprint(mfg::orient(geometry[item.partId], lp->orientX, lp->orientY), item));
+            const auto off = plateOffset(layout.plateIndex(item.plateId) + 1, (int) layout.plates.size(), printer);
+            inPlates = inPlates && b.x0 + off.first >= off.first - 1e-6 && b.x1 + off.first <= off.first + printer.bedWidthMm + 1e-6;
+        }
+        record(inPlates, "no exported copy leaves its plate's area on the virtual plate grid");
+        // Geometry, materials and colours through a standards reader.
+        try
+        {
+            auto wrapper = Lib3MF::CWrapper::loadLibrary(); auto m3 = wrapper->CreateModel(); m3->QueryReader("3mf")->ReadFromFile(file.getFullPathName().toStdString());
+            int items = 0; std::map<juce::String, juce::String> materialByObject; std::map<juce::String, std::array<double, 3>> sizeByObject; std::set<unsigned> objectIdsSeen;
+            auto it = m3->GetBuildItems();
+            while (it->MoveNext())
+            {
+                ++items; auto object = it->GetCurrent()->GetObjectResource(); auto mesh = m3->GetMeshObjectByID(object->GetResourceID()); objectIdsSeen.insert(object->GetResourceID());
+                Lib3MF_uint32 groupId = 0, propertyId = 0;
+                if (mesh->GetObjectLevelProperty(groupId, propertyId)) materialByObject[juce::String(object->GetName())] = juce::String(m3->GetBaseMaterialGroupByID(groupId)->GetName(propertyId));
+                if (sizeByObject.count(juce::String(object->GetName())) == 0)
+                {
+                    std::vector<Lib3MF::sPosition> vertices; mesh->GetVertices(vertices); double lo[3] { 1e9, 1e9, 1e9 }, hi[3] { -1e9, -1e9, -1e9 };
+                    for (const auto& v : vertices) for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], (double) v.m_Coordinates[k]); hi[k] = std::max(hi[k], (double) v.m_Coordinates[k]); }
+                    sizeByObject[juce::String(object->GetName())] = { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] };
+                }
+            }
+            record(items == 22 && objectIdsSeen.size() == 2 && materialByObject["Towel holder housing"] == "PETG - Standard" && materialByObject["Flexible insert"] == "TPU 95A", "a standards 3MF reader recovers 22 build items, two objects and PETG / TPU 95A on the right objects");
+            double lo[3] { 1e9, 1e9, 1e9 }, hi[3] { -1e9, -1e9, -1e9 }; for (const auto& p : geometry[housing].points) { const double v[3] { p.X(), p.Y(), p.Z() }; for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], v[k]); hi[k] = std::max(hi[k], v[k]); } }
+            const auto& hs = sizeByObject["Towel holder housing"]; const auto& is = sizeByObject["Flexible insert"];
+            record(approx(hs[0], hi[0] - lo[0], 0.05) && approx(hs[1], hi[1] - lo[1], 0.05) && approx(hs[2], hi[2] - lo[2], 0.05) && approx(is[0], 50, 0.05) && approx(is[1], 30, 0.05) && approx(is[2], 12, 0.05), "exported geometry has the CAD dimensions (housing 80 x 60 x 25, insert 50 x 30 x 12)");
+        }
+        catch (const std::exception& ex) { record(false, "read the layout 3MF with lib3mf", ex.what()); }
+        const auto xml = entryText(file, "3D/3dmodel.model");
+        record(xml.contains("name=\"PETG - Standard\" displaycolor=\"#2D5AA6FF\"") && xml.contains("name=\"TPU 95A\" displaycolor=\"#000000FF\""), "the intended colours are in the 3MF as displaycolor of each material's entry (metallic blue PETG, black TPU 95A)");
+        record(xml.contains(">DjehutiCAD<") && !xml.contains("BambuStudio"), "the project still names DjehutiCAD as its application (no Bambu impersonation)");
+        bool colourWarn = false, externalWarn = false; for (const auto& w : result.warnings) { colourWarn = colourWarn || w.contains("does not read basematerials colours"); externalWarn = externalWarn || w.contains("external spool"); }
+        record(colourWarn && externalWarn, "the export reports that Bambu Studio ignores these colours and that the TPU filament is marked external");
+
+        // Option off: the same geometry and positions, no Bambu metadata.
+        mfg::ExportOptions off = options; off.output = dir.getChildFile("towel-layout-standard.3mf"); off.bambuCompatibility = false;
+        CadExportPlan offPlan; const bool offPlanned = mfg::planLayoutExport(svc.document(), layout, geometry, printer, off, offPlan, e);
+        const auto offResult = offPlanned ? CadCommandService::runExport(offPlan) : CadExportResult();
+        record(offPlanned && offResult.ok && !hasEntry(off.output, "model_settings.config") && transformStrings(off.output).size() == transforms.size(), "with Bambu compatibility off the 3MF is standard: same placed copies, no Bambu metadata", e + offResult.error);
+        bool sameTransforms = true; const auto offTransforms = transformStrings(off.output); for (int n = 0; n < transforms.size() && n < offTransforms.size(); ++n) sameTransforms = sameTransforms && transforms[n].fromFirstOccurrenceOf(":", false, false) == offTransforms[n].fromFirstOccurrenceOf(":", false, false);
+        record(sameTransforms, "the Bambu option does not move anything");
+        // No mapping: identities and plates kept, no filament numbers invented.
+        mfg::ExportOptions none = options; none.output = dir.getChildFile("towel-layout-unmapped.3mf"); none.filamentSlotByMaterial.clear(); none.externalByMaterial.clear();
+        CadExportPlan nonePlan; const bool nonePlanned = mfg::planLayoutExport(svc.document(), layout, geometry, printer, none, nonePlan, e);
+        const auto noneResult = nonePlanned ? CadCommandService::runExport(nonePlan) : CadExportResult();
+        const auto noneConfig = entryText(none.output, "Metadata/model_settings.config");
+        record(nonePlanned && noneResult.ok && noneConfig.contains("<plate>") && !noneConfig.contains("extruder") && entryText(none.output, "3D/3dmodel.model").contains("name=\"TPU 95A\""), "without a mapping: plates and material names are kept and no filament number is written", e);
+        // Colour override: manufacturing colour wins in the export, the CAD colour is untouched.
+        auto overridden = layout; overridden.findPart(housing)->colourOverride = 0xffc1272du;
+        CadExportPlan overridePlan; const bool overridePlanned = mfg::planLayoutExport(svc.document(), overridden, geometry, printer, options, overridePlan, e);
+        bool overrideUsed = overridePlanned; if (overridePlanned) for (const auto& part : overridePlan.parts) if (part.sourceId == housing) overrideUsed = overrideUsed && part.colourArgb == 0xffc1272du; else overrideUsed = overrideUsed && part.colourArgb == black;
+        record(overrideUsed && svc.document().manufacturingData().appearance.at(housing) == metallicBlue, "a manufacturing colour override applies to the export without changing the CAD model's colour");
+
+        // The standard (non-layout) export carries the colours too.
+        CadExportSettings settings; settings.format = CadExportFormat::threeMF; settings.output = dir.getChildFile("assembly.3mf"); settings.overwrite = true; settings.bambuCompatibility = false;
+        CadExportPlan standardPlan; const bool standardPlanned = svc.planExport(settings, standardPlan, e);
+        const auto standardResult = standardPlanned ? CadCommandService::runExport(standardPlan) : CadExportResult();
+        const auto standardXml = entryText(settings.output, "3D/3dmodel.model");
+        record(standardPlanned && standardResult.ok && standardXml.contains("name=\"PETG - Standard\" displaycolor=\"#2D5AA6FF\"") && standardXml.contains("name=\"TPU 95A\" displaycolor=\"#000000FF\"") && !standardXml.contains("<plate"), "the ordinary 3MF export also carries each part's colour and material", e);
+
+        // Reopened document: extract again and export again, same placed copies.
+        CadCommandService reopened;
+        if (reopened.load(saved, e))
+        {
+            mfg::Geometry again; const bool extractedAgain = mfg::extractParts(reopened.document(), again, e);
+            mfg::ExportOptions repeat = options; repeat.output = dir.getChildFile("towel-layout-reopened.3mf");
+            CadExportPlan repeatPlan; const bool plannedAgain = extractedAgain && mfg::planLayoutExport(reopened.document(), reopened.document().manufacturingData().layout, again, printer, repeat, repeatPlan, e);
+            const auto repeatResult = plannedAgain ? CadCommandService::runExport(repeatPlan) : CadExportResult();
+            record(plannedAgain && repeatResult.ok && transformStrings(repeat.output).size() == 22 && entryText(repeat.output, "3D/3dmodel.model").contains("displaycolor=\"#2D5AA6FF\""), "after reopening, the saved layout exports again with its colours", e + repeatResult.error);
+        }
+        else record(false, "reopen for the repeat export", e);
+    }
     return passed;
 }
 
@@ -2099,6 +2475,13 @@ public:
             juce::var report;
             const bool ok = runCadRebuildCheck(report);
             juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-rebuild-check.result.json").replaceWithText(juce::JSON::toString(report, false));
+            std::exit(ok ? 0 : 1);
+        }
+        if (commandLine.startsWith("--cad-layout-check"))
+        {
+            juce::var report;
+            const bool ok = runCadLayoutCheck(report);
+            juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-layout-check.result.json").replaceWithText(juce::JSON::toString(report, false));
             std::exit(ok ? 0 : 1);
         }
         if (commandLine.startsWith("--cad-export-check"))

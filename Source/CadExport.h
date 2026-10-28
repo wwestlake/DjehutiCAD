@@ -39,8 +39,17 @@ struct CadFilamentSlot
     bool external = false;
 };
 
+// Manufacturing layout export (3MF): the build plates, laid out on the slicer's virtual plate grid, and the printer they are for.
+struct CadExportLayout
+{
+    std::vector<juce::String> plateNames;
+    double bedWidthMm = 0.0, bedDepthMm = 0.0;
+    juce::String printerId, printerName;
+};
+
 struct CadExportSettings
 {
+    std::optional<CadExportLayout> layout;
     CadExportFormat format = CadExportFormat::threeMF;
     juce::StringArray partIds;   // feature or instance ids; empty = every visible part of the modeled assembly
     CadMeshQuality quality;
@@ -61,6 +70,8 @@ struct CadExportPart
     juce::String id, name, sourceId;
     juce::String materialName;    // document material assigned to the source body; empty when none
     std::optional<double> materialDensityKgPerM3;   // that material's density when specified; never defaulted
+    std::optional<juce::uint32> colourArgb;   // intended appearance colour (opaque ARGB); independent of material and filament
+    int plate = 0;                            // 1-based build plate in a layout export; 0 = not a layout export
     bool instance = false;
     gp_Trsf placement;
     double min[3] {}, max[3] {};   // placed bounds, mm

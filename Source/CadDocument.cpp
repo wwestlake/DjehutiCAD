@@ -54,7 +54,7 @@ namespace djehuti::cad
 {
 namespace
 {
-constexpr int kMetaTag = 1, kFeatureContainerTag = 2, kReferenceContainerTag = 3, kSketchContainerTag = 4, kMechanicsContainerTag = 5, kMaterialsContainerTag = 6, kAnalysisContainerTag = 7, kStockContainerTag = 8, kProjectKitContainerTag = 10, kConstructionContainerTag = 11, kFeatureTagBase = 1000;
+constexpr int kMetaTag = 1, kFeatureContainerTag = 2, kReferenceContainerTag = 3, kSketchContainerTag = 4, kMechanicsContainerTag = 5, kMaterialsContainerTag = 6, kAnalysisContainerTag = 7, kStockContainerTag = 8, kProjectKitContainerTag = 10, kConstructionContainerTag = 11, kManufacturingContainerTag = 12, kFeatureTagBase = 1000;
 constexpr int kShapeTag = 30, kReferenceShapeTag = 5, kFaceReferenceTagBase = 1000;
 constexpr int kGeneratedHistoryTag = 31, kModifiedHistoryTag = 32, kDeletedHistoryTag = 33;
 double number(const juce::var& value, double fallback) { return value.isDouble() || value.isInt() || value.isInt64() ? value.toString().getDoubleValue() : fallback; }
@@ -371,6 +371,49 @@ bool CadDocument::mutate(std::function<bool(juce::String&)> action, juce::String
     if (!syncItemsFromOCAF(error,&evaluated)) return false;
     dirty=true; invalidate(); return true;
 }
+// Manufacturing records (appearance colours and the layout) are authored data in their own container. They do not change
+// geometry, so no rebuild runs; undo and redo restore them with the rest of the OCAF document.
+bool CadDocument::mutateManufacturing(std::function<bool(mfg::ManufacturingData&, juce::String&)> action, juce::String& error)
+{
+    auto next = manufacturing;
+    ocafDocument->NewCommand();
+    if (!action(next, error)) { ocafDocument->AbortCommand(); return false; }
+    manufacturing = std::move(next);
+    writeString(ocafDocument->Main().FindChild(kManufacturingContainerTag, true), 1, juce::JSON::toString(mfg::toJson(manufacturing), true));
+    ocafDocument->CommitCommand();
+    dirty = true;
+    return true;
+}
+
+bool CadDocument::restoreManufacturingFromOCAF(juce::String& error)
+{
+    const auto container = ocafDocument->Main().FindChild(kManufacturingContainerTag, false);
+    const auto text = container.IsNull() ? juce::String() : readString(container, 1);
+    if (text.isEmpty()) { manufacturing = {}; return true; }
+    return mfg::fromJson(juce::JSON::parse(text), manufacturing, error);
+}
+
+bool CadDocument::setAppearanceColour(const juce::String& featureId, std::optional<juce::uint32> argb, juce::String& error)
+{
+    const auto* feature = find(featureId);
+    if (feature == nullptr) { error = "Unknown part: " + featureId; return false; }
+    if (feature->type == "sketch") { error = feature->name + " is a sketch; colours are assigned to solid parts."; return false; }
+    return mutateManufacturing([&](mfg::ManufacturingData& data, juce::String&)
+    {
+        if (argb.has_value()) data.appearance[featureId] = 0xff000000u | (*argb & 0xffffffu);
+        else data.appearance.erase(featureId);
+        return true;
+    }, error);
+}
+
+bool CadDocument::setManufacturingLayout(const mfg::Layout& layout, juce::String& error)
+{
+    mfg::ManufacturingData probe; probe.layout = layout;
+    juce::String ignored;
+    if (!mfg::fromJson(mfg::toJson(probe), probe, error)) return false;   // the same structural checks as loading
+    return mutateManufacturing([&](mfg::ManufacturingData& data, juce::String&) { data.layout = layout; return true; }, error);
+}
+
 bool CadDocument::setSketchReferences(const juce::String& sketchId,const juce::StringArray& ids,juce::String& error)
 {
     const auto* current=findSketch(sketchId);if(current==nullptr){error="Unknown sketch id: "+sketchId;return false;}
@@ -1037,7 +1080,7 @@ bool CadDocument::restoreAuthoredFromOCAF(juce::String& error)
     const auto text = readString(ocafDocument->Main().FindChild(kSketchContainerTag, false), 1);
     if (text.isEmpty()) sketches.clear();
     else if (!deserializeSketches(text, error)) return false;
-    return restoreMechanicsFromOCAF(error) && restoreMaterialsFromOCAF(error) && restoreStocksFromOCAF(error)
+    return restoreMechanicsFromOCAF(error) && restoreMaterialsFromOCAF(error) && restoreManufacturingFromOCAF(error) && restoreStocksFromOCAF(error)
         && restoreAnalysisFromOCAF(error) && restoreComponentsFromOCAF(error) && restoreConstructionFromOCAF(error) && restoreKitFromOCAF(error) && syncItemsFromOCAF(error) && materialAssignmentsResolve(error);
 }
 

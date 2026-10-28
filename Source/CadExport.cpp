@@ -408,6 +408,12 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
         const auto* material = materialFor(featureId);
         return material != nullptr ? material->name : juce::String();
     };
+    const auto colourFor = [&](const juce::String& featureId) -> std::optional<juce::uint32>
+    {
+        const auto& colours = document.manufacturingData().appearance;
+        const auto found = colours.find(featureId);
+        return found != colours.end() ? std::optional<juce::uint32>(found->second) : std::nullopt;
+    };
     const auto addSource = [&](const CadFeature& feature)
     {
         for (const auto& s : out.sources) if (s.id == feature.id) return;
@@ -422,7 +428,7 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
         CadExportPart part;
         part.id = instance.id; part.name = instance.name; part.sourceId = feature->id; part.instance = true;
         part.placement = document.instanceShapeTransform(feature->id, instance.placement.toTrsf());   // reference configuration
-        part.materialName = materialNameFor(feature->id);
+        part.materialName = materialNameFor(feature->id); part.colourArgb = colourFor(feature->id);
         if (const auto* material = materialFor(feature->id)) part.materialDensityKgPerM3 = material->densityKgPerM3;
         out.parts.push_back(part);
         return true;
@@ -432,7 +438,7 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
         addSource(feature);
         CadExportPart part;
         part.id = feature.id; part.name = feature.name; part.sourceId = feature.id;   // shape already carries its placement
-        part.materialName = materialNameFor(feature.id);
+        part.materialName = materialNameFor(feature.id); part.colourArgb = colourFor(feature.id);
         if (const auto* material = materialFor(feature.id)) part.materialDensityKgPerM3 = material->densityKgPerM3;
         out.parts.push_back(part);
     };
@@ -704,48 +710,85 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             Lib3MF::PBaseMaterialGroup materialGroup;
             std::map<juce::String, Lib3MF_uint32> materialIndex;
             // Bambu Studio / OrcaSlicer read each object's filament from Metadata/model_settings.config, keyed by the object's resource id.
-            struct SlicerObject { Lib3MF_uint32 id; juce::String name; int slot; };
+            struct SlicerObject { Lib3MF_uint32 id; juce::String name; int slot; };   // slot 0: no filament number
+            struct SlicerInstance { Lib3MF_uint32 objectId; int instance; int plate; };
             std::vector<SlicerObject> slicerObjects;
+            std::vector<SlicerInstance> slicerInstances;
+            std::map<Lib3MF_uint32, int> instanceCount;
             std::set<juce::String> unmappedMaterials;
+            // Manufacturing layout: copies of one part share one mesh object (instances), and each plate sits on the slicer's virtual
+            // plate grid (columns = ceil(sqrt(plates)), spacing 1.2 x the bed size, rows toward -Y), as in Bambu Studio's own projects.
+            const bool layoutMode = plan.settings.layout.has_value();
+            std::map<juce::String, Lib3MF::PMeshObject> sharedObjects;
+            const auto plateOffset = [&](int plate) -> std::pair<double, double>
+            {
+                const auto& l = *plan.settings.layout;
+                const int count = std::max<int>(1, (int) l.plateNames.size()), columns = std::max(1, (int) std::ceil(std::sqrt((double) count))), k = std::max(0, plate - 1);
+                return { (k % columns) * 1.2 * l.bedWidthMm, -(k / columns) * 1.2 * l.bedDepthMm };
+            };
+            bool anyColour = false, anyMapped = false;
             for (const auto& part : plan.parts)
             {
-                // Vertices in the source body's coordinates; the build item transform carries the placement once.
-                const auto& mesh = meshes[part.sourceId];
-                std::vector<Lib3MF::sPosition> vertices(mesh.points.size());
-                for (size_t v = 0; v < mesh.points.size(); ++v) vertices[v] = { { toSingle(mesh.points[v].X() * unitScale), toSingle(mesh.points[v].Y() * unitScale), toSingle(mesh.points[v].Z() * unitScale) } };
-                std::vector<Lib3MF::sTriangle> triangles(mesh.triangles.size());
-                for (size_t t = 0; t < mesh.triangles.size(); ++t) triangles[t] = { { mesh.triangles[t][0], mesh.triangles[t][1], mesh.triangles[t][2] } };
-                auto object = model->AddMeshObject();
-                object->SetName(part.name.toStdString());
-                object->SetPartNumber(part.id.toStdString());
-                object->SetGeometry(vertices, triangles);
-                if (!object->IsManifoldAndOriented()) return fail(part.name + ": lib3mf reports the mesh is not manifold and oriented.");
-                if (part.materialName.isNotEmpty())
+                Lib3MF::PMeshObject object;
+                bool created = true;
+                if (layoutMode)
+                    if (const auto shared = sharedObjects.find(part.sourceId); shared != sharedObjects.end()) { object = shared->second; created = false; }
+                if (created)
                 {
-                    if (!materialGroup) materialGroup = model->AddBaseMaterialGroup();
-                    auto found = materialIndex.find(part.materialName);
-                    if (found == materialIndex.end()) found = materialIndex.emplace(part.materialName, materialGroup->AddMaterial(part.materialName.toStdString(), wrapper->RGBAToColor(204, 204, 204, 255))).first;
-                    object->SetObjectLevelProperty(materialGroup->GetResourceID(), found->second);
+                    // Vertices in the source body's coordinates; the build item transform carries the placement once.
+                    const auto& mesh = meshes[part.sourceId];
+                    std::vector<Lib3MF::sPosition> vertices(mesh.points.size());
+                    for (size_t v = 0; v < mesh.points.size(); ++v) vertices[v] = { { toSingle(mesh.points[v].X() * unitScale), toSingle(mesh.points[v].Y() * unitScale), toSingle(mesh.points[v].Z() * unitScale) } };
+                    std::vector<Lib3MF::sTriangle> triangles(mesh.triangles.size());
+                    for (size_t t = 0; t < mesh.triangles.size(); ++t) triangles[t] = { { mesh.triangles[t][0], mesh.triangles[t][1], mesh.triangles[t][2] } };
+                    object = model->AddMeshObject();
+                    object->SetName(part.name.toStdString());
+                    object->SetPartNumber((layoutMode ? part.sourceId : part.id).toStdString());
+                    object->SetGeometry(vertices, triangles);
+                    if (!object->IsManifoldAndOriented()) return fail(part.name + ": lib3mf reports the mesh is not manifold and oriented.");
+                    if (layoutMode) sharedObjects[part.sourceId] = object;
+                    // One basematerials entry per (material name, colour). The name is the CAD material identity; displaycolor is the intended
+                    // appearance, or the neutral placeholder grey (required by the specification) when no colour was chosen.
                     const auto mapped = plan.settings.filamentMap.find(part.materialName);
-                    if (mapped != plan.settings.filamentMap.end()) slicerObjects.push_back({ object->GetResourceID(), part.name, mapped->second.slot });
-                    else unmappedMaterials.insert(part.materialName);
+                    const int slot = part.materialName.isNotEmpty() && mapped != plan.settings.filamentMap.end() ? mapped->second.slot : 0;
+                    if (part.materialName.isNotEmpty() || part.colourArgb.has_value())
+                    {
+                        const auto colour = part.colourArgb.value_or(0xffcccccc);
+                        const auto entryName = part.materialName.isNotEmpty() ? part.materialName : juce::String("(no material)");
+                        const auto key = entryName + "|" + juce::String::toHexString((int) (colour & 0xffffff));
+                        if (!materialGroup) materialGroup = model->AddBaseMaterialGroup();
+                        auto found = materialIndex.find(key);
+                        if (found == materialIndex.end()) found = materialIndex.emplace(key, materialGroup->AddMaterial(entryName.toStdString(), wrapper->RGBAToColor((Lib3MF_uint8) ((colour >> 16) & 0xff), (Lib3MF_uint8) ((colour >> 8) & 0xff), (Lib3MF_uint8) (colour & 0xff), 255))).first;
+                        object->SetObjectLevelProperty(materialGroup->GetResourceID(), found->second);
+                        anyColour = anyColour || part.colourArgb.has_value();
+                        if (part.materialName.isNotEmpty() && slot == 0) unmappedMaterials.insert(part.materialName);
+                    }
+                    if (slot > 0) anyMapped = true;
+                    if (slot > 0 || layoutMode) slicerObjects.push_back({ object->GetResourceID(), part.name, slot });
                 }
                 Lib3MF::sTransform transform {};
                 for (int axis = 0; axis < 3; ++axis)
                     for (int c = 0; c < 3; ++c) transform.m_Fields[axis][c] = toSingle(part.placement.Value(c + 1, axis + 1));
                 for (int c = 0; c < 3; ++c) transform.m_Fields[3][c] = toSingle(part.placement.Value(c + 1, 4) * unitScale);
+                if (layoutMode) { const auto offset = plateOffset(part.plate); transform.m_Fields[3][0] += toSingle(offset.first * unitScale); transform.m_Fields[3][1] += toSingle(offset.second * unitScale); }
                 auto item = model->AddBuildItem(object.get(), transform);
                 item->SetPartNumber(part.id.toStdString());
+                if (layoutMode) slicerInstances.push_back({ object->GetResourceID(), instanceCount[object->GetResourceID()]++, part.plate });
             }
+            if (layoutMode)
+                metadata->AddMetaData("", "Description", ("Manufacturing layout for " + plan.settings.layout->printerName + ": " + juce::String((int) plan.settings.layout->plateNames.size()) + " plate(s)").toStdString(), "string", false);
             if (materialGroup)
-                result.warnings.add("3MF records each part's DjehutiCAD material by name (standard basematerials, neutral placeholder colour). Slicers are not required to map it to a filament: check the filament of every object after import.");
+                result.warnings.add("3MF records each part's DjehutiCAD material by name, and its intended colour as the displaycolor of that entry (neutral grey when none was chosen), in standard basematerials. Slicers are not required to map it to a filament or a colour: check the filament of every object after import.");
+            if (plan.settings.bambuCompatibility && anyColour)
+                result.warnings.add("Bambu Studio does not read basematerials colours: in the slicer an object's colour is the colour of the filament assigned to it, so choose filaments of the intended colours.");
             if (plan.settings.bambuCompatibility)
             {
-                if (slicerObjects.empty())
-                    result.warnings.add("Bambu Studio compatibility is on but no document material has a filament slot, so no slicer metadata was written and every object keeps the slicer's default filament. Give each material a slot (for example PETG - Standard = 1) to assign filaments.");
+                if (!anyMapped)
+                    result.warnings.add("Bambu Studio compatibility is on but no document material has a filament slot, so no filament numbers were written and every object keeps the slicer's default filament. Give each material a slot (for example PETG - Standard = 1) to assign filaments.");
+                if (slicerObjects.empty()) {}
                 else
                 {
-                    // Only the object name and its 1-based filament number are written; printer, AMS and filament presets stay the slicer's.
+                    // Object names, 1-based filament numbers and (layout) plates with their instances; printer, AMS and filament presets stay the slicer's.
                     juce::XmlElement config("config");
                     for (const auto& item : slicerObjects)
                     {
@@ -757,8 +800,22 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
                             entry->setAttribute("key", key); entry->setAttribute("value", value);
                         };
                         addMetadata("name", item.name);
-                        addMetadata("extruder", juce::String(item.slot));
+                        if (item.slot > 0) addMetadata("extruder", juce::String(item.slot));
                     }
+                    if (layoutMode)
+                        for (size_t k = 0; k < plan.settings.layout->plateNames.size(); ++k)
+                        {
+                            auto* plate = config.createNewChildElement("plate");
+                            const auto addPlate = [plate](const char* key, const juce::String& value) { auto* entry = plate->createNewChildElement("metadata"); entry->setAttribute("key", key); entry->setAttribute("value", value); };
+                            addPlate("plater_id", juce::String((int) k + 1)); addPlate("plater_name", plan.settings.layout->plateNames[k]); addPlate("locked", "false");
+                            for (const auto& instance : slicerInstances)
+                            {
+                                if (instance.plate != (int) k + 1) continue;
+                                auto* model_instance = plate->createNewChildElement("model_instance");
+                                const auto addInstance = [model_instance](const char* key, const juce::String& value) { auto* entry = model_instance->createNewChildElement("metadata"); entry->setAttribute("key", key); entry->setAttribute("value", value); };
+                                addInstance("object_id", juce::String((int) instance.objectId)); addInstance("instance_id", juce::String(instance.instance));
+                            }
+                        }
                     const auto xml = config.toString();   // includes the XML declaration
                     const auto utf8 = xml.toRawUTF8();
                     std::vector<Lib3MF_uint8> bytes(utf8, utf8 + std::strlen(utf8));

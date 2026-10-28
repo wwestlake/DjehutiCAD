@@ -5,6 +5,7 @@
 #include "CadMaterialsManager.h"
 #include "CadWorkspacePanel.h"
 #include "CadExportDialog.h"
+#include "CadLayoutDialog.h"
 #include "SketchToolPalette.h"
 #include "CadFloatingToolbar.h"
 #include "CadSketchReferences.h"
@@ -915,7 +916,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         using E = WorkspaceMenu::Entry; using S = WorkspaceMenu::Section;
         const bool sketching = editingSketchId.isNotEmpty();
         return std::vector<S> {
-            { "Edit", { E{1,"Undo"}, E{2,"Redo"}, E{36,"Materials and Sheet Stock...",!sketching} } },
+            { "Edit", { E{1,"Undo"}, E{2,"Redo"}, E{36,"Materials and Sheet Stock...",!sketching}, E{120,"Manufacturing Layout...",!sketching} } },
             { "Create", { E{3,"Sketch...",!sketching}, E{4,"Box...",!sketching}, E{5,"Cylinder...",!sketching}, E{68,"Gear...",!sketching}, E{69,"Gear Pair...",!sketching}, E{83,"DIN Rail...",!sketching}, E{84,"DIN Module Bottom...",!sketching}, E{85,"T-Slot Rail...",!sketching}, E{78,"Insert Component...",!sketching}, E{79,"Construction Reference...",true}, E{80,"Working Cursor...",true}, E{81,"Place Cursor by Clicking",true} } },
             { "Modify", { E{77,"Move / Rotate (T)",!sketching,transformTool}, E{82,"Transform with References...",!sketching}, E{6,"Extrude...",!sketching}, E{37,"Revolve...",!sketching}, E{38,"Virtual Lathe...",!sketching}, E{7,"Cut sketch...",!sketching}, E{34,"Fillet...",!sketching}, E{39,"Chamfer...",!sketching}, E{40,"Drill Press / Hole...",!sketching}, E{41,"Mirror...",!sketching}, E{42,"Linear Pattern...",!sketching}, E{43,"Circular Pattern...",!sketching}, E{44,"Sweep...",!sketching}, E{45,"Loft...",!sketching}, E{46,"Virtual Router / Mill...",!sketching}, E{47,"Create Surface...",!sketching}, E{48,"Trim Surface...",!sketching}, E{49,"Extend Surface...",!sketching}, E{50,"Sew Surfaces...",!sketching}, E{51,"Create Solid from Shell...",!sketching}, E{52,"Thicken Surface...",!sketching}, E{8,"Subtract...",!sketching}, E{9,"Union...",!sketching}, E{10,"Intersect...",!sketching} } },
             { "Surfaces", { E{86,"Planar Surface...",!sketching},E{87,"Extruded Surface...",!sketching},E{88,"Revolved Surface...",!sketching},E{89,"Ruled Surface...",!sketching},E{90,"Trim Surface...",!sketching},E{91,"Extend Surface...",!sketching},E{92,"Split Surface...",!sketching},E{93,"Sew Surfaces...",!sketching},E{94,"Create Solid from Shell...",!sketching},E{95,"Thicken Surface...",!sketching},E{96,"Offset Surface...",!sketching},E{97,"Hollow Solid...",!sketching} } },
@@ -953,6 +954,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         else if (id == 34) executeUiCommand("fillet");
         else if (id == 35) executeUiCommand("curve");
         else if (id == 36) executeUiCommand("materials");
+        else if (id == 120) executeUiCommand("layout");
         else if (id >= 30 && id <= 33) modelView.toggleGuide(juce::StringArray{"floor","world","local","joints"}[id-30]);
     };
     addAndMakeVisible(modeLabel); addAndMakeVisible(statusLabel); addAndMakeVisible(unitsLabel);
@@ -2807,6 +2809,14 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             form->addHeader("Material");
             form->addNote("assignedMaterial", "Material: " + materialName, 2);
             form->addButton("materials", "Materials and Sheet Stock...", [this] { showMaterialsManager(); }, "Browse engineering materials and assign, change or clear this part's material.");
+            {
+                juce::String colourText = "none (default)";
+                const auto& appearance = document.manufacturingData().appearance;
+                if (const auto found = appearance.find(selectedId); found != appearance.end()) colourText = djehuti::cad::mfg::colourToHex(found->second);
+                form->addHeader("Appearance");
+                form->addNote("appearanceColour", "Colour: " + colourText + " (separate from the material)", 2);
+                form->addButton("colour", "Colour...", [this, id = selectedId] { showCadColourDialog(service, id, [this] { updateHighlights(); rebuildTaskPanel(true); }); }, "Choose the appearance colour of this part: RGB or hex entry, named colours or a custom colour.");
+            }
             if (f->type == "box")
             {
                 form->addHeader("Dimensions");
@@ -3873,6 +3883,17 @@ void CadWorkspacePanel::updateToolbar()
 
 void CadWorkspacePanel::updateHighlights()
 {
+    {
+        // Appearance colours of bodies, shared by their instances. Highlights below still take precedence.
+        std::vector<std::pair<juce::String, juce::Colour>> bases;
+        const auto& document = service->document();
+        for (const auto& [featureId, argb] : document.manufacturingData().appearance)
+        {
+            bases.push_back({ featureId, juce::Colour(argb) });
+            for (const auto& instance : document.mechanicsData().instances) if (instance.featureId == featureId) bases.push_back({ instance.id, juce::Colour(argb) });
+        }
+        modelView.setBaseColours(std::move(bases));
+    }
     std::vector<std::pair<juce::String, juce::Colour>> highlights;
     const bool command = isCommandTask();
     // While a face or edge is picked, the body is not highlighted, so the picked subshape stands out.
@@ -3933,6 +3954,7 @@ void CadWorkspacePanel::showFeatureMenu(const juce::String& id)
         if (task == Task::fillet) { menu.addItem(11, "Use as Fillet Target"); }
     }
     if (f->type != "sketch") menu.addItem(7, f->visible ? "Hide" : "Show");
+    if (isSolid(id)) menu.addItem(13, "Colour...");
     if (isSolid(id) && f->visible) menu.addItem(9, "Export...");
     menu.addSeparator(); menu.addItem(8, "Delete");
     menu.showMenuAsync(juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id](int result)
@@ -3949,6 +3971,7 @@ void CadWorkspacePanel::showFeatureMenu(const juce::String& id)
             case 7: safe->toggleVisibility(id); break;
             case 8: safe->deleteFeature(id); break;
             case 9: showCadExportDialog(safe->service, { id }); break;
+            case 13: showCadColourDialog(safe->service, id, [safe] { if (safe != nullptr) safe->updateHighlights(); }); break;
             case 12: safe->selectFeature(id); safe->startTask(Task::revolve); break;
             case 10: safe->selectFeature(id); safe->startTask(Task::fillet); break;
             case 11: safe->targetId = id; safe->filletEdges.clear(); safe->updateHighlights(); safe->rebuildTaskPanel(true); break;
@@ -4967,6 +4990,7 @@ bool CadWorkspacePanel::executeUiCommand(const juce::String& command)
     if(djehuti::cad::isModelingType(command)){startTask(Task::modeling,command);return true;}
     if(djehuti::cad::isReplicationType(command)){startTask(Task::replication,command);return true;}
     if (command == "materials") { showMaterialsManager(); return true; }
+    if (command == "layout") { showCadLayoutDialog(service, [safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->updateHighlights(); }); return true; }
     if (command == "export") { showExportDialog(); return true; }
     if (command == "interference") { checkInterference(false); return true; }
     if (command == "clearInterference") { clearInterference(); return true; }
@@ -4993,7 +5017,7 @@ bool CadWorkspacePanel::uiCommandEnabled(const juce::String& command) const
     if(command=="referenceTransform")return !sketch;
     if(command=="gearPair"||command=="transform"||command=="transformLocal"||command=="insertComponent"||command.startsWith("view")||djehuti::cad::isModelingType(command)||djehuti::cad::isReplicationType(command))return !sketch;
     if (juce::StringArray{"sketchSelect","line","rectangle","circle","curve","constrain","fitSketch","finishSketch"}.contains(command)) return sketch;
-    if (juce::StringArray{"bodyMode","faceMode","edgeMode","pointer","boxSelect","circleSelect","multipleSelect","selectAll","clearSelection","focusSelected","orbitSelected","flyMode","orbitPoint","interference","materials"}.contains(command)) return !sketch;
+    if (juce::StringArray{"bodyMode","faceMode","edgeMode","pointer","boxSelect","circleSelect","multipleSelect","selectAll","clearSelection","focusSelected","orbitSelected","flyMode","orbitPoint","interference","materials","layout"}.contains(command)) return !sketch;
     if (command == "clearInterference") return interferenceActive;
     return true;
 }

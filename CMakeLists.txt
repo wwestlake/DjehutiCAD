@@ -196,6 +196,10 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadStructuralModel.cpp
     Source/CadExportDialog.h
     Source/CadExportDialog.cpp
+    Source/CadManufacturing.h
+    Source/CadManufacturing.cpp
+    Source/CadLayoutDialog.h
+    Source/CadLayoutDialog.cpp
 )
 
 target_compile_definitions(DjehutiCAD PRIVATE

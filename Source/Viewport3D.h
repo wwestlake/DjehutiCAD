@@ -71,6 +71,9 @@ public:
     juce::String diagnostics() const;
     void setTitle(const juce::String& text) { title = text; repaint(); }
     void setHighlights(std::vector<std::pair<juce::String, juce::Colour>> next);
+    // Appearance colour of each body or instance (draw id); highlights and picks still take precedence.
+    void setBaseColours(std::vector<std::pair<juce::String, juce::Colour>> next);
+    juce::Colour baseColourOf(const juce::String& id, juce::Colour fallback) const;
     // World-mm lines drawn on top of the model (interference regions); empty clears them. Never affects picking or bounds.
     void setInspectionLines(std::vector<djehuti::cad::CadOverlayLine> next);
     juce::String pickBody(juce::Point<float> position) const;
@@ -235,7 +238,7 @@ private:
     std::map<juce::String, Bounds> featureBounds;
     float clipRadius = emptySceneRadius;
     juce::SpinLock highlightLock;
-    std::vector<std::pair<juce::String, juce::Colour>> highlights;
+    std::vector<std::pair<juce::String, juce::Colour>> highlights, baseColours;
     struct MeshRange { juce::String featureId; GLsizei first = 0, count = 0; int faceIndex = -1; bool doubleSided = false; };
     std::shared_ptr<djehuti::cad::CadSelection> selection;
     std::uint64_t shownSelectionSerial = 0;

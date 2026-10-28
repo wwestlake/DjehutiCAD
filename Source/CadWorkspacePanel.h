@@ -62,6 +62,9 @@ public:
     juce::var checkInterference(bool referencePose);
     void clearInterference();
     void setInspectionLines(std::vector<djehuti::cad::CadOverlayLine> lines) { modelView.setInspectionLines(std::move(lines)); }
+    // Appearance colours of the document as the 3D view draws them (before any selection highlight).
+    void refreshAppearance() { updateHighlights(); }
+    juce::Colour appearanceShown(const juce::String& drawId, juce::Colour fallback) const { return modelView.baseColourOf(drawId, fallback); }
 
 private:
     friend bool runCadSaveProtectionCheck(juce::var&);

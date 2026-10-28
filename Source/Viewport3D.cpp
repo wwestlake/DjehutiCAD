@@ -402,6 +402,8 @@ void Viewport3D::mouseMove(const juce::MouseEvent& e)
 }
 void Viewport3D::mouseExit(const juce::MouseEvent&) {faceSnapMarker=false;cursorPreviewOn=false;repaint(); if (selection != nullptr) selection->setHover({}); }
 void Viewport3D::setInspectionLines(std::vector<djehuti::cad::CadOverlayLine> next) { { const juce::SpinLock::ScopedLockType lock(highlightLock); glInspection = std::move(next); } markDirty(); }
+void Viewport3D::setBaseColours(std::vector<std::pair<juce::String, juce::Colour>> next) { { const juce::SpinLock::ScopedLockType lock(highlightLock); if (baseColours == next) return; baseColours = std::move(next); } markDirty(); }
+juce::Colour Viewport3D::baseColourOf(const juce::String& id, juce::Colour fallback) const { const juce::SpinLock::ScopedLockType lock(highlightLock); for (const auto& item : baseColours) if (item.first == id) return item.second; return fallback; }
 void Viewport3D::setHighlights(std::vector<std::pair<juce::String, juce::Colour>> next) { { const juce::SpinLock::ScopedLockType lock(highlightLock); if (highlights == next) return; highlights = std::move(next); } markDirty(); }
 void Viewport3D::mouseDrag(const juce::MouseEvent& e)
 {
@@ -656,14 +658,14 @@ void Viewport3D::renderOpenGL()
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, frameBuffers[activeSlot]); drawShader->use();if(wideDepth){drawShader->setUniform("uClip",lastFrame.nearPlane,lastFrame.farPlane);drawShader->setUniform("uDepthBias",0.0f);}
     if (geometryIndexCount > 0)
     {
-        std::vector<std::pair<juce::String, juce::Colour>> colours;
+        std::vector<std::pair<juce::String, juce::Colour>> colours, bases;
         std::shared_ptr<const djehuti::cad::CadPoseSnapshot> posed;
         djehuti::cad::CadPick hoverPick, selectedPick;
         std::vector<djehuti::cad::CadPick> pickedItems;
         bool previewing = false; juce::String previewId; M4 preview = identity();
-        { const juce::SpinLock::ScopedLockType lock(highlightLock); colours = highlights; posed = glPose; hoverPick = glHover; selectedPick = glSelected; pickedItems=glChosen; previewing = glPreviewActive; previewId = glPreviewId; std::memcpy(preview.v, glPreviewMatrix.data(), sizeof(preview.v)); }
+        { const juce::SpinLock::ScopedLockType lock(highlightLock); colours = highlights; bases = baseColours; posed = glPose; hoverPick = glHover; selectedPick = glSelected; pickedItems=glChosen; previewing = glPreviewActive; previewId = glPreviewId; std::memcpy(preview.v, glPreviewMatrix.data(), sizeof(preview.v)); }
         const auto geometry = pendingSnapshot;
-        const auto colourOf = [&](const juce::String& id) { juce::Colour colour(0xff2e9ec7); for (const auto& item : colours) if (item.first == id) colour = item.second; for(const auto& p:pickedItems) if(p.drawId==id && p.face<0 && p.edge<0) colour=juce::Colour(0xffff4fd8); return colour; };
+        const auto colourOf = [&](const juce::String& id) { juce::Colour colour(0xff2e9ec7); for (const auto& item : bases) if (item.first == id) colour = item.second; for (const auto& item : colours) if (item.first == id) colour = item.second; for(const auto& p:pickedItems) if(p.drawId==id && p.face<0 && p.edge<0) colour=juce::Colour(0xffff4fd8); return colour; };
         const auto draw = [&](const MeshRange& range, const float* matrix, const juce::String& id)
         {
             if(range.doubleSided)glDisable(GL_CULL_FACE);else glEnable(GL_CULL_FACE);
