@@ -52,7 +52,11 @@ public:
     juce::StringArray activeParts() const;   // the component types the inspector acts on: those of the selected copies, or the ones picked in the parts list
     void refresh(bool forceScene = false);   // re-read the document now
     juce::String statusText() const { return status.getText(); }
-    const std::vector<djehuti::cad::CadOverlayLine>& gridLines() const { return gridSegments; }
+    // One printed grid line as built into the scene: plate index, direction, position in mm from the plate origin, tier (1 minor, 2 major, 3 reference, 4 axis) and height above the surface.
+    struct GridStrip { size_t plate = 0; bool vertical = false; double position = 0.0; int tier = 1; float z = 0.0f; };
+    const std::vector<GridStrip>& gridStrips() const { return strips; }
+    juce::Component& toolbarComponent();
+    juce::Component* toolbarIcon(const juce::String& key);
     juce::ComboBox& surfaceSelector() { return surfaceBox; }
     juce::ComboBox& unitSelector() { return unitBox; }
     juce::ToggleButton& gridToggleButton() { return gridToggle; }
@@ -71,6 +75,8 @@ private:
     class PlateStrip;
     class PartsModel;
     class PlatesModel;
+    class Toolbar;
+    friend class Toolbar;
     friend class Overlay;
     friend class PlateStrip;
     friend class PartsModel;
@@ -86,9 +92,11 @@ private:
     void rebuildPose();
     void updateColours();
     void updateGizmo();
-    void updateGrid();                        // the build plate coordinate grid (a viewport aid: inspection lines, never scene geometry)
     std::vector<double> plateScales() const;  // screen pixels per millimetre on each plate near its visible part; 0 when the plate is off screen
-    juce::String gridKey() const;            // which grid level each plate shows at the current zoom; changes when the camera crosses a threshold
+    // Graph-paper level of detail per plate: (level, width bucket). The grid is printed into the plate surface geometry, so it is rebuilt when the zoom crosses a threshold.
+    std::vector<std::pair<int, int>> gridPlan() const;
+    juce::String gridKey() const;            // identifies gridPlan() plus the display unit; changes when the camera crosses a threshold
+    void regenerateScene();
     void editSurfaceDialog();
     void updateControls();
     void showStatus(const juce::String& text, bool error = false);
@@ -132,7 +140,8 @@ private:
     std::map<juce::String, djehuti::cad::CadMesh> partMeshes;
     juce::String activePlate, scenePlateSignature, scenePartSignature;
     juce::StringArray selected, pickedParts;
-    std::vector<djehuti::cad::CadOverlayLine> volumeLines, gridSegments;
+    std::vector<djehuti::cad::CadOverlayLine> volumeLines;
+    std::vector<GridStrip> strips;
     juce::String lastGridKey;
     juce::Component::SafePointer<juce::Component> keyHost;
     std::shared_ptr<const djehuti::cad::CadRenderSnapshot> scene;
@@ -146,12 +155,13 @@ private:
     // UI
     std::unique_ptr<Overlay> overlay;
     std::unique_ptr<PlateStrip> strip;
+    std::unique_ptr<Toolbar> toolbar;
     std::unique_ptr<PartsModel> partsModel;
     std::unique_ptr<PlatesModel> platesModel;
     juce::ListBox partsList, platesList;
     juce::ComboBox printerBox, orientX, orientY, namedColours, surfaceBox, unitBox;
     juce::TextEditor poseX, poseY, poseRot, plateName, colourHex, filaments, spacing, snap, qtyValue, partNameEdit;
-    juce::ToggleButton gridToggle { "Plate grid" }, cardToggle { "Plate info" }, snapToggle { "Snap" }, bambuToggle { "Bambu Studio project metadata" };
+    juce::ToggleButton gridToggle { "Plate grid" }, cardToggle { "Plate tab" }, snapToggle { "Snap" }, bambuToggle { "Bambu Studio project metadata" };
     juce::Label printerNote, partTitle, itemTitle, colourTitle, plateTitle, exportTitle, status, spacingLabel, snapLabel, qtyLabel, nameLabel, surfaceLabel;
     juce::TextButton arrangeAllButton { "Arrange all" }, arrangeFreeButton { "Arrange free" }, alignButton { "Align" }, distributeButton { "Distribute" }, gridButton { "Grid" }, snapNowButton { "Snap to grid" },
         copyButton { "Copy" }, deleteButton { "Delete" }, rotateButton { "Rotate 90" }, allPlatesButton { "All plates" }, focusButton { "Focus plate" }, topButton { "Top" }, isoButton { "Iso" },

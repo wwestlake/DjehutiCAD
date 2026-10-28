@@ -149,3 +149,11 @@ Bambu Studio does not read basematerials colours; an object's colour in the slic
   red flag for a part dropped off the plates. Screenshots are written to `build/layout-workspace-check/`.
 * `--cad-layout-app-check`: the application window has the Manufacturing Layout tab, the Window menu entry and the Edit menu command.
 Not covered: native mouse input (the pointer events are delivered to the viewport directly) and opening the exported file in Bambu Studio itself.
+
+## Physical build plate, printed grid, identification tab and toolbar
+
+- **Plate as an object.** Every plate is scene geometry: a stepped steel body with a 6 mm rim around the printing surface, the surface set 0.4 mm proud of the rim, and a tab on the +X side. The surface colour follows the plate's chosen surface (textured PEI, smooth PEI, cool, engineering, high temp, unspecified/custom).
+- **Printed grid.** The graph paper is flat strip meshes lying 0.06-0.18 mm above the surface (minor, major, reference, X axis, Y axis), clipped to the printable area. Being scene geometry, parts occlude it and it follows the plate in any camera move. Line width is about the same number of pixels at any zoom (half-octave buckets); the level of detail (1 mm / 10 mm / 50 mm, or 0.1 / 1 / 5 in) is chosen from the on-screen scale and the grid is rebuilt when it changes. X axis is red, Y axis green. Edge coordinate labels and the (0, 0) marker are screen-space overlay text on the rim.
+- **Identification tab.** A tab per plate reads `PLATE 01 - TEXTURED PEI` (or `SURFACE NOT SET`), taken from the plate's surface. The tab is a mesh, its text lies on its label face; neither is exported. The "Plate tab" toggle replaces the earlier floating information card.
+- **Toolbar.** One grouped icon toolbar (plate, arrangement, objects, view, manufacturing) built from the same icon buttons as the CAD toolbars. Each icon drives the existing command and mirrors its enabled state; Grid, Tab and Snap show active state. The printer and surface selectors live in the plate group.
+- Nothing above is part of the layout geometry or of the 3MF export.

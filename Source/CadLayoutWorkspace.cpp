@@ -1,4 +1,5 @@
 #include "CadLayoutWorkspace.h"
+#include "CadFloatingToolbar.h"
 #include "CadExport.h"
 #include "CadExportMesh.h"
 
@@ -16,7 +17,8 @@ namespace
 const juce::Colour kBack(0xff171b20), kPanel(0xff1d2329), kLine(0xff2f3a44), kText(0xffd7dde3), kDim(0xff8b97a3), kError(0xffff8a80), kGood(0xff8fd19e), kAccent(0xffffd34d);
 constexpr juce::uint32 kDefaultPartColour = 0xff2e9ec7;   // the viewport's default body colour
 constexpr juce::uint64 kLayoutDocumentInstance = 0x4c41594f55540001ull;   // "LAYOUT": not a CAD document instance
-const juce::String kPartPrefix = "part:", kPlatePrefix = "plate:", kFramePrefix = "frame:", kZonePrefix = "zone:";
+const juce::String kPartPrefix = "part:", kPlatePrefix = "plate:", kFramePrefix = "frame:", kZonePrefix = "zone:", kTabPrefix = "tab:", kLabelPrefix = "label:", kGridPrefix = "grid";   // grid1: .. grid4: (tier)
+constexpr float kRim = 6.0f, kRimTop = -0.4f, kBodyBottom = -3.4f;   // the plate body around the printable surface (surface top is z = 0)
 
 void addBox(CadMesh& mesh, float x0, float y0, float z0, float x1, float y1, float z1)
 {
@@ -38,6 +40,43 @@ CadMesh boxMesh(const juce::String& id, float x0, float y0, float z0, float x1, 
 {
     CadMesh mesh; mesh.featureId = id; addBox(mesh, x0, y0, z0, x1, y1, z1);
     return mesh;
+}
+
+// A flat upward-facing rectangle (the printed grid lines: they have no thickness worth modelling).
+void addQuad(CadMesh& mesh, float x0, float y0, float x1, float y1, float z)
+{
+    const auto base = (std::uint32_t) (mesh.vertices.size() / 6);
+    for (const auto& p : { std::array<float, 2> { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } }) mesh.vertices.insert(mesh.vertices.end(), { p[0], p[1], z, 0.0f, 0.0f, 1.0f });
+    for (auto i : { 0u, 1u, 2u, 0u, 2u, 3u }) mesh.indices.push_back(base + i);
+}
+
+// The identification tab: a small tab on the +X side of the plate body, with a label face on top. World coordinates of a plate whose origin is (x0, y0).
+struct TabGeometry { float bodyX0, bodyX1, bodyY0, bodyY1, labelX0, labelX1, labelY0, labelY1, bodyTop, labelTop; };
+TabGeometry tabGeometry(float x0, float y0, float width, float depth)
+{
+    const float length = juce::jmin(depth, juce::jlimit(60.0f, 150.0f, depth * 0.55f)), centre = y0 + depth * 0.5f, x1 = x0 + width;
+    return { x1 + kRim - 1.0f, x1 + kRim + 17.0f, centre - length * 0.5f, centre + length * 0.5f, x1 + kRim + 3.0f, x1 + kRim + 15.0f, centre - length * 0.5f + 4.0f, centre + length * 0.5f - 4.0f, -0.9f, -0.75f };
+}
+
+// The colour of the printing surface as it looks in the viewport (before lighting), from the surface's name.
+juce::Colour surfaceTint(const mfg::BuildSurface* surface)
+{
+    if (surface == nullptr) return juce::Colour(0xff6f757c);
+    const auto name = surface->name.toLowerCase();
+    if (name.contains("textured")) return juce::Colour(0xff6c675c);
+    if (name.contains("smooth")) return juce::Colour(0xff8c7d52);
+    if (name.contains("cool")) return juce::Colour(0xff7e8993);
+    if (name.contains("engineering")) return juce::Colour(0xff636a72);
+    if (name.contains("high temp")) return juce::Colour(0xff70665c);
+    return juce::Colour(0xff6f757c);
+}
+
+// "PLATE 01 - TEXTURED PEI": the plate's number and its chosen surface, which is what the identification tab shows.
+juce::String plateDesignation(size_t index, const mfg::BuildSurface* surface)
+{
+    auto name = surface != nullptr ? surface->name.trim() : juce::String();
+    if (name.endsWithIgnoreCase(" plate") && name.length() > 6) name = name.dropLastCharacters(6);
+    return "PLATE " + juce::String((int) index + 1).paddedLeft('0', 2) + " " + juce::String::charToString((juce::juce_wchar) 0x2014) + " " + (name.isNotEmpty() ? name.toUpperCase() : juce::String("SURFACE NOT SET"));
 }
 
 std::array<float, 16> columnMajor(const gp_Trsf& t, double dx, double dy)
@@ -82,7 +121,7 @@ public:
             int count = 0, bad = 0;
             for (const auto& item : owner.current.items) if (item.plateId == owner.current.plates[k].id) { ++count; const auto f = owner.issues.find(item.id); if (f != owner.issues.end() && f->second != 0) ++bad; }
             const auto text = owner.current.plates[k].name + "  (" + juce::String(count) + ")" + (bad > 0 ? "   ! " + juce::String(bad) : juce::String());
-            const juce::Point<float> anchor { juce::jmin(s[0].x, s[3].x), juce::jmax(s[0].y, s[1].y) + 4.0f };
+            const juce::Point<float> anchor { juce::jmin(s[0].x, s[3].x), juce::jmax(s[0].y, s[1].y) + 16.0f };
             const auto box = juce::Rectangle<float>(anchor.x, anchor.y, (float) juce::jmax(60, (int) g.getCurrentFont().getStringWidth(text) + 16), 20.0f);
             g.setColour(juce::Colour(0xd0151d24)); g.fillRoundedRectangle(box, 4.0f);
             g.setColour(bad > 0 ? kError : active ? kAccent : kText); g.setFont(13.0f); g.drawText(text, box.toNearestInt(), juce::Justification::centred);
@@ -93,123 +132,144 @@ public:
                          10, 26, getWidth() - 20, 18, juce::Justification::left, 1);
     }
 private:
-    // Coordinate labels along the plate edges, the (0, 0) origin marker and the information card of every plate. All of it is drawn
-    // in screen space from the plates' projected corners, so it follows the camera and is never part of the scene or the export.
+    // Coordinate labels on the plate rims, the (0, 0) origin marker and the text of each plate's identification tab. The labels and the tab
+    // text are drawn in screen space from projected world points, so they follow the camera; none of it is scene geometry or export data.
     void paintPlateAnnotations(juce::Graphics& g, const mfg::PrinterProfile& printer)
     {
         const auto& layout = owner.current;
-        struct Projected { juce::Point<float> s[4]; juce::Rectangle<float> bounds; bool ok = false; };
-        std::vector<Projected> plates(layout.plates.size());
         const auto area = getLocalBounds().toFloat();
-        for (size_t k = 0; k < layout.plates.size(); ++k)
-        {
-            const auto o = owner.plateOrigin((int) k); const float x0 = (float) o.first, y0 = (float) o.second, x1 = x0 + (float) printer.bedWidthMm, y1 = y0 + (float) printer.bedDepthMm;
-            const std::array<std::array<float, 3>, 4> c { { { x0, y0, 0.0f }, { x1, y0, 0.0f }, { x1, y1, 0.0f }, { x0, y1, 0.0f } } };
-            auto& p = plates[k]; p.ok = true;
-            for (int i = 0; i < 4; ++i) p.ok = p.ok && owner.view.worldToScreen(c[(size_t) i], p.s[i]);
-            if (!p.ok) continue;
-            p.bounds = juce::Rectangle<float>::findAreaContainingPoints(p.s, 4);
-        }
         const auto steps = mfg::gridSteps(layout);
         const auto scales = owner.plateScales();
-        for (size_t k = 0; k < plates.size(); ++k)
+        for (size_t k = 0; k < layout.plates.size(); ++k)
         {
             const double scale = scales[k];
             if (scale <= 0.0) continue;
+            const auto o = owner.plateOrigin((int) k); const float x0 = (float) o.first, y0 = (float) o.second;
             // Zoomed in on a corner the plate is much bigger than the view; the labels and origin only need the plate to be on screen at a readable scale.
             if (layout.showGrid && scale * printer.bedWidthMm >= 140.0)
             {
                 juce::Point<float> originPoint;
-                if (!owner.view.worldToScreen({ (float) owner.plateOrigin((int) k).first, (float) owner.plateOrigin((int) k).second, 0.0f }, originPoint)) continue;
-                // Labels every major, reference or double-reference step: the first that leaves at least 44 px between labels.
-                double step = 0.0; for (double candidate : { steps.majorMm, steps.referenceMm, 2.0 * steps.referenceMm }) if (candidate * scale >= 44.0) { step = candidate; break; }
-                g.setFont(10.5f);
-                if (step > 0.0)
+                if (owner.view.worldToScreen({ x0, y0, 0.0f }, originPoint))
                 {
-                    for (double v = step; v <= printer.bedWidthMm + 1e-6; v += step)
+                    // Labels every major, reference or double-reference step: the first that leaves at least 44 px between labels. They sit on the rim, outside the printable surface.
+                    double step = 0.0; for (double candidate : { steps.majorMm, steps.referenceMm, 2.0 * steps.referenceMm }) if (candidate * scale >= 44.0) { step = candidate; break; }
+                    g.setFont(10.5f);
+                    if (step > 0.0)
                     {
-                        juce::Point<float> at; const auto o = owner.plateOrigin((int) k);
-                        if (owner.view.worldToScreen({ (float) (o.first + v), (float) o.second, 0.0f }, at) && area.contains(at)) { g.setColour(juce::Colour(0xffd9e2c0).withAlpha(0.85f)); g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x - 24.0f, at.y - 15.0f, 48.0f, 12.0f), juce::Justification::centred); }
+                        g.setColour(juce::Colour(0xffd9e2c0).withAlpha(0.9f));
+                        for (double v = step; v <= printer.bedWidthMm + 1e-6; v += step)
+                        {
+                            juce::Point<float> at;
+                            if (owner.view.worldToScreen({ x0 + (float) v, y0 - 3.0f, kRimTop }, at) && area.contains(at)) g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x - 24.0f, at.y - 6.0f, 48.0f, 12.0f), juce::Justification::centred);
+                        }
+                        for (double v = step; v <= printer.bedDepthMm + 1e-6; v += step)
+                        {
+                            juce::Point<float> at;
+                            if (owner.view.worldToScreen({ x0 - 3.0f, y0 + (float) v, kRimTop }, at) && area.contains(at)) g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x - 50.0f, at.y - 6.0f, 48.0f, 12.0f), juce::Justification::centredRight);
+                        }
                     }
-                    for (double v = step; v <= printer.bedDepthMm + 1e-6; v += step)
+                    if (area.expanded(10.0f).contains(originPoint))
                     {
-                        juce::Point<float> at; const auto o = owner.plateOrigin((int) k);
-                        if (owner.view.worldToScreen({ (float) o.first, (float) (o.second + v), 0.0f }, at) && area.contains(at)) { g.setColour(juce::Colour(0xffd9e2c0).withAlpha(0.85f)); g.drawText(mfg::formatNumber(v, layout), juce::Rectangle<float>(at.x + 4.0f, at.y - 6.0f, 48.0f, 12.0f), juce::Justification::centredLeft); }
+                        g.setColour(kAccent); g.fillEllipse(originPoint.x - 3.5f, originPoint.y - 3.5f, 7.0f, 7.0f);
+                        g.setFont(juce::Font(11.0f, juce::Font::bold)); g.drawText("(0, 0)", juce::Rectangle<float>(originPoint.x - 56.0f, originPoint.y + 3.0f, 52.0f, 13.0f), juce::Justification::centredRight);
                     }
-                }
-                // Origin marker.
-                if (area.expanded(10.0f).contains(originPoint))
-                {
-                    g.setColour(kAccent); g.fillEllipse(originPoint.x - 3.5f, originPoint.y - 3.5f, 7.0f, 7.0f);
-                    g.setFont(juce::Font(11.0f, juce::Font::bold)); g.drawText("(0, 0)", juce::Rectangle<float>(originPoint.x + 6.0f, originPoint.y - 17.0f, 50.0f, 13.0f), juce::Justification::centredLeft);
                 }
             }
-        }
-        if (!layout.showCards) return;
-        // Information cards, just outside each plate: left, right, above or below it, wherever the card is on screen and clear of every plate.
-        std::vector<juce::Rectangle<float>> placed;
-        for (size_t k = 0; k < plates.size(); ++k)
-        {
-            const auto& p = plates[k];
-            if (!p.ok || p.bounds.getWidth() < 90.0f || !p.bounds.intersects(area)) continue;
+            if (!layout.showCards) continue;
+            // The identification tab: its text lies on the tab's label face. Local text space (u along the text, v down the glyphs) maps onto the face
+            // with u = +Y and v = +X, so it reads along the tab; the three projected corners give the (perspective-approximating) transform.
             std::vector<mfg::BuildSurface> storage; const auto* surface = mfg::surfaceOf(layout, layout.plates[k].id, printer, storage);
-            const auto usable = mfg::usableArea(surface, printer);
-            const auto times = juce::String::charToString((juce::juce_wchar) 0x00d7);
-            const auto size = [&](double w, double d) { return mfg::formatNumber(w, layout) + " " + times + " " + mfg::formatNumber(d, layout) + " " + mfg::unitSuffix(layout); };
-            const auto heading = "BUILD PLATE " + juce::String((int) k + 1).paddedLeft('0', 2);
-            juce::StringArray lines;
-            lines.add("Printer: " + printer.manufacturer + " " + printer.model);
-            lines.add("Surface: " + (surface != nullptr ? surface->name : juce::String("Not specified")));
-            lines.add("Dimensions: " + size(printer.bedWidthMm, printer.bedDepthMm));
-            lines.add("Usable area: " + size(usable.first, usable.second));
-            lines.add("Origin: (0, 0) " + mfg::unitSuffix(layout));
-            if (surface != nullptr)
-            {
-                if (surface->manufacturer.isNotEmpty()) lines.add("Maker: " + surface->manufacturer);
-                if (surface->material.isNotEmpty()) lines.add("Coating: " + surface->material);
-                if (surface->compatibleMaterials.isNotEmpty()) lines.add("Compatible: " + surface->compatibleMaterials);
-                if (surface->tempMaxC > 0.0) lines.add("Bed temp: " + juce::String(surface->tempMinC, 0) + "-" + juce::String(surface->tempMaxC, 0) + " " + juce::String::charToString((juce::juce_wchar) 0x00b0) + "C");
-            }
-            const juce::Font body(11.0f), head(12.0f, juce::Font::bold);
-            float width = head.getStringWidthFloat(heading); for (const auto& l : lines) width = juce::jmax(width, body.getStringWidthFloat(l));
-            const float w = width + 16.0f, h = 22.0f + 14.0f * (float) lines.size();
-            const auto& b = p.bounds;
-            const std::array<juce::Rectangle<float>, 4> candidates { { { b.getX() - w - 8.0f, b.getY(), w, h }, { b.getRight() + 8.0f, b.getY(), w, h }, { b.getX(), b.getY() - h - 6.0f, w, h }, { b.getX(), b.getBottom() + 28.0f, w, h } } };
-            std::optional<juce::Rectangle<float>> where;
-            for (const auto& c : candidates)
-            {
-                bool free = area.reduced(2.0f).contains(c);
-                for (size_t j = 0; free && j < plates.size(); ++j) if (plates[j].ok && plates[j].bounds.intersects(c)) free = false;
-                for (const auto& other : placed) if (free && other.intersects(c)) free = false;
-                if (free) { where = c; break; }
-            }
-            if (where.has_value())
-            {
-                g.setColour(juce::Colour(0xe0151d24)); g.fillRoundedRectangle(*where, 5.0f);
-                g.setColour(k < layout.plates.size() && layout.plates[k].id == owner.activePlate ? kAccent : kLine); g.drawRoundedRectangle(*where, 5.0f, 1.0f);
-                g.setColour(kText); g.setFont(head); g.drawText(heading, juce::Rectangle<float>(where->getX() + 8.0f, where->getY() + 4.0f, w - 16.0f, 16.0f), juce::Justification::centredLeft);
-                g.setFont(body); g.setColour(kDim.brighter(0.3f));
-                for (int i = 0; i < lines.size(); ++i) g.drawText(lines[i], juce::Rectangle<float>(where->getX() + 8.0f, where->getY() + 22.0f + 14.0f * (float) i, w - 12.0f, 14.0f), juce::Justification::centredLeft);
-                placed.push_back(*where);
-            }
-            else
-            {
-                // No clear room next to this plate at this zoom: a one-line label instead of the full card.
-                const auto text = heading + "  " + (surface != nullptr ? surface->name : juce::String("surface not specified"));
-                const float cw = head.getStringWidthFloat(text) + 12.0f;
-                for (const auto& r : { juce::Rectangle<float>(b.getX(), b.getBottom() + 28.0f, cw, 16.0f), juce::Rectangle<float>(b.getX(), b.getY() - 22.0f, cw, 16.0f) })
-                {
-                    bool free = area.reduced(2.0f).contains(r);
-                    for (size_t j = 0; free && j < plates.size(); ++j) if (plates[j].ok && plates[j].bounds.intersects(r)) free = false;
-                    for (const auto& other : placed) if (free && other.intersects(r)) free = false;
-                    if (!free) continue;
-                    g.setColour(juce::Colour(0xc0151d24)); g.fillRoundedRectangle(r, 4.0f); g.setColour(kDim.brighter(0.3f)); g.setFont(11.0f); g.drawText(text, r, juce::Justification::centred);
-                    placed.push_back(r); break;
-                }
-            }
+            const auto t = tabGeometry(x0, y0, (float) printer.bedWidthMm, (float) printer.bedDepthMm);
+            juce::Point<float> p00, p10, p01;
+            if (!owner.view.worldToScreen({ t.labelX0, t.labelY0, t.labelTop }, p00) || !owner.view.worldToScreen({ t.labelX0, t.labelY1, t.labelTop }, p10) || !owner.view.worldToScreen({ t.labelX1, t.labelY0, t.labelTop }, p01)) continue;
+            const float length = t.labelY1 - t.labelY0, height = t.labelX1 - t.labelX0;
+            if (p01.getDistanceFrom(p00) < 7.0f) continue;   // too small to read
+            const auto transform = juce::AffineTransform::fromTargetPoints(0.0f, 0.0f, p00.x, p00.y, length, 0.0f, p10.x, p10.y, 0.0f, height, p01.x, p01.y);
+            if (transform.getDeterminant() <= 0.0f) continue;   // seen from below: the text would be mirrored
+            const auto text = plateDesignation(k, surface);
+            float size = height * 0.62f; const float natural = juce::Font(size, juce::Font::bold).getStringWidthFloat(text);
+            if (natural > length * 0.94f) size *= length * 0.94f / natural;
+            juce::Graphics::ScopedSaveState saved(g);
+            g.addTransform(transform); g.setColour(juce::Colour(0xff1d2429)); g.setFont(juce::Font(size, juce::Font::bold));
+            g.drawText(text, juce::Rectangle<float>(0.0f, 0.0f, length, height), juce::Justification::centred, false);
         }
     }
     CadLayoutWorkspace& owner;
+};
+
+//==============================================================================
+// The workspace toolbar, in DjehutiCAD's own style: the icon buttons of the CAD toolbars (CadFloatingToolbar::Icon) in grouped panels.
+// Every icon drives an existing command (the button it stands for is kept, hidden, as the command); nothing here has its own logic.
+class CadLayoutWorkspace::Toolbar final : public juce::Component
+{
+public:
+    explicit Toolbar(CadLayoutWorkspace& o) : owner(o) {}
+    void addGroup() { groups.emplace_back(); }
+    void addCommand(const juce::String& key, const juce::String& label, juce::TextButton& source)
+    {
+        auto item = makeIcon(key, label + ": " + source.getTooltip());
+        item.source = &source; auto* icon = item.icon.get();
+        icon->onClick = [&source] { if (source.isEnabled() && source.onClick) source.onClick(); };
+        add(std::move(item));
+    }
+    void addToggle(const juce::String& key, const juce::String& label, const juce::String& tip, std::function<void()> click, std::function<bool()> active)
+    {
+        auto item = makeIcon(key, label + ": " + tip);
+        item.active = std::move(active); item.icon->onClick = std::move(click);
+        add(std::move(item));
+    }
+    void addCombo(juce::ComboBox& box, int width)
+    {
+        Item item; item.component = &box; item.width = width; addAndMakeVisible(box);
+        add(std::move(item));
+    }
+    // Lays the groups out in rows no wider than `width`; returns the height they need.
+    int arrange(int width, bool place)
+    {
+        int x = kPad, y = kPad, rowStart = kPad;
+        for (auto& group : groups)
+        {
+            int w = 2 * kInset; for (auto& item : group.items) w += item.width + kGap; w -= kGap;
+            if (x > rowStart && x + w > width - kPad) { x = rowStart; y += kRow + kGap; }
+            group.bounds = { x, y, w, kRow };
+            if (place)
+            {
+                int ix = x + kInset;
+                for (auto& item : group.items) { auto* c = item.icon != nullptr ? static_cast<juce::Component*>(item.icon.get()) : item.component; c->setBounds(ix, y + (kRow - (item.icon != nullptr ? kIcon : 26)) / 2, item.width, item.icon != nullptr ? kIcon : 26); ix += item.width + kGap; }
+            }
+            x += w + kSeparation;
+        }
+        return y + kRow + kPad;
+    }
+    int heightFor(int width) { return arrange(juce::jmax(200, width), false); }
+    void refresh()
+    {
+        for (auto& group : groups) for (auto& item : group.items)
+            if (item.icon != nullptr) { item.icon->setEnabled(item.source == nullptr || item.source->isEnabled()); item.icon->setToggleState(item.active != nullptr && item.active(), juce::dontSendNotification); }
+    }
+    juce::Component* icon(const juce::String& key)
+    {
+        for (auto& group : groups) for (auto& item : group.items) if (item.icon != nullptr && item.icon->getName() == key) return item.icon.get();
+        return nullptr;
+    }
+    void resized() override { arrange(getWidth(), true); }
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(0xff141b21)); g.setColour(juce::Colour(0xff2f3a44)); g.drawHorizontalLine(getHeight() - 1, 0.0f, (float) getWidth());
+        for (const auto& group : groups) { g.setColour(juce::Colour(0xff19262e)); g.fillRoundedRectangle(group.bounds.toFloat(), 5.0f); g.setColour(juce::Colour(0xff2f4350)); g.drawRoundedRectangle(group.bounds.toFloat().reduced(0.5f), 5.0f, 1.0f); }
+    }
+private:
+    static constexpr int kPad = 6, kInset = 4, kGap = 3, kSeparation = 8, kIcon = 30, kRow = 38;
+    struct Item { std::unique_ptr<CadFloatingToolbar::Icon> icon; juce::Component* component = nullptr; juce::TextButton* source = nullptr; std::function<bool()> active; int width = kIcon; };
+    struct Group { std::vector<Item> items; juce::Rectangle<int> bounds; };
+    Item makeIcon(const juce::String& key, const juce::String& tip)
+    {
+        Item item; item.icon = std::make_unique<CadFloatingToolbar::Icon>(key); item.icon->setTooltip(tip); item.icon->setTitle(tip.upToFirstOccurrenceOf(":", false, false));
+        addAndMakeVisible(*item.icon); return item;
+    }
+    void add(Item item) { if (groups.empty()) groups.emplace_back(); groups.back().items.push_back(std::move(item)); }
+    CadLayoutWorkspace& owner;
+    std::vector<Group> groups;
 };
 
 // A row of plate chips under the scene: click to select, double-click to focus, wheel to scroll many plates.
@@ -389,7 +449,7 @@ void CadLayoutWorkspace::timerCallback()
 {
     if (!isShowing()) return;
     syncFromDocument(false);
-    if (gridKey() != lastGridKey) updateGrid();   // zoom crossed a detail threshold, or a plate scrolled into view
+    if (gridKey() != lastGridKey) regenerateScene();   // zoom crossed a detail threshold, or a plate scrolled into view
     const bool published = view.prepareFrame(0.0f, ++frameSerial);
     const auto invalidations = (std::uint64_t) view.overlayInvalidations();
     if (invalidations != shownOverlay) { shownOverlay = invalidations; if (overlay != nullptr) overlay->repaint(); }
@@ -443,7 +503,6 @@ void CadLayoutWorkspace::buildUi()
         const auto id = catalog.all()[(size_t) index].id;
         edit([id](Layout& l, juce::String&) { l.printerId = id; return true; });
     };
-    addAndMakeVisible(printerBox);
     for (auto* c : { &orientX, &orientY }) { for (int i = 0; i < 4; ++i) c->addItem(juce::String(i * 90) + " deg", i + 1); c->onChange = [this] { if (!updating) applyOrientation(); }; addAndMakeVisible(*c); }
     orientX.setTooltip("Turn the part about X before it lies on the plate (changes which side is down)."); orientY.setTooltip("Turn the part about Y before it lies on the plate.");
     const char* names[] = { "Black", "White", "Grey", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Brown", "Metallic blue", "Silver", "Natural", "Signal red" };
@@ -478,7 +537,6 @@ void CadLayoutWorkspace::buildUi()
         const juce::String id = index >= 0 && index < (int) choices.size() ? choices[(size_t) index].id : juce::String(), plate = activePlate;
         edit([&](Layout& l, juce::String& e) { return mfg::setPlateSurface(l, plate, id, *p, e); });
     };
-    addAndMakeVisible(surfaceBox);
     surfaceLabel.setText("Surface", juce::dontSendNotification); surfaceLabel.setColour(juce::Label::textColourId, kDim); surfaceLabel.setFont(juce::Font(13.0f, juce::Font::bold)); addAndMakeVisible(surfaceLabel);
     customSurfaceButton.setTooltip("Define your own build surface (name, maker, coating, bed temperature, usable size) and use it on the active plate."); customSurfaceButton.onClick = [this] { editSurfaceDialog(); }; addAndMakeVisible(customSurfaceButton);
     allSurfacesButton.setTooltip("Use the active plate's surface on every plate."); addAndMakeVisible(allSurfacesButton);
@@ -492,9 +550,8 @@ void CadLayoutWorkspace::buildUi()
     unitBox.setTooltip("Units shown and typed in this workspace. Positions are stored and exported in millimetres either way.");
     unitBox.onChange = [this] { if (updating) return; const juce::String unit = unitBox.getSelectedId() == 2 ? "in" : "mm"; edit([unit](Layout& l, juce::String& e) { return mfg::setDisplayUnit(l, unit, e); }); };
     addAndMakeVisible(unitBox);
-    for (auto* t : { &gridToggle, &cardToggle }) { t->setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(*t); }
-    gridToggle.setTooltip("Graph-paper coordinate grid and edge labels on the build plates (a view aid; not exported).");
-    cardToggle.setTooltip("Information card beside each build plate (a view aid; not exported).");
+    gridToggle.setTooltip("Graph-paper grid printed on the build plates, with coordinate labels on their rims (a view aid; not exported).");
+    cardToggle.setTooltip("Identification tab on the side of each build plate: plate number and surface (a view aid; not exported).");
     gridToggle.onClick = [this] { if (!updating) { const bool on = gridToggle.getToggleState(); edit([on](Layout& l, juce::String&) { l.showGrid = on; return true; }); } };
     cardToggle.onClick = [this] { if (!updating) { const bool on = cardToggle.getToggleState(); edit([on](Layout& l, juce::String&) { l.showCards = on; return true; }); } };
     snapToggle.setToggleState(true, juce::dontSendNotification); snapToggle.setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(snapToggle);
@@ -537,33 +594,49 @@ void CadLayoutWorkspace::buildUi()
     add(turnLeft, "Turn -90 degrees.", [this] { turnSelected(-90.0); }); add(turnRight, "Turn +90 degrees.", [this] { turnSelected(90.0); });
     add(pickColourButton, "Open the colour picker for the selected part's manufacturing colour.", [this] { chooseColour(); });
     add(cadColourButton, "Use the colour of the CAD part again.", [this] { setOverride(std::nullopt); });
+
+    // The toolbar. The buttons that stand for its icons keep their behaviour and tooltips but are not shown themselves.
+    for (auto* b : { &arrangeAllButton, &arrangeFreeButton, &alignButton, &distributeButton, &gridButton, &snapNowButton, &copyButton, &deleteButton, &rotateButton, &allPlatesButton, &focusButton, &topButton, &isoButton,
+                     &updateButton, &addPartsButton, &undoButton, &redoButton, &exportButton, &addPlateButton, &duplicatePlateButton, &removePlateButton })
+        b->setVisible(false);
+    toolbar = std::make_unique<Toolbar>(*this); addAndMakeVisible(*toolbar);
+    toolbar->addGroup();   // plate controls
+    toolbar->addCombo(printerBox, 170); toolbar->addCombo(surfaceBox, 160);
+    toolbar->addCommand("mfgAddPlate", "Add plate", addPlateButton); toolbar->addCommand("mfgDuplicatePlate", "Duplicate plate", duplicatePlateButton); toolbar->addCommand("mfgRemovePlate", "Remove plate", removePlateButton);
+    toolbar->addCommand("mfgFocusPlate", "Focus plate", focusButton); toolbar->addCommand("mfgAllPlates", "All plates", allPlatesButton);
+    toolbar->addGroup();   // arrangement
+    toolbar->addCommand("mfgArrangeAll", "Arrange all", arrangeAllButton); toolbar->addCommand("mfgArrangeFree", "Arrange free parts", arrangeFreeButton); toolbar->addCommand("mfgGridArrange", "Grid arrange", gridButton);
+    toolbar->addCommand("mfgAlign", "Align", alignButton); toolbar->addCommand("mfgDistribute", "Distribute", distributeButton); toolbar->addCommand("mfgSnapNow", "Snap to grid", snapNowButton);
+    toolbar->addToggle("mfgSnap", "Snap", "snap dropped and nudged parts to the snap grid (set the size in the panel).", [this] { snapToggle.setToggleState(!snapToggle.getToggleState(), juce::dontSendNotification); toolbar->refresh(); }, [this] { return snapToggle.getToggleState(); });
+    toolbar->addGroup();   // objects
+    toolbar->addCommand("mfgRotate", "Rotate 90", rotateButton); toolbar->addCommand("mfgCopy", "Duplicate", copyButton); toolbar->addCommand("mfgDelete", "Delete", deleteButton);
+    toolbar->addCommand("mfgUndo", "Undo", undoButton); toolbar->addCommand("mfgRedo", "Redo", redoButton);
+    toolbar->addGroup();   // view
+    toolbar->addCommand("mfgTop", "Top view", topButton); toolbar->addCommand("mfgIso", "Isometric view", isoButton);
+    toolbar->addToggle("mfgGrid", "Plate grid", gridToggle.getTooltip(), [this] { gridToggle.setToggleState(!gridToggle.getToggleState(), juce::dontSendNotification); gridToggle.onClick(); }, [this] { return current.showGrid; });
+    toolbar->addToggle("mfgTab", "Plate tab", cardToggle.getTooltip(), [this] { cardToggle.setToggleState(!cardToggle.getToggleState(), juce::dontSendNotification); cardToggle.onClick(); }, [this] { return current.showCards; });
+    toolbar->addGroup();   // manufacturing
+    toolbar->addCommand("mfgUpdate", "Update from CAD", updateButton); toolbar->addCommand("mfgAddParts", "Add parts", addPartsButton); toolbar->addCommand("mfgExport", "Export Bambu project", exportButton);
 }
 
 void CadLayoutWorkspace::resized()
 {
     auto area = getLocalBounds();
-    auto toolbar = area.removeFromTop(36).reduced(4, 3);
-    const auto place = [&](juce::TextButton& b, int w) { b.setBounds(toolbar.removeFromLeft(w)); toolbar.removeFromLeft(4); };
-    place(arrangeAllButton, 92); place(arrangeFreeButton, 96); toolbar.removeFromLeft(8); place(alignButton, 62); place(distributeButton, 84); place(gridButton, 50); place(snapNowButton, 96); toolbar.removeFromLeft(8);
-    place(copyButton, 56); place(deleteButton, 60); place(rotateButton, 82); toolbar.removeFromLeft(8); place(allPlatesButton, 82); place(focusButton, 90); place(topButton, 46); place(isoButton, 46); toolbar.removeFromLeft(8); place(undoButton, 52); place(redoButton, 52);
-    exportButton.setBounds(toolbar.removeFromRight(180)); toolbar.removeFromRight(4); updateButton.setBounds(toolbar.removeFromRight(130)); toolbar.removeFromRight(4); addPartsButton.setBounds(toolbar.removeFromRight(86));
+    toolbar->setBounds(area.removeFromTop(toolbar->heightFor(area.getWidth())));
     status.setBounds(area.removeFromBottom(40).reduced(8, 2));
     auto left = area.removeFromLeft(262).reduced(6, 4), right = area.removeFromRight(300).reduced(6, 4);
 
-    printerBox.setBounds(left.removeFromTop(26)); left.removeFromTop(2);
     printerNote.setBounds(left.removeFromTop(70)); profileButton.setBounds(left.removeFromTop(24).removeFromLeft(110)); left.removeFromTop(6);
     auto settings = left.removeFromTop(24); spacingLabel.setBounds(settings.removeFromLeft(74)); spacing.setBounds(settings.removeFromLeft(44)); settings.removeFromLeft(8); snapLabel.setBounds(settings.removeFromLeft(54)); snap.setBounds(settings.removeFromLeft(44)); settings.removeFromLeft(6); snapToggle.setBounds(settings);
     left.removeFromTop(4);
-    auto surfaceRow = left.removeFromTop(24); surfaceLabel.setBounds(surfaceRow.removeFromLeft(54)); surfaceBox.setBounds(surfaceRow); left.removeFromTop(2);
-    auto surfaceButtons = left.removeFromTop(24); surfaceButtons.removeFromLeft(54); customSurfaceButton.setBounds(surfaceButtons.removeFromLeft(80)); surfaceButtons.removeFromLeft(4); allSurfacesButton.setBounds(surfaceButtons.removeFromLeft(80)); left.removeFromTop(4);
-    auto unitRow = left.removeFromTop(24); unitBox.setBounds(unitRow.removeFromLeft(96)); unitRow.removeFromLeft(4); gridToggle.setBounds(unitRow.removeFromLeft(80)); cardToggle.setBounds(unitRow.removeFromLeft(80));
+    auto surfaceButtons = left.removeFromTop(24); surfaceLabel.setBounds(surfaceButtons.removeFromLeft(54)); customSurfaceButton.setBounds(surfaceButtons.removeFromLeft(80)); surfaceButtons.removeFromLeft(4); allSurfacesButton.setBounds(surfaceButtons.removeFromLeft(80)); left.removeFromTop(4);
+    auto unitRow = left.removeFromTop(24); unitBox.setBounds(unitRow.removeFromLeft(110));
     left.removeFromTop(6);
     partTitle.setBounds(left.removeFromTop(20));
     auto bottomLeft = left.removeFromBottom(176);
     partsList.setBounds(left);
     plateTitle.setBounds(bottomLeft.removeFromTop(20)); platesList.setBounds(bottomLeft.removeFromTop(78)); bottomLeft.removeFromTop(4);
     plateName.setBounds(bottomLeft.removeFromTop(24)); bottomLeft.removeFromTop(4);
-    auto plateButtons = bottomLeft.removeFromTop(24); addPlateButton.setBounds(plateButtons.removeFromLeft(70)); plateButtons.removeFromLeft(4); duplicatePlateButton.setBounds(plateButtons.removeFromLeft(80)); plateButtons.removeFromLeft(4); removePlateButton.setBounds(plateButtons.removeFromLeft(70));
 
     itemTitle.setBounds(right.removeFromTop(36));
     auto nm = right.removeFromTop(26); nameLabel.setBounds(nm.removeFromLeft(62)); partNameEdit.setBounds(nm); right.removeFromTop(6);
@@ -621,6 +694,8 @@ const mfg::OrientedPart* CadLayoutWorkspace::orientedFor(const juce::String& par
 juce::Colour CadLayoutWorkspace::displayedColour(const juce::String& drawId) const { return view.baseColourOf(drawId, juce::Colour(0x00000000)); }
 
 juce::Component* CadLayoutWorkspace::overlayComponent() { return overlay.get(); }
+juce::Component& CadLayoutWorkspace::toolbarComponent() { return *toolbar; }
+juce::Component* CadLayoutWorkspace::toolbarIcon(const juce::String& key) { return toolbar != nullptr ? toolbar->icon(key) : nullptr; }
 
 std::array<float, 3> CadLayoutWorkspace::itemCentreWorld(const juce::String& itemId) const
 {
@@ -717,7 +792,7 @@ void CadLayoutWorkspace::refresh(bool forceScene)
 {
     if (const auto* p = printer()) issues = mfg::evaluate(current, geometry, *p); else issues.clear();
     juce::String plateSig = current.printerId; for (const auto& p : current.plates) plateSig += "|" + p.id;
-    if (const auto* p = printer()) plateSig += "|" + juce::String(p->bedWidthMm) + "x" + juce::String(p->bedDepthMm) + "x" + juce::String(p->excluded.size());
+    if (const auto* p = printer()) plateSig += (current.showCards ? "|tab|" : "|notab|") + juce::String(p->bedWidthMm) + "x" + juce::String(p->bedDepthMm) + "x" + juce::String(p->excluded.size());
     juce::String partSig; for (const auto& p : current.parts) partSig += "|" + p.partId;
     const bool wasEmpty = scene == nullptr;
     if (forceScene || wasEmpty || plateSig != scenePlateSignature || partSig != scenePartSignature) { scenePlateSignature = plateSig; scenePartSignature = partSig; rebuildScene(); if (wasEmpty || forceScene) view.requestFit(0); }
@@ -749,19 +824,68 @@ void CadLayoutWorkspace::rebuildScene()
         }
         snapshot->meshes.push_back(cached->second);
     }
+    strips.clear();
+    const auto plan = gridPlan(); lastGridKey = gridKey();
     if (const auto* p = printer())
+    {
+        const auto steps = mfg::gridSteps(current);
+        const int minorPerMajor = (int) std::lround(steps.majorMm / steps.minorMm), minorPerReference = (int) std::lround(steps.referenceMm / steps.minorMm);
         for (size_t k = 0; k < current.plates.size(); ++k)
         {
-            const auto o = plateOrigin((int) k); const float x0 = (float) o.first, y0 = (float) o.second, x1 = x0 + (float) p->bedWidthMm, y1 = y0 + (float) p->bedDepthMm;
+            const auto o = plateOrigin((int) k); const float W = (float) p->bedWidthMm, D = (float) p->bedDepthMm, x0 = (float) o.first, y0 = (float) o.second, x1 = x0 + W, y1 = y0 + D;
             const auto& id = current.plates[k].id;
-            snapshot->meshes.push_back(boxMesh(kFramePrefix + id, x0 - 5.0f, y0 - 5.0f, -9.0f, x1 + 5.0f, y1 + 5.0f, -3.0f));
-            snapshot->meshes.push_back(boxMesh(kPlatePrefix + id, x0, y0, -3.0f, x1, y1, 0.0f));
+            // The plate as an object: a stepped steel body with a rim, the printing surface set 0.4 mm proud of it, and the identification tab at the side.
+            CadMesh body; body.featureId = kFramePrefix + id;
+            addBox(body, x0 - kRim - 1.0f, y0 - kRim - 1.0f, kBodyBottom, x1 + kRim + 1.0f, y1 + kRim + 1.0f, kBodyBottom + 0.8f);
+            addBox(body, x0 - kRim, y0 - kRim, kBodyBottom + 0.8f, x1 + kRim, y1 + kRim, kRimTop);
+            snapshot->meshes.push_back(std::move(body));
+            snapshot->meshes.push_back(boxMesh(kPlatePrefix + id, x0, y0, kRimTop, x1, y1, 0.0f));
+            if (current.showCards)
+            {
+                const auto t = tabGeometry(x0, y0, W, D);
+                snapshot->meshes.push_back(boxMesh(kTabPrefix + id, t.bodyX0, t.bodyY0, kBodyBottom, t.bodyX1, t.bodyY1, t.bodyTop));
+                snapshot->meshes.push_back(boxMesh(kLabelPrefix + id, t.labelX0, t.labelY0, t.bodyTop, t.labelX1, t.labelY1, t.labelTop));
+            }
+            // The graph paper: thin flat strips lying on the surface, in four tiers at slightly different heights so crossings never fight. They are part
+            // of the scene, so parts occlude them, and they are clipped to the printable surface. Their width is about the same number of pixels at any zoom.
+            const int level = plan[k].first;
+            if (level >= 1 && level <= 3)
+            {
+                const double pxScale = std::pow(2.0, plan[k].second / 2.0), base = level == 3 ? steps.minorMm : level == 2 ? steps.majorMm : steps.referenceMm;
+                const double widths[6] { 0.0, 0.8 / pxScale, 1.2 / pxScale, 1.6 / pxScale, 2.4 / pxScale, 2.4 / pxScale };
+                const float heights[6] { 0.0f, 0.06f, 0.10f, 0.14f, 0.18f, 0.18f };   // tier 4 is the X axis, tier 5 the Y axis
+                CadMesh tiers[6];
+                for (int t = 1; t <= 5; ++t) tiers[t].featureId = kGridPrefix + juce::String(t) + ":" + id;
+                const auto tierOf = [&](double v)
+                {
+                    const long n = std::lround(v / steps.minorMm);   // v is always a whole number of minor steps
+                    if (n == 0) return 4;
+                    if (n % minorPerReference == 0) return 3;
+                    if (n % minorPerMajor == 0) return 2;
+                    return 1;
+                };
+                const auto lines = [&](bool vertical, double extent)
+                {
+                    for (long i = 0; i * base <= extent + 1e-6; ++i)
+                    {
+                        const double v = (double) i * base; int t = tierOf(v); if (t == 4 && vertical) t = 5;   // the line x = 0 runs along Y
+                        const double w = widths[t];
+                        const double lo = t >= 4 ? 0.0 : juce::jmax(0.0, v - w * 0.5), hi = t >= 4 ? w : juce::jmin(extent, v + w * 0.5);   // the axes lie inside the plate edge, the rest are clipped to it
+                        if (hi <= lo) continue;
+                        if (vertical) addQuad(tiers[t], x0 + (float) lo, y0, x0 + (float) hi, y1, heights[t]); else addQuad(tiers[t], x0, y0 + (float) lo, x1, y0 + (float) hi, heights[t]);
+                        strips.push_back({ k, vertical, v, t, heights[t] });
+                    }
+                };
+                lines(true, p->bedWidthMm); lines(false, p->bedDepthMm);
+                for (int t = 1; t <= 5; ++t) if (!tiers[t].indices.empty()) snapshot->meshes.push_back(std::move(tiers[t]));
+            }
             for (size_t z = 0; z < p->excluded.size(); ++z)
             {
                 const auto& r = p->excluded[z];
                 snapshot->meshes.push_back(boxMesh(kZonePrefix + id + ":" + juce::String((int) z), x0 + (float) r.x0, y0 + (float) r.y0, 0.0f, x0 + (float) r.x1, y0 + (float) r.y1, 0.3f));
             }
         }
+    }
     scene = snapshot;
     view.setSnapshot(scene);
 }
@@ -794,9 +918,16 @@ void CadLayoutWorkspace::updateColours()
     for (const auto& plate : current.plates)
     {
         const bool active = plate.id == activePlate;
-        bases.push_back({ kPlatePrefix + plate.id, juce::Colour(active ? 0xff6f757c : 0xff565c63) });
-        bases.push_back({ kFramePrefix + plate.id, juce::Colour(active ? 0xff9a8a3c : 0xff2b3036) });
-        if (const auto* p = printer()) for (size_t z = 0; z < p->excluded.size(); ++z) bases.push_back({ kZonePrefix + plate.id + ":" + juce::String((int) z), juce::Colour(0xff8a3a34) });
+        std::vector<mfg::BuildSurface> storage; const auto* p = printer();
+        const auto tint = surfaceTint(p != nullptr ? mfg::surfaceOf(current, plate.id, *p, storage) : nullptr);
+        bases.push_back({ kPlatePrefix + plate.id, active ? tint.brighter(0.1f) : tint });
+        bases.push_back({ kFramePrefix + plate.id, juce::Colour(active ? 0xff5b6872 : 0xff3a434b) });
+        bases.push_back({ kTabPrefix + plate.id, juce::Colour(active ? 0xff5b6872 : 0xff3a434b) });
+        bases.push_back({ kLabelPrefix + plate.id, juce::Colour(0xffe9e4d2) });
+        // The printed lines are the surface colour, lightened more for the stronger tiers; the X axis is red and the Y axis green.
+        const juce::Colour lines[6] { tint, tint.interpolatedWith(juce::Colours::white, 0.14f), tint.interpolatedWith(juce::Colours::white, 0.30f), tint.interpolatedWith(juce::Colour(0xfff2d77a), 0.38f), juce::Colour(0xffe5483f), juce::Colour(0xff4cc058) };
+        for (int t = 1; t <= 5; ++t) bases.push_back({ kGridPrefix + juce::String(t) + ":" + plate.id, lines[t] });
+        if (p != nullptr) for (size_t z = 0; z < p->excluded.size(); ++z) bases.push_back({ kZonePrefix + plate.id + ":" + juce::String((int) z), juce::Colour(0xff8a3a34) });
     }
     for (const auto& item : current.items)
     {
@@ -818,7 +949,7 @@ void CadLayoutWorkspace::updateColours()
         for (const auto& edge : e) lines.push_back({ c[(size_t) edge[0]], c[(size_t) edge[1]], 0x90c9d3dc });
     }
     volumeLines = std::move(lines);
-    updateGrid();
+    view.setInspectionLines(volumeLines);
     overlay->repaint(); strip->repaint();
 }
 
@@ -828,7 +959,6 @@ void CadLayoutWorkspace::updateColours()
 // of the viewport (world coordinates, so they stay on the plate when the camera moves) and are not scene geometry or export data.
 namespace
 {
-constexpr juce::uint32 kMinorLine = 0x30e8eef2u, kMajorLine = 0x5ce8eef2u, kReferenceLine = 0xb8f2d77au, kAxisX = 0xe0e06a6au, kAxisY = 0xe06ad46au;
 constexpr double kMinPixelsBetweenLines = 10.0;
 
 // 0 = plate not shown, 1 = reference lines only, 2 = + major, 3 = + minor.
@@ -876,53 +1006,28 @@ std::vector<double> CadLayoutWorkspace::plateScales() const
     return scales;
 }
 
+// The level of detail and line width bucket of every plate; a plate that is off screen gets (0, 0) and no grid.
+std::vector<std::pair<int, int>> CadLayoutWorkspace::gridPlan() const
+{
+    std::vector<std::pair<int, int>> plan(current.plates.size(), { 0, 0 });
+    if (printer() == nullptr || !current.showGrid || view.getWidth() <= 0) return plan;
+    const auto steps = mfg::gridSteps(current); const auto scales = plateScales();
+    for (size_t k = 0; k < plan.size() && k < scales.size(); ++k)
+        if (scales[k] > 0.0) plan[k] = { gridLevel(scales[k], steps), (int) std::lround(2.0 * std::log2(scales[k])) };   // half-octave buckets keep the rebuilds rare while zooming
+    return plan;
+}
+
 juce::String CadLayoutWorkspace::gridKey() const
 {
-    if (printer() == nullptr || !current.showGrid || scene == nullptr || view.getWidth() <= 0) return "off";
-    const auto steps = mfg::gridSteps(current);
-    juce::String key = current.displayUnit;
-    for (const double scale : plateScales()) key += scale <= 0.0 ? juce::String("x") : juce::String(gridLevel(scale, steps));
+    if (printer() == nullptr || !current.showGrid || view.getWidth() <= 0) return "off";
+    juce::String key = current.displayUnit + ";";
+    for (const auto& entry : gridPlan()) key += entry.first == 0 ? juce::String("x;") : juce::String(entry.first) + ":" + juce::String(entry.second) + ";";
     return key;
 }
 
-void CadLayoutWorkspace::updateGrid()
+void CadLayoutWorkspace::regenerateScene()
 {
-    gridSegments.clear();
-    lastGridKey = gridKey();
-    if (const auto* p = printer(); p != nullptr && current.showGrid && scene != nullptr && lastGridKey != "off")
-    {
-        const auto steps = mfg::gridSteps(current);
-        const int minorPerMajor = (int) std::lround(steps.majorMm / steps.minorMm), minorPerReference = (int) std::lround(steps.referenceMm / steps.minorMm);
-        const float z = 0.06f;   // just above the plate surface, below the restricted-area tint
-        for (size_t k = 0; k < current.plates.size(); ++k)
-        {
-            const int level = lastGridKey.length() > current.displayUnit.length() + (int) k ? lastGridKey[(int) k + current.displayUnit.length()] - '0' : 0;
-            if (level < 1 || level > 3) continue;
-            const auto o = plateOrigin((int) k); const float x0 = (float) o.first, y0 = (float) o.second, W = (float) p->bedWidthMm, D = (float) p->bedDepthMm;
-            const double base = level == 3 ? steps.minorMm : level == 2 ? steps.majorMm : steps.referenceMm;
-            const auto tier = [&](double v)
-            {
-                const long n = std::lround(v / steps.minorMm);   // v is always a whole number of minor steps
-                if (n == 0) return 4;
-                if (n % minorPerReference == 0) return 3;
-                if (n % minorPerMajor == 0) return 2;
-                return 1;
-            };
-            const auto colour = [](int t, bool alongX) { return t == 4 ? (alongX ? kAxisX : kAxisY) : t == 3 ? kReferenceLine : t == 2 ? kMajorLine : kMinorLine; };
-            for (long i = 0; i * base <= p->bedWidthMm + 1e-6; ++i)   // lines of constant x
-            {
-                const double v = (double) i * base; const float x = x0 + (float) v;
-                gridSegments.push_back({ { x, y0, z }, { x, y0 + D, z }, colour(tier(v), false) });
-            }
-            for (long i = 0; i * base <= p->bedDepthMm + 1e-6; ++i)   // lines of constant y
-            {
-                const double v = (double) i * base; const float y = y0 + (float) v;
-                gridSegments.push_back({ { x0, y, z }, { x0 + W, y, z }, colour(tier(v), true) });
-            }
-        }
-    }
-    auto all = volumeLines; all.insert(all.end(), gridSegments.begin(), gridSegments.end());
-    view.setInspectionLines(std::move(all));
+    rebuildScene(); rebuildPose(); updateColours(); wake();
 }
 
 void CadLayoutWorkspace::updateGizmo()
@@ -1003,6 +1108,7 @@ void CadLayoutWorkspace::updateControls()
     else if (bad == 0) showStatus(summary + "Every part is inside its plate, within the height limit and clear of the others.");
     else showStatus(summary + juce::String(bad) + " need attention (red): " + lines.joinIntoString("; ") + (bad > lines.size() ? "; ..." : ""), true);
     updating = false;
+    if (toolbar != nullptr) toolbar->refresh();
     repaint();
 }
 
@@ -1031,10 +1137,10 @@ bool CadLayoutWorkspace::pressed(const juce::String& drawId, const juce::Modifie
 {
     dragDelta.reset(); pickedParts.clear();
     if (drawId.isEmpty()) { if (!mods.isCtrlDown()) { selected.clear(); updateColours(); updateControls(); updateGizmo(); } return false; }
-    for (const auto& prefix : { kPlatePrefix, kFramePrefix, kZonePrefix })
+    for (const auto& prefix : { kPlatePrefix, kFramePrefix, kZonePrefix, kTabPrefix, kLabelPrefix, kGridPrefix })
         if (drawId.startsWith(prefix))
         {
-            auto id = drawId.substring(prefix.length()); if (prefix == kZonePrefix) id = id.upToLastOccurrenceOf(":", false, false);
+            auto id = drawId.substring(prefix.length()); if (prefix == kZonePrefix) id = id.upToLastOccurrenceOf(":", false, false); else if (prefix == kGridPrefix) id = id.fromFirstOccurrenceOf(":", false, false);
             if (current.findPlate(id) != nullptr) activePlate = id;
             if (!mods.isCtrlDown()) selected.clear();
             updateColours(); updateControls(); updateGizmo();
@@ -1561,9 +1667,24 @@ public:
             [this] { return gridFrame(); },
             [this] { return gridZoomedIn(); },
             [this] { return capture("grid-zoomed-in"); },
-            [this] { workspace->showAllPlates(); return true; },
+            [this] { workspace->showAllPlates(); stillTicks = 0; lastCamera = {}; return true; },
             [this] { return gridZoomedOut(); },
-            [this] { return capture("grid-and-cards"); },
+            [this] { return capture("plates-all"); },
+            [this] { return toolbarChecks(); },
+            [this] { return shotSurfaces(true); },
+            [this] { return viewTop(); },
+            [this] { return settled(); },
+            [this] { return capture("plate-top"); },
+            [this] { return viewIso(); },
+            [this] { return settled(); },
+            [this] { return capture("plate-iso"); },
+            [this] { workspace->viewport().frameBox({ 312.0f, 4.0f, 0.0f }, { 342.0f, 34.0f, 4.0f }); stillTicks = 0; lastCamera = {}; return true; },
+            [this] { return settled(); },
+            [this] { return capture("grid-closeup"); },
+            [this] { workspace->showAllPlates(); stillTicks = 0; lastCamera = {}; return true; },
+            [this] { return settled(); },
+            [this] { return capture("plates-multi"); },
+            [this] { return shotSurfaces(false); },
             [this] { return unitsStart(); },
             [this] { return unitsAndSurfaces(); },
             [this] { finish(); return true; },
@@ -1818,75 +1939,138 @@ private:
         if (++attempts > 80) { attempts = 0; check(false, "timed out waiting for " + what); return true; }
         return false;
     }
-    // Grid lines of plate 0 (its origin is the world origin; plate 1 starts beyond x = 300).
-    std::vector<CadOverlayLine> plateLines(bool vertical) const
+    // Printed grid strips of plate 0 (its origin is the world origin; plate 1 starts beyond x = 300).
+    using Strip = CadLayoutWorkspace::GridStrip;
+    std::vector<Strip> plateStrips(bool vertical) const
     {
-        std::vector<CadOverlayLine> out;
-        for (const auto& l : workspace->gridLines())
-        {
-            const bool isVertical = std::abs(l.a[0] - l.b[0]) < 1e-4f;
-            if (isVertical == vertical && l.a[0] >= -0.01f && l.b[0] <= 256.01f && l.a[1] >= -0.01f && l.b[1] <= 256.01f) out.push_back(l);
-        }
+        std::vector<Strip> out;
+        for (const auto& l : workspace->gridStrips()) if (l.plate == 0 && l.vertical == vertical) out.push_back(l);
         return out;
     }
-    static int countColour(const std::vector<CadOverlayLine>& lines, juce::uint32 argb) { int n = 0; for (const auto& l : lines) if (l.argb == argb) ++n; return n; }
-    static const CadOverlayLine* lineAt(const std::vector<CadOverlayLine>& lines, bool vertical, double mm) { for (const auto& l : lines) if (std::abs((vertical ? l.a[0] : l.a[1]) - mm) < 1e-3) return &l; return nullptr; }
+    static int countTier(const std::vector<Strip>& strips, int tier) { int n = 0; for (const auto& l : strips) if (l.tier == tier) ++n; return n; }
+    static const Strip* stripAt(const std::vector<Strip>& strips, double mm) { for (const auto& l : strips) if (std::abs(l.position - mm) < 1e-3) return &l; return nullptr; }
+    // The scene meshes whose id starts with a prefix, for the plate whose id is given.
+    std::vector<const CadMesh*> meshesOf(const juce::String& prefix, const juce::String& plateId) const
+    {
+        std::vector<const CadMesh*> out; const auto scene = workspace->sceneSnapshot();
+        if (scene != nullptr) for (const auto& m : scene->meshes) if (m.featureId.startsWith(prefix) && m.featureId.endsWith(plateId)) out.push_back(&m);
+        return out;
+    }
     void frameCorner() { workspace->viewport().frameBox({ 0.0f, 0.0f, 0.0f }, { 20.0f, 20.0f, 5.0f }); }
 
     bool gridFrame() { frameCorner(); return true; }
     bool gridZoomedIn()
     {
-        if (!poll([&] { return plateLines(true).size() == 257; }, "1 mm grid lines when zoomed in (have " + juce::String((int) plateLines(true).size()) + ")")) return false;
-        const auto vertical = plateLines(true);
-        check(vertical.size() == 257 && plateLines(false).size() == 257, "zoomed in, plate 0 has a line every 1 mm in both directions (257 + 257)");
-        const auto* axis = lineAt(vertical, true, 0.0); const auto* major = lineAt(vertical, true, 10.0); const auto* reference = lineAt(vertical, true, 50.0); const auto* minor = lineAt(vertical, true, 1.0); const auto* major2 = lineAt(vertical, true, 120.0);
-        check(minor != nullptr && minor->argb == kMinorLine && major != nullptr && major->argb == kMajorLine && major2 != nullptr && major2->argb == kMajorLine && reference != nullptr && reference->argb == kReferenceLine, "1 mm lines are minor, 10 mm lines major and 50 mm lines stronger reference lines");
-        const auto* axisY = lineAt(plateLines(false), false, 0.0);
-        check(axis != nullptr && axisY != nullptr && axis->argb != axisY->argb && axis->argb != kReferenceLine, "the X and Y axes through the (0, 0) origin have their own colours");
-        bool onPlate = true; for (const auto& l : workspace->gridLines()) onPlate = onPlate && l.a[2] > 0.0f && l.a[2] < 1.0f && l.b[2] == l.a[2];
-        check(onPlate, "the grid lies on the plate surface");
-        const auto scene = workspace->sceneSnapshot(); bool noGridMesh = scene != nullptr;
-        if (scene != nullptr) for (const auto& m : scene->meshes) noGridMesh = noGridMesh && (m.featureId.startsWith("part:") || m.featureId.startsWith("plate:") || m.featureId.startsWith("frame:") || m.featureId.startsWith("zone:"));
-        check(noGridMesh, "the grid is not scene geometry (only parts, plates, frames and restricted areas are)");
+        if (!poll([&] { return plateStrips(true).size() == 257; }, "1 mm grid lines when zoomed in (have " + juce::String((int) plateStrips(true).size()) + ")")) return false;
+        const auto vertical = plateStrips(true), horizontal = plateStrips(false);
+        check(vertical.size() == 257 && horizontal.size() == 257, "zoomed in, plate 0 has a printed line every 1 mm in both directions (257 + 257)");
+        const auto* axisY = stripAt(vertical, 0.0); const auto* major = stripAt(vertical, 10.0); const auto* reference = stripAt(vertical, 50.0); const auto* minor = stripAt(vertical, 1.0); const auto* major2 = stripAt(vertical, 120.0);
+        check(minor != nullptr && minor->tier == 1 && major != nullptr && major->tier == 2 && major2 != nullptr && major2->tier == 2 && reference != nullptr && reference->tier == 3, "1 mm lines are minor, 10 mm lines major and 50 mm lines stronger reference lines");
+        const auto* axisX = stripAt(horizontal, 0.0);
+        check(axisX != nullptr && axisY != nullptr && axisX->tier == 4 && axisY->tier == 5, "the X axis (y = 0) and the Y axis (x = 0) are their own tiers through the (0, 0) origin");
+        const auto plateId = workspace->layout().plates.front().id;
+        const auto colourOf = [&](int tier) { return workspace->displayedColour("grid" + juce::String(tier) + ":" + plateId); };
+        check(colourOf(4) != colourOf(5) && colourOf(4).getRed() > 200 && colourOf(5).getGreen() > 150 && colourOf(1) != colourOf(2) && colourOf(2) != colourOf(3), "the X axis is red, the Y axis green and the three line tiers differ in strength");
+        // The grid is surface geometry: flat strips just above the plate top, within the printable area, and parts' own meshes are separate.
+        bool onSurface = true, clipped = true; int gridMeshes = 0;
+        for (int t = 1; t <= 5; ++t) for (const auto* m : meshesOf("grid" + juce::String(t) + ":", plateId)) { ++gridMeshes; for (size_t i = 0; i + 5 < m->vertices.size(); i += 6) { const float x = m->vertices[i], y = m->vertices[i + 1], z = m->vertices[i + 2]; onSurface = onSurface && z > 0.0f && z < 0.25f; clipped = clipped && x >= -1e-4f && x <= 256.0001f && y >= -1e-4f && y <= 256.0001f; } }
+        check(gridMeshes >= 5 && onSurface, "the grid is geometry lying on the plate surface (" + juce::String(gridMeshes) + " strip meshes, all within 0.25 mm of the top)");
+        check(clipped, "every grid strip is clipped to the printable surface");
+        // The plate is an object: a body with a rim around the surface and an identification tab outside the printable area.
+        const auto bodies = meshesOf("frame:", plateId), labels = meshesOf("label:", plateId), tabs = meshesOf("tab:", plateId);
+        float minX = 1e9f, maxX = -1e9f, labelMin = 1e9f; bool bodyOk = bodies.size() == 1;
+        if (bodyOk) for (size_t i = 0; i + 5 < bodies[0]->vertices.size(); i += 6) { minX = juce::jmin(minX, bodies[0]->vertices[i]); maxX = juce::jmax(maxX, bodies[0]->vertices[i]); }
+        for (const auto* m : labels) for (size_t i = 0; i + 5 < m->vertices.size(); i += 6) labelMin = juce::jmin(labelMin, m->vertices[i]);
+        check(bodyOk && minX < -5.0f && maxX > 261.0f && tabs.size() == 1 && labels.size() == 1 && labelMin > 256.0f, "each plate has a body larger than its printable surface and an identification tab outside it");
         // The origin label and edge labels are drawn by the overlay; paint it and look for ink near the projected origin.
         juce::Point<float> origin; const bool visible = workspace->viewport().worldToScreen({ 0.0f, 0.0f, 0.0f }, origin);
         auto* overlay = workspace->overlayComponent(); const auto snap = overlay->createComponentSnapshot(overlay->getLocalBounds()); int ink = 0;
-        if (visible) for (int y = (int) origin.y - 22; y < (int) origin.y + 6; ++y) for (int x = (int) origin.x - 4; x < (int) origin.x + 60; ++x) if (snap.getBounds().contains(x, y) && snap.getPixelAt(x, y).getAlpha() > 0) ++ink;
-        check(visible && ink > 40, "the (0, 0) origin is marked and labelled next to the plate corner (" + juce::String(ink) + " painted pixels)");
+        if (visible) for (int y = (int) origin.y - 10; y < (int) origin.y + 22; ++y) for (int x = (int) origin.x - 70; x < (int) origin.x + 10; ++x) if (snap.getBounds().contains(x, y) && snap.getPixelAt(x, y).getAlpha() > 0) ++ink;
+        check(visible && ink > 60, "the (0, 0) origin is marked and labelled next to the plate corner (" + juce::String(ink) + " painted pixels)");
         savedVertical = (int) vertical.size();
         return true;
     }
-    bool gridZoomedOut()
+    bool settled()
     {
-        // The camera glides to the new view; wait until it has stopped (the same camera state on 6 consecutive ticks) and the grid has followed.
+        // The camera glides to a new view; it has arrived when the same camera state shows on 6 consecutive ticks.
         const auto camera = juce::JSON::toString(workspace->viewport().cameraState(), true);
         stillTicks = camera == lastCamera ? stillTicks + 1 : 0; lastCamera = camera;
-        if (stillTicks < 6) return false;
-        if (!poll([&] { return countColour(plateLines(true), kMinorLine) == 0 && !workspace->gridLines().empty(); }, "the grid to thin out when zoomed out")) return false;
-        const auto vertical = plateLines(true);
-        check(countColour(vertical, kMinorLine) == 0 && (int) vertical.size() < savedVertical && !vertical.empty(), "zoomed out, the 1 mm lines drop away (" + juce::String((int) vertical.size()) + " vertical lines instead of " + juce::String(savedVertical) + ")");
-        check(countColour(vertical, kReferenceLine) >= 5, "zoomed out, the 50 mm reference lines remain");
-        // Information cards sit outside the plates: anything the cards add to the overlay is outside every plate's outline.
+        return stillTicks >= 6;
+    }
+    bool gridZoomedOut()
+    {
+        if (!settled()) return false;
+        if (!poll([&] { return countTier(plateStrips(true), 1) == 0 && !plateStrips(true).empty(); }, "the grid to thin out when zoomed out")) return false;
+        const auto vertical = plateStrips(true);
+        check(countTier(vertical, 1) == 0 && (int) vertical.size() < savedVertical && !vertical.empty(), "zoomed out, the 1 mm lines drop away (" + juce::String((int) vertical.size()) + " vertical lines instead of " + juce::String(savedVertical) + ")");
+        check(countTier(vertical, 3) >= 5, "zoomed out, the 50 mm reference lines remain");
+        // Identification tabs: every plate has one in the scene, its text is drawn on the tab, outside the plate, and the toggle removes both.
         auto* overlay = workspace->overlayComponent(); auto& view = workspace->viewport(); const auto& layout = workspace->layout();
-        const auto withCards = overlay->createComponentSnapshot(overlay->getLocalBounds());
+        int tabMeshes = 0; for (const auto& p : layout.plates) tabMeshes += (int) meshesOf("tab:", p.id).size();
+        check(tabMeshes == (int) layout.plates.size(), "every plate has its own identification tab in the scene (" + juce::String(tabMeshes) + " tabs, " + juce::String((int) layout.plates.size()) + " plates)");
+        const auto withTabs = overlay->createComponentSnapshot(overlay->getLocalBounds());
         workspace->cardToggleButton().setToggleState(false, juce::dontSendNotification); workspace->cardToggleButton().onClick();
         const auto without = overlay->createComponentSnapshot(overlay->getLocalBounds());
+        int tabsAfter = 0; for (const auto& p : workspace->layout().plates) tabsAfter += (int) meshesOf("tab:", p.id).size();
         workspace->cardToggleButton().setToggleState(true, juce::dontSendNotification); workspace->cardToggleButton().onClick();
-        std::vector<juce::Rectangle<float>> plates;
+        std::vector<juce::Path> outlines;
         for (size_t k = 0; k < layout.plates.size(); ++k)
         {
-            const auto o = workspace->plateWorldOrigin((int) k); std::vector<juce::Point<float>> points;
+            const auto o = workspace->plateWorldOrigin((int) k); juce::Path outline; bool all = true; int i = 0;
             for (const auto& c : { std::array<float, 3> { (float) o.first, (float) o.second, 0 }, { (float) o.first + 256, (float) o.second, 0 }, { (float) o.first + 256, (float) o.second + 256, 0 }, { (float) o.first, (float) o.second + 256, 0 } })
-            { juce::Point<float> s; if (view.worldToScreen(c, s)) points.push_back(s); }
-            if (!points.empty()) plates.push_back(juce::Rectangle<float>::findAreaContainingPoints(points.data(), (int) points.size()));
+            { juce::Point<float> sp; all = all && view.worldToScreen(c, sp); if (i++ == 0) outline.startNewSubPath(sp); else outline.lineTo(sp); }
+            outline.closeSubPath(); if (all) outlines.push_back(outline);
         }
         int differing = 0, insidePlate = 0;
-        for (int y = 0; y < withCards.getHeight(); ++y) for (int x = 0; x < withCards.getWidth(); ++x)
-            if (withCards.getPixelAt(x, y) != without.getPixelAt(x, y)) { ++differing; for (const auto& r : plates) if (r.contains((float) x, (float) y)) { ++insidePlate; break; } }
-        check(differing > 100 && insidePlate == 0, "the information cards are drawn outside the plates (" + juce::String(differing) + " card pixels, " + juce::String(insidePlate) + " inside a plate outline)");
-        check(layout.showCards, "the card toggle restored");
+        for (int y = 0; y < withTabs.getHeight(); ++y) for (int x = 0; x < withTabs.getWidth(); ++x)
+            if (withTabs.getPixelAt(x, y) != without.getPixelAt(x, y)) { ++differing; for (const auto& r : outlines) if (r.contains((float) x, (float) y)) { ++insidePlate; break; } }
+        check(tabsAfter == 0 && differing > 100 && insidePlate == 0, "the tab text is drawn on the tabs, outside the plates, and the toggle removes tabs and text (" + juce::String(differing) + " text pixels, " + juce::String(insidePlate) + " inside a plate outline, " + juce::String(tabsAfter) + " tabs left)");
+        check(workspace->layout().showCards, "the tab toggle restored");
         return true;
     }
+    // The toolbar: grouped icon buttons for the layout commands, with enabled and active states.
+    bool toolbarChecks()
+    {
+        int found = 0; juce::StringArray missing;
+        for (const auto* key : { "mfgAddPlate", "mfgDuplicatePlate", "mfgRemovePlate", "mfgFocusPlate", "mfgAllPlates", "mfgArrangeAll", "mfgArrangeFree", "mfgGridArrange", "mfgAlign", "mfgDistribute", "mfgSnapNow", "mfgSnap", "mfgRotate", "mfgCopy", "mfgDelete", "mfgUndo", "mfgRedo", "mfgTop", "mfgIso", "mfgGrid", "mfgTab", "mfgUpdate", "mfgAddParts", "mfgExport" })
+            { if (workspace->toolbarIcon(key) != nullptr) ++found; else missing.add(key); }
+        check(missing.isEmpty(), "the toolbar has all " + juce::String(found) + " layout commands as icons" + (missing.isEmpty() ? juce::String() : "; missing " + missing.joinIntoString(", ")));
+        workspace->selectItems({});
+        const auto deleteIcon = dynamic_cast<juce::Button*>(workspace->toolbarIcon("mfgDelete")), gridIcon = dynamic_cast<juce::Button*>(workspace->toolbarIcon("mfgGrid")), tabIcon = dynamic_cast<juce::Button*>(workspace->toolbarIcon("mfgTab"));
+        const bool disabledWithoutSelection = deleteIcon != nullptr && !deleteIcon->isEnabled();
+        workspace->selectItems(juce::StringArray(workspace->layout().items.front().id));
+        check(disabledWithoutSelection && deleteIcon != nullptr && deleteIcon->isEnabled(), "Delete is disabled with nothing selected and enabled with a selection");
+        check(gridIcon != nullptr && tabIcon != nullptr && gridIcon->getToggleState() == workspace->layout().showGrid && tabIcon->getToggleState() == workspace->layout().showCards && gridIcon->getToggleState() && tabIcon->getToggleState(), "the grid and tab icons show as active while those aids are visible");
+        if (gridIcon != nullptr) gridIcon->onClick();
+        const bool gridOff = !workspace->layout().showGrid && !gridIcon->getToggleState();
+        if (gridIcon != nullptr) gridIcon->onClick();
+        check(gridOff && workspace->layout().showGrid && gridIcon->getToggleState(), "clicking the grid icon hides and shows the grid and its active state follows");
+        const auto before = workspace->layout().items.size();
+        if (auto* copy = dynamic_cast<juce::Button*>(workspace->toolbarIcon("mfgCopy"))) copy->onClick();
+        const bool copied = workspace->layout().items.size() == before + 1;
+        if (auto* undo = dynamic_cast<juce::Button*>(workspace->toolbarIcon("mfgUndo"))) undo->onClick();
+        check(copied && workspace->layout().items.size() == before, "the Duplicate and Undo icons run the layout commands (items " + juce::String((int) before) + " -> copy " + juce::String(copied ? 1 : 0) + " -> after undo " + juce::String((int) workspace->layout().items.size()) + ")");
+        auto& bar = workspace->toolbarComponent(); const auto bounds = bar.getBounds();
+        bool inside = bar.getHeight() > 20; for (auto* c : bar.getChildren()) inside = inside && bar.getLocalBounds().contains(c->getBounds());
+        check(inside && bounds.getWidth() == workspace->getWidth(), "the toolbar fits its icons inside its own area (" + juce::String(bar.getHeight()) + " px tall)");
+        return true;
+    }
+    // Gives the first plates different surfaces for the screenshots (textured PEI, a custom smooth PEI), then puts the layout back.
+    bool shotSurfaces(bool apply)
+    {
+        const auto printer = *mfg::PrinterCatalog().find(workspace->layout().printerId); juce::String e;
+        if (apply)
+        {
+            shotLayout = workspace->layout(); auto l = shotLayout; mfg::BuildSurface smooth; smooth.id = "custom-shot-smooth"; smooth.name = "Smooth PEI"; smooth.manufacturer = "Test"; smooth.material = "PEI";
+            const bool ok = mfg::saveCustomSurface(l, smooth, e) && mfg::setPlateSurface(l, l.plates[0].id, "bambu-textured-pei-plate", printer, e) && mfg::setPlateSurface(l, l.plates[1].id, smooth.id, printer, e) && mfg::setPlateSurface(l, l.plates[2].id, "bambu-engineering-plate", printer, e) && service->document().setManufacturingLayout(l, e);
+            check(ok, "plates given textured PEI, smooth PEI and engineering surfaces for the screenshots: " + e);
+            return true;
+        }
+        check(service->document().setManufacturingLayout(shotLayout, e), "the layout is restored after the screenshots: " + e);
+        return true;
+    }
+    bool viewTop() { workspace->focusPlate(0); workspace->viewport().setStandardView("top"); stillTicks = 0; lastCamera = {}; return true; }
+    bool viewIso() { workspace->focusPlate(0); workspace->viewport().setStandardView("isometric"); stillTicks = 0; lastCamera = {}; return true; }
     bool unitsStart()
     {
         const auto& layout = workspace->layout();
@@ -1899,11 +2083,11 @@ private:
     }
     bool unitsAndSurfaces()
     {
-        if (!poll([&] { return plateLines(true).size() == 101; }, "the imperial grid (have " + juce::String((int) plateLines(true).size()) + " vertical lines)")) return false;
-        auto vertical = plateLines(true);
-        check(vertical.size() == 101 && plateLines(false).size() == 101, "in inches the grid has a line every 0.1 in (101 + 101 on a 256 mm plate), not relabelled millimetres");
-        const auto* oneInch = lineAt(vertical, true, 25.4); const auto* fiveInch = lineAt(vertical, true, 127.0); const auto* tenth = lineAt(vertical, true, 2.54);
-        check(oneInch != nullptr && oneInch->argb == kMajorLine && fiveInch != nullptr && fiveInch->argb == kReferenceLine && tenth != nullptr && tenth->argb == kMinorLine, "1 in lines are major, 5 in lines are reference lines, 0.1 in lines minor");
+        if (!poll([&] { return plateStrips(true).size() == 101; }, "the imperial grid (have " + juce::String((int) plateStrips(true).size()) + " vertical lines)")) return false;
+        auto vertical = plateStrips(true);
+        check(vertical.size() == 101 && plateStrips(false).size() == 101, "in inches the grid has a line every 0.1 in (101 + 101 on a 256 mm plate), not relabelled millimetres");
+        const auto* oneInch = stripAt(vertical, 25.4); const auto* fiveInch = stripAt(vertical, 127.0); const auto* tenth = stripAt(vertical, 2.54);
+        check(oneInch != nullptr && oneInch->tier == 2 && fiveInch != nullptr && fiveInch->tier == 3 && tenth != nullptr && tenth->tier == 1, "1 in lines are major, 5 in lines are reference lines, 0.1 in lines minor");
         const auto layout = workspace->layout();
         check(mfg::formatLength(256.0, layout) == "10.079 in" && std::abs(mfg::fromDisplay(1.0, layout) - 25.4) < 1e-12 && std::abs(mfg::toDisplay(25.4, layout) - 1.0) < 1e-12, "256 mm reads 10.079 in and 1 in is 25.4 mm");
         auto mm = layout; mm.displayUnit = "mm";
@@ -1981,7 +2165,7 @@ private:
     std::unique_ptr<juce::DocumentWindow> window;
     juce::String housingId, insertId, moved, error;
     juce::Array<juce::var> checks; int failures = 0, ticks = 0, step = 0, attempts = 0, savedVertical = 0; bool capturing = false;
-    mfg::LayoutItem unitItemBefore; juce::String lastCamera; int stillTicks = 0;
+    mfg::LayoutItem unitItemBefore; mfg::Layout shotLayout; juce::String lastCamera; int stillTicks = 0;
     juce::Image lastImage;
     std::vector<std::function<bool()>> steps;
 };
