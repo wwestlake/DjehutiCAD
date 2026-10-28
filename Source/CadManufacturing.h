@@ -123,6 +123,7 @@ struct OrientedPart { std::vector<Pt> hull; double zMin = 0.0, zMax = 0.0; };
 OrientedPart orient(const PartGeometry& part, int orientX, int orientY);
 // Placement of one item: orientation, turn about Z, and translation so the footprint centre sits at (x, y) and the part rests on the plate.
 gp_Trsf itemTransform(const PartGeometry& part, const LayoutPart& layoutPart, const LayoutItem& item);
+gp_Trsf itemTransform(const OrientedPart& oriented, const LayoutPart& layoutPart, const LayoutItem& item);   // with a cached orientation
 // The item's footprint on its plate: the hull turned by rotZ and placed at (x, y).
 std::vector<Pt> footprint(const OrientedPart& part, const LayoutItem& item);
 Rect boundsOf(const std::vector<Pt>& polygon);

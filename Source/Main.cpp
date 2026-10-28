@@ -25,6 +25,7 @@ bool runSketchReferenceCheck(juce::var&);
 bool runPlacementWorkflowCheck(juce::var&);
 bool runConstructionReferenceCheck(juce::var&);
 void startMainToolbarCheck(std::function<void(bool,juce::var)>);
+void startLayoutWorkspaceCheck(std::function<void(bool,juce::var)>);
 bool runCadSaveProtectionCheck(juce::var&);
 bool runWorkspaceNavigationCheck(juce::var&);
 std::unique_ptr<juce::DocumentWindow> createNavigationCheckWindow();
@@ -2312,6 +2313,42 @@ public:
         if(commandLine.startsWith("--cad-save-protection-check"))
         {
             juce::MessageManager::callAsync([this]{juce::var report;const bool ok=runCadSaveProtectionCheck(report);juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-save-protection-check.result.json").replaceWithText(juce::JSON::toString(report,false));setApplicationReturnValue(ok?0:1);juce::MessageManager::callAsync([this]{quit();});});return;
+        }
+        if(commandLine.startsWith("--cad-layout-app-check"))
+        {
+            // The whole application: Manufacturing Layout is a centre tab opened from the Window menu and from the CAD workspace's Edit menu command.
+            juce::MessageManager::callAsync([this]
+            {
+                auto* workspace = new DjehutiCAD(true); workspace->setSize(1550, 1000);
+                juce::DialogWindow::LaunchOptions options; options.content.setNonOwned(workspace); options.dialogTitle = "Manufacturing Layout application check"; options.useNativeTitleBar = true;
+                auto* window = options.launchAsync();
+                auto report = std::make_shared<juce::Array<juce::var>>(); auto failures = std::make_shared<int>(0);
+                const auto note = [report, failures](bool ok, const juce::String& name) { auto* o = new juce::DynamicObject(); o->setProperty("name", name); o->setProperty("ok", ok); report->add(juce::var(o)); if (!ok) ++*failures; };
+                const juce::Component::SafePointer<DjehutiCAD> safe(workspace);
+                juce::Timer::callAfterDelay(2500, [this, safe, window, note, report, failures]
+                {
+                    if (safe == nullptr) return;
+                    note(!safe->layoutWorkspaceShowing(), "the CAD workspace is the tab on screen at start; Manufacturing Layout is not");
+                    note(safe->windowMenuOffers("Manufacturing Layout"), "Window menu offers Manufacturing Layout");
+                    note(safe->openLayoutViaCadCommand(), "the CAD workspace's Manufacturing Layout command is handled");
+                    juce::Timer::callAfterDelay(2000, [this, safe, window, note, report, failures]
+                    {
+                        if (safe == nullptr) return;
+                        note(safe->layoutWorkspaceShowing(), "the command brings the Manufacturing Layout tab forward");
+                        const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile("build/layout-app-check"); folder.createDirectory();
+                        if (auto out = folder.getChildFile("main-window.png").createOutputStream()) { out->setPosition(0); out->truncate(); juce::PNGImageFormat().writeImageToStream(safe->createComponentSnapshot(safe->getLocalBounds()), *out); }
+                        auto* result = new juce::DynamicObject(); result->setProperty("ok", *failures == 0); result->setProperty("failed", *failures); result->setProperty("checks", *report);
+                        juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-layout-app-check.result.json").replaceWithText(juce::JSON::toString(juce::var(result), false));
+                        const bool ok = *failures == 0; if (window != nullptr) window->exitModalState(0);
+                        setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
+                    });
+                });
+            });
+            return;
+        }
+        if(commandLine.startsWith("--cad-layout-workspace-check"))
+        {
+            juce::MessageManager::callAsync([this]{startLayoutWorkspaceCheck([this](bool ok,juce::var report){juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-layout-workspace-check.result.json").replaceWithText(juce::JSON::toString(report,false));setApplicationReturnValue(ok?0:1);juce::MessageManager::callAsync([this]{quit();});});});return;
         }
         if(commandLine.startsWith("--cad-main-toolbar-check"))
         {

@@ -12,6 +12,7 @@
 #include "CadFixturesPanel.h"
 #include "CadComponentBrowser.h"
 #include "CadCraftBrowser.h"
+#include "CadLayoutWorkspace.h"
 
 namespace
 {
@@ -420,6 +421,11 @@ DjehutiCAD::DjehutiCAD(bool diagnostic) : diagnosticMode(diagnostic)
     craftBrowser->onInserted=[this](const juce::String& id){auto a=djehuti::cad::components::object();djehuti::cad::components::put(a,"action","select");djehuti::cad::components::put(a,"id",id);craftWorkspace->automation(a);};
     craftBrowser->onMaterials=[this]{craftWorkspace->showMaterialsManager();};
     dockManager->registerPanel("craftStock","Craft Stock",std::move(craftStockContent),CreationDock::DockTargetZone::Right);
+    auto layoutContent = std::make_unique<CadLayoutWorkspace>(cadService);
+    layoutWorkspace = layoutContent.get();
+    dockManager->registerPanel("layout", "Manufacturing Layout", std::move(layoutContent), CreationDock::DockTargetZone::CenterTab);
+    cadWorkspace->onOpenLayout = [this] { selectWorkspace(9); };
+    craftWorkspace->onOpenLayout = [this] { selectWorkspace(9); };
     const auto bindDocking = [this](WorkspaceMenu& menu, const juce::String& id)
     {
         menu.changeDocking = [this,id](bool floating)
@@ -488,9 +494,18 @@ void DjehutiCAD::resized()
 
 void DjehutiCAD::selectWorkspace(int tabIndex)
 {
-    const juce::StringArray ids { "cad","frust","nodes","views","agent","fixtures","components","craft","craftStock" };
+    const juce::StringArray ids { "cad","frust","nodes","views","agent","fixtures","components","craft","craftStock","layout" };
     if (dockManager != nullptr && juce::isPositiveAndBelow(tabIndex,ids.size())) { dockManager->showPanel(ids[tabIndex]); dockManager->activatePanel(ids[tabIndex]); }
     if (dockManager != nullptr && tabIndex == 7) dockManager->showPanel("craftStock");
+}
+
+bool DjehutiCAD::layoutWorkspaceShowing() const { return layoutWorkspace != nullptr && layoutWorkspace->isShowing(); }
+bool DjehutiCAD::openLayoutViaCadCommand() { return cadWorkspace != nullptr && cadWorkspace->executeUiCommand("layout"); }
+bool DjehutiCAD::windowMenuOffers(const juce::String& itemText)
+{
+    auto menu = getMenuForIndex(1, {}); juce::PopupMenu::MenuItemIterator it(menu);
+    while (it.next()) if (it.getItem().text == itemText) return true;
+    return false;
 }
 
 void DjehutiCAD::confirmCloseThen(std::function<void()> closeCallback)
@@ -537,6 +552,7 @@ juce::PopupMenu DjehutiCAD::getMenuForIndex(int index, const juce::String&)
         menu.addItem(114, "Component Library");
         menu.addItem(115, "Craft Designer");
         menu.addItem(116, "Craft Stock browser");
+        menu.addItem(117, "Manufacturing Layout");
         menu.addSeparator();
         menu.addItem(500, "Toolbox", true, dockManager->isPanelOpen("toolbox"));
         menu.addItem(501, "Restore default workspace layout");
@@ -578,6 +594,7 @@ void DjehutiCAD::menuItemSelected(int commandId, int)
     else if (commandId == 114) selectWorkspace(6);
     else if (commandId == 115) selectWorkspace(7);
     else if (commandId == 116) selectWorkspace(8);
+    else if (commandId == 117) selectWorkspace(9);
     else if (commandId == kAgentSettings)
     {
         auto content = new DjehutiAgentSettings(properties, [] {});
@@ -672,7 +689,7 @@ void DjehutiCAD::applyWorkspaceLayout(const juce::var& saved)
             object->setProperty("w",bounds.getWidth()); object->setProperty("h",bounds.getHeight());
         }
     // CreationDock moves the listed panels; omitted panels must explicitly stay hidden on restore.
-    for (const auto& id : juce::StringArray { "cad", "frust", "nodes", "views", "agent", "toolbox", "fixtures", "components", "craft", "craftStock" })
+    for (const auto& id : juce::StringArray { "cad", "frust", "nodes", "views", "agent", "toolbox", "fixtures", "components", "craft", "craftStock", "layout" })
         if (!visible.contains(id)) dockManager->hidePanel(id);
     dockManager->applyLayout(layout);
 }
@@ -714,7 +731,7 @@ std::string DjehutiCAD::runWorkspaceCommand(const juce::Component::SafePointer<D
         const auto action=args.getProperty("action","state").toString(); const auto workspace=args.getProperty("workspace","cad").toString();
         if(error.isEmpty())
         {
-            const juce::StringArray ids{"cad","frust","nodes","views","agent","toolbox","fixtures","components","craft","craftStock"};
+            const juce::StringArray ids{"cad","frust","nodes","views","agent","toolbox","fixtures","components","craft","craftStock","layout"};
             if(!ids.contains(workspace)) error="Unknown workspace.";
             else if(action=="tool")
             {

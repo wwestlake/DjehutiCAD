@@ -200,6 +200,8 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadManufacturing.cpp
     Source/CadLayoutDialog.h
     Source/CadLayoutDialog.cpp
+    Source/CadLayoutWorkspace.h
+    Source/CadLayoutWorkspace.cpp
 )
 
 target_compile_definitions(DjehutiCAD PRIVATE

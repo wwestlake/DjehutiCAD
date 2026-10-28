@@ -98,6 +98,7 @@ public:
     struct Manipulator
     {
         bool active = false, local = false;
+        bool planar = false;   // only the X and Y arrows and the Z ring (parts that rest on a plate)
         juce::String drawId, label;
         std::array<float, 3> pivot {};
         std::array<std::array<float, 3>, 3> axes { { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } };
@@ -111,6 +112,15 @@ public:
     juce::Point<float> manipulatorHandle(int axis, bool rotate, float fraction) const;   // screen point on an arrow or ring
     // Standard named views (front, back, left, right, top, bottom, isometric) about the current orbit target.
     bool setStandardView(const juce::String& name);
+    // Frames a world box (millimetres) keeping the current view direction; used to focus one build plate.
+    void frameBox(const std::array<float, 3>& minimum, const std::array<float, 3>& maximum);
+    // Direct manipulation of whole bodies or instances on the horizontal plane (Manufacturing Layout). Off by default.
+    // onObjectPressed runs for every press on the view (empty id: background) and returns true when the object under the pointer
+    // may be dragged; a drag then reports the world-mm movement since the press (z is always 0) until finished.
+    void setObjectDragEnabled(bool on) { objectDragEnabled = on; if (!on) draggingObject = false; }
+    std::function<bool(const juce::String& drawId, const juce::ModifierKeys&)> onObjectPressed;
+    std::function<void(const juce::String& drawId, const std::array<float, 3>& delta, bool finished)> onObjectDragged;
+    std::function<bool(const juce::String& drawId, juce::Point<int> screenPosition)> onObjectContext;   // right click; true = handled
     // Construction display: references and the working cursor are painted over the model in screen space, so they
     // keep a constant size, are never hidden by solids and never take part in model bounds or body picking.
     struct ConstructionDraw
@@ -169,6 +179,9 @@ private:
     bool rayThrough(juce::Point<float> position, std::array<float, 3>& origin, std::array<float, 3>& direction) const;
     bool toScreen(const std::array<float, 3>& point, juce::Point<float>& screen) const;
     bool dragPoint(juce::Point<float> position, std::array<float, 3>& point) const;
+    bool objectDragEnabled = false, draggingObject = false;
+    juce::String dragObjectId;
+    std::array<float, 3> dragObjectStart {};
     bool targetDragEnabled = false, draggingTarget = false;
     juce::String dragTargetId;
     std::array<float, 3> dragPlanePoint {}, dragPlaneNormal {};

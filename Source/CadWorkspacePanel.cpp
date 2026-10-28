@@ -4990,7 +4990,7 @@ bool CadWorkspacePanel::executeUiCommand(const juce::String& command)
     if(djehuti::cad::isModelingType(command)){startTask(Task::modeling,command);return true;}
     if(djehuti::cad::isReplicationType(command)){startTask(Task::replication,command);return true;}
     if (command == "materials") { showMaterialsManager(); return true; }
-    if (command == "layout") { showCadLayoutDialog(service, [safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->updateHighlights(); }); return true; }
+    if (command == "layout") { if (onOpenLayout) onOpenLayout(); else setMessage("Open Window > Manufacturing Layout.", 0); return true; }
     if (command == "export") { showExportDialog(); return true; }
     if (command == "interference") { checkInterference(false); return true; }
     if (command == "clearInterference") { clearInterference(); return true; }

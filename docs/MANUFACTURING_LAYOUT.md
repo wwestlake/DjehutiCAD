@@ -1,7 +1,28 @@
 # Manufacturing Layout, printer profiles, colours and the Bambu Studio project
 
-Edit > Manufacturing Layout... arranges the physical parts of a finished CAD model on build plates and exports the arrangement
-as a Bambu Studio project (3MF). Colours are chosen per part (right-click a body > Colour..., or Colour... in the body panel).
+Manufacturing Layout is a primary working environment, a centre tab of the main window next to CAD Workspace and Craft Designer
+(Window > Manufacturing Layout, or Edit > Manufacturing Layout... in the CAD workspace). It follows the structure of a slicer's Prepare view:
+a real 3-D scene of build plates with the actual parts on them, and integrated panels instead of a dialog.
+
+## The workspace
+
+* **3-D scene.** Every plate is a 3-D surface (with a frame and its restricted areas) on the slicer's virtual plate grid, so the whole project is
+  visible at once. The parts are the real solids, in their colours, resting on the plates. The active plate's build volume is outlined.
+  The scene is rendered by the same `Viewport3D` as the CAD workspace: orbit with left-drag on empty space, pan with right-drag or Shift-drag,
+  wheel to zoom, Top and Iso views, All plates and Focus plate.
+* **Direct manipulation.** Click a part to select it (Ctrl-click adds or removes). Left-drag a selected or unselected part to move it across the
+  plate; dropping it over another plate moves it to that plate (off every plate it goes to the nearest one and is flagged). Selected parts show
+  a planar gizmo: X and Y arrows to move, a ring to turn about Z (Ctrl snaps). Keys: Del deletes copies, Ctrl+D copies, R / Shift+R turns 90 degrees,
+  arrows nudge by the snap distance (Shift x10), A arranges, F focuses the active plate, Ctrl+A selects the plate, Esc clears the selection.
+  Right-click a part or plate for a context menu (duplicate, delete, rotate, move to plate, colour, add/duplicate/rename/remove plate, arrange).
+* **Panels.** Toolbar: Arrange all / free, Align, Distribute, Grid, Snap, Copy, Delete, Rotate, views, Update from CAD, Export. Left: printer
+  selection with its source, spacing and snap, the parts and quantities list (the + / - buttons change the number of copies), and the plates list
+  with add, duplicate, remove and rename. Right: the selected part's position, rotation and orientation, its colour (swatch, hex entry, named
+  colours, a live colour picker, "CAD colour" to inherit again), and the Bambu export (project metadata option and the explicit filament mapping).
+  Below the scene a plate strip shows every plate with its part count and a red mark when something is wrong.
+* **Clear indications.** Parts outside the plate, taller than the printer, overlapping, or in a restricted area are tinted red and listed in the
+  status line; plates with problems are marked in the strip and in their label.
+* Every change is one undoable document command; the workspace follows the document (undo, redo, open, CAD edits).
 
 ## Architecture (four separate layers)
 
@@ -80,6 +101,12 @@ Bambu Studio does not read basematerials colours; an object's colour in the slic
 
 ## Verification
 
-`--cad-layout-check` (towel-holder assembly): profiles and sources, extraction, hull footprints, arrangement across plates with spacing, height
-and restricted-area handling, plate and pose operations, alignment tools, save/reopen, undo, colours in the 3D workspace, and the exported 3MF
-(plates, instances, filament numbers, positions, geometry, materials, colours). Not covered: opening the file in Bambu Studio itself.
+* `--cad-layout-check` (towel-holder assembly): profiles and sources, extraction, hull footprints, arrangement across plates with spacing, height
+  and restricted-area handling, plate and pose operations, alignment tools, save/reopen, undo, colours, and the exported 3MF (plates, instances,
+  filament numbers, positions, geometry, materials, colours).
+* `--cad-layout-workspace-check` (real window, real GPU): the towel-holder layout in the 3-D workspace. Checks the scene (plate surfaces, 22 instances,
+  colours, every copy resting on its plate) and the GPU capture (metallic blue housings, black inserts, grey plates), focusing a plate, picking a
+  part with a click, selecting and dragging it with pointer events, dropping it on another plate, the rotate gizmo, copy, delete, undo and the
+  red flag for a part dropped off the plates. Screenshots are written to `build/layout-workspace-check/`.
+* `--cad-layout-app-check`: the application window has the Manufacturing Layout tab, the Window menu entry and the Edit menu command.
+Not covered: native mouse input (the pointer events are delivered to the viewport directly) and opening the exported file in Bambu Studio itself.

@@ -1,0 +1,135 @@
+#pragma once
+
+#include <JuceHeader.h>
+
+#include "CadDocument.h"
+#include "CadManufacturing.h"
+#include "Viewport3D.h"
+
+#include <map>
+#include <memory>
+
+// Manufacturing Layout: a primary workspace (like Craft Designer, a centre tab of the main window) in the style of a slicer's Prepare
+// view. The build plates are 3-D surfaces in one scene with the actual part geometry resting on them, in their colours; the camera
+// orbits, pans and zooms; parts are picked, dragged between plates, rotated with a gizmo, duplicated and deleted in the viewport.
+// Toolbar, parts and plates lists, plate strip and inspector are ordinary panels of the workspace; nothing needs a modal dialog.
+// The manufacturing engine (mfg::) and the document commands are unchanged: every edit is one undoable layout command.
+class CadLayoutWorkspace final : public juce::Component, private juce::Timer
+{
+public:
+    explicit CadLayoutWorkspace(std::shared_ptr<djehuti::cad::CadCommandService> service);
+    ~CadLayoutWorkspace() override;
+
+    void paint(juce::Graphics&) override;
+    void resized() override;
+    void visibilityChanged() override;
+
+    // Inspection and test access (message thread).
+    Viewport3D& viewport() { return view; }
+    const djehuti::cad::mfg::Layout& layout() const { return current; }
+    const juce::StringArray& selectedItems() const { return selected; }
+    const juce::String& activePlateId() const { return activePlate; }
+    std::shared_ptr<const djehuti::cad::CadRenderSnapshot> sceneSnapshot() const { return scene; }
+    std::shared_ptr<const djehuti::cad::CadPoseSnapshot> poseSnapshot() const { return pose; }
+    juce::Colour displayedColour(const juce::String& drawId) const;
+    std::array<float, 3> itemCentreWorld(const juce::String& itemId) const;   // world mm: plate position plus the item's pose, at half its height
+    std::pair<double, double> plateWorldOrigin(int index) const { return plateOrigin(index); }
+    juce::Component* overlayComponent();
+    void selectItems(const juce::StringArray& ids);
+    void focusPlate(int index);
+    void showAllPlates();
+    void arrangeAll(bool onlyFree);
+    void duplicateSelected();
+    void deleteSelected();
+    void refresh(bool forceScene = false);   // re-read the document now
+    juce::String statusText() const { return status.getText(); }
+
+private:
+    class Overlay;
+    class PlateStrip;
+    class PartsModel;
+    class PlatesModel;
+    friend class Overlay;
+    friend class PlateStrip;
+    friend class PartsModel;
+    friend class PlatesModel;
+
+    using Layout = djehuti::cad::mfg::Layout;
+
+    void timerCallback() override;
+    void wake();
+    void buildUi();
+    void syncFromDocument(bool force);
+    void rebuildScene();
+    void rebuildPose();
+    void updateColours();
+    void updateGizmo();
+    void updateControls();
+    void showStatus(const juce::String& text, bool error = false);
+    const djehuti::cad::mfg::PrinterProfile* printer() const;
+    djehuti::cad::CadDocument& document() { return service->document(); }
+    std::pair<double, double> plateOrigin(int index) const;
+    juce::Colour effectiveColour(const juce::String& partId) const;
+    juce::String partName(const juce::String& partId) const;
+    const djehuti::cad::mfg::OrientedPart* orientedFor(const juce::String& partId) const;
+
+    void edit(const std::function<bool(Layout&, juce::String&)>& action);
+    bool pressed(const juce::String& drawId, const juce::ModifierKeys& mods);
+    void dragged(const std::array<float, 3>& delta, bool finished);
+    bool manipulated(const Viewport3D::Manipulation& m);
+    void contextMenu(const juce::String& drawId, juce::Point<int> screen);
+    bool handleKey(const juce::KeyPress& key);
+    void applyPose();
+    void applyQuantity(int delta);
+    void applyOrientation();
+    void applyColourText();
+    void chooseColour();
+    void setOverride(std::optional<juce::uint32> colour);
+    void moveSelectedTo(const juce::String& plateId);
+    void alignMenu();
+    void distributeMenu();
+    void editProfile();
+    void chooseExport();
+    void runExport(const juce::File& file, const std::map<juce::String, djehuti::cad::CadFilamentSlot>& map);
+    void turnSelected(double degrees);
+    void nudgeSelected(double dx, double dy);
+    juce::StringArray selectionOrPlate(const Layout& l) const;
+    juce::String selectedPartId() const;
+
+    std::shared_ptr<djehuti::cad::CadCommandService> service;
+    Viewport3D view { 0 };
+    djehuti::cad::mfg::PrinterCatalog catalog;
+    djehuti::cad::mfg::Geometry geometry;
+    Layout current;
+    std::map<juce::String, int> issues;
+    mutable std::map<juce::String, djehuti::cad::mfg::OrientedPart> orientCache;
+    std::map<juce::String, djehuti::cad::CadMesh> partMeshes;
+    juce::String activePlate, scenePlateSignature, scenePartSignature;
+    juce::StringArray selected;
+    std::shared_ptr<const djehuti::cad::CadRenderSnapshot> scene;
+    std::shared_ptr<const djehuti::cad::CadPoseSnapshot> pose;
+    std::uint64_t sceneRevision = 0, poseSerial = 0, shownLayoutRevision = ~0ull, shownDocumentRevision = ~0ull, shownDocumentInstance = ~0ull, frameSerial = 0, shownOverlay = 0;
+    std::optional<std::array<double, 2>> dragDelta;
+    std::map<juce::String, juce::uint32> colourPreview;   // live colour while the picker is open (partId -> ARGB)
+    bool updating = false, fastFrames = true;
+    int idleTicks = 0;
+
+    // UI
+    std::unique_ptr<Overlay> overlay;
+    std::unique_ptr<PlateStrip> strip;
+    std::unique_ptr<PartsModel> partsModel;
+    std::unique_ptr<PlatesModel> platesModel;
+    juce::ListBox partsList, platesList;
+    juce::ComboBox printerBox, orientX, orientY, namedColours;
+    juce::TextEditor poseX, poseY, poseRot, plateName, colourHex, filaments, spacing, snap;
+    juce::ToggleButton snapToggle { "Snap" }, bambuToggle { "Bambu Studio project metadata" };
+    juce::Label printerNote, partTitle, itemTitle, colourTitle, plateTitle, exportTitle, status, spacingLabel, snapLabel, qtyLabel, qtyValue;
+    juce::TextButton arrangeAllButton { "Arrange all" }, arrangeFreeButton { "Arrange free" }, alignButton { "Align" }, distributeButton { "Distribute" }, gridButton { "Grid" }, snapNowButton { "Snap to grid" },
+        copyButton { "Copy" }, deleteButton { "Delete" }, rotateButton { "Rotate 90" }, allPlatesButton { "All plates" }, focusButton { "Focus plate" }, topButton { "Top" }, isoButton { "Iso" },
+        updateButton { "Update from CAD" }, exportButton { "Export Bambu project..." }, profileButton { "Printer..." }, addPlateButton { "+ Plate" }, duplicatePlateButton { "Duplicate" }, removePlateButton { "Remove" },
+        qtyMinus { "-" }, qtyPlus { "+" }, poseApplyButton { "Apply" }, turnLeft { "-90" }, turnRight { "+90" }, pickColourButton { "Pick..." }, cadColourButton { "CAD colour" };
+    juce::Rectangle<int> colourSwatch;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CadLayoutWorkspace)
+};

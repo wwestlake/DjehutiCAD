@@ -345,6 +345,7 @@ public:
     bool setAppearanceColour(const juce::String& featureId, std::optional<juce::uint32> argb, juce::String& error);   // empty clears
     bool setManufacturingLayout(const mfg::Layout& layout, juce::String& error);
     const mfg::ManufacturingData& manufacturingData() const { return manufacturing; }
+    std::uint64_t manufacturingRevision() const { return manufacturingSerial; }   // advances on every colour or layout change, undo, redo and load
     bool createStock(const CadSheetStock&, juce::String& id, juce::String& error);
     bool updateStock(const juce::String& id, const CadSheetStock&, juce::String& error);
     bool removeStock(const juce::String& id, juce::String& error);
@@ -491,6 +492,7 @@ private:
     CadMechanics mechanics;
     CadMaterials materials;
     mfg::ManufacturingData manufacturing;
+    std::uint64_t manufacturingSerial = 0;
     CadSheetStocks sheetStocks;
     CadAnalysisCases analysisCases;
     std::optional<kit::CadCraftKitMetadata> kitMetadata;

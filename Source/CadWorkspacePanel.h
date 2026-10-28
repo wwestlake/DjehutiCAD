@@ -197,6 +197,7 @@ private:
     juce::StringArray targetOptions(const juce::String& blank);
 public:
     std::function<void()> onOpenComponentLibrary;   // set by the application: shows the Component Library
+    std::function<void()> onOpenLayout;             // set by the application: shows the Manufacturing Layout workspace
     void focusInsertedComponent(const juce::String& instanceId);
 private:
     juce::PopupMenu sketchReferenceMenu(const juce::String& id) const;

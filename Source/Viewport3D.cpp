@@ -158,6 +158,22 @@ void Viewport3D::mouseDown(const juce::MouseEvent& e)
             if(manipAxis>=0){repaint();return;}
         }
     }
+    draggingObject = false;
+    if (objectDragEnabled && onObjectPressed && !e.mods.isShiftDown())
+    {
+        const auto hit = pick(e.position, djehuti::cad::CadSelection::Mode::body);
+        const bool draggable = onObjectPressed(hit.drawId, e.mods) && !e.mods.isPopupMenu() && !e.mods.isRightButtonDown();
+        if (draggable && hit.valid() && hit.hasPoint)
+        {
+            std::array<float, 3> world { (float) hit.point[0], (float) hit.point[1], (float) hit.point[2] };
+            if (pose != nullptr)
+                for (const auto& i : pose->instances)
+                    if (i.instanceId == hit.drawId) { const auto p = world; for (int k = 0; k < 3; ++k) world[(size_t) k] = i.matrix[(size_t) k] * p[0] + i.matrix[(size_t) (4 + k)] * p[1] + i.matrix[(size_t) (8 + k)] * p[2] + i.matrix[(size_t) (12 + k)]; }
+            dragPlanePoint = world; dragPlaneNormal = { 0, 0, 1 }; dragObjectStart = world; dragObjectId = hit.drawId; draggingObject = true;
+            return;
+        }
+        if (hit.drawId.isNotEmpty() && (e.mods.isPopupMenu() || e.mods.isRightButtonDown())) return;   // a right click keeps the camera still
+    }
     selectingRegion=selection!=nullptr && (selection->tool()==djehuti::cad::CadSelection::Tool::box||selection->tool()==djehuti::cad::CadSelection::Tool::circle) && !e.mods.isRightButtonDown() && !e.mods.isShiftDown() && !(wantsBodyPick && wantsBodyPick());
     regionEnd=e.position;
     if(selectingRegion) { repaint(); return; }
@@ -179,6 +195,20 @@ void Viewport3D::mouseUp(const juce::MouseEvent& e)
         previewClearFrames=30;   // cleared when the committed geometry or pose arrives
         if(std::abs(result.amount)<1e-12||onManipulated==nullptr||!onManipulated(result))setPreview(false);
         markDirty();repaint();return;
+    }
+    if (draggingObject)
+    {
+        draggingObject = false;
+        std::array<float, 3> point {};
+        std::array<float, 3> delta {};
+        if (dragPoint(e.position, point)) delta = { point[0] - dragObjectStart[0], point[1] - dragObjectStart[1], 0.0f };
+        if (onObjectDragged) onObjectDragged(dragObjectId, delta, true);
+        return;
+    }
+    if (onObjectContext && e.mods.isPopupMenu() && e.position.roundToInt().getDistanceFrom(pressPosition) <= 3)
+    {
+        selectingRegion = false;
+        if (onObjectContext(pick(e.position, djehuti::cad::CadSelection::Mode::body).drawId, e.getScreenPosition())) return;
     }
     if(orbitPointPicking){
         if(e.mods.isPopupMenu()){orbitPointPicking=false;repaint();return;}
@@ -410,6 +440,13 @@ void Viewport3D::mouseDrag(const juce::MouseEvent& e)
     if(flyMode){const auto now=e.position.roundToInt(),d=now-dragStart;lookFly(d.x*.006f,d.y*.006f);dragStart=now;return;}
     if(orbitPointPicking)return;
     if(manipAxis>=0){updateManipulation(e.position,e.mods.isCtrlDown());return;}
+    if (draggingObject)
+    {
+        std::array<float, 3> point {};
+        if (dragPoint(e.position, point) && onObjectDragged) onObjectDragged(dragObjectId, { point[0] - dragObjectStart[0], point[1] - dragObjectStart[1], 0.0f }, false);
+        if (onFrameRequested) onFrameRequested();
+        return;
+    }
     if(selectingRegion) { regionEnd=e.position; repaint(); return; }
     if (draggingTarget)
     {
@@ -941,11 +978,12 @@ bool Viewport3D::hitManipulator(juce::Point<float> position, int& axis, bool& ro
     if (!manip.active) return false;
     juce::Point<float> centre; if (!toScreen(manip.pivot, centre)) return false;
     float best = 8.0f; axis = -1;
-    for (int i = 0; i < 3; ++i) { const auto tip = manipulatorHandle(i, false, 1.0f); const float d = segmentDistance(position, centre + (tip - centre) * 0.18f, tip); if (d < best) { best = d; axis = i; } }
+    for (int i = 0; i < 3; ++i) { if (manip.planar && i == 2) continue; const auto tip = manipulatorHandle(i, false, 1.0f); const float d = segmentDistance(position, centre + (tip - centre) * 0.18f, tip); if (d < best) { best = d; axis = i; } }
     if (axis >= 0) { rotate = false; return true; }
     best = 7.0f;
     for (int i = 0; i < 3; ++i)
     {
+        if (manip.planar && i != 2) continue;
         auto previous = manipulatorHandle(i, true, 0.0f);
         for (int k = 1; k <= 64; ++k) { const auto next = manipulatorHandle(i, true, k / 64.0f); const float d = segmentDistance(position, previous, next); if (d < best) { best = d; axis = i; } previous = next; }
     }
@@ -1020,12 +1058,14 @@ void Viewport3D::drawManipulator(juce::Graphics& g)
     juce::Point<float> centre; if (!toScreen(manip.pivot, centre)) return; centre = offset(centre);
     for (int i = 0; i < 3; ++i)
     {
+        if (manip.planar && i != 2) continue;
         juce::Path ring; for (int k = 0; k <= 64; ++k) { const auto p = offset(manipulatorHandle(i, true, k / 64.0f)); if (k == 0) ring.startNewSubPath(p); else ring.lineTo(p); }
         const bool hot = manipAxis == i && manipRotate;
         g.setColour((hot ? active : colours[i]).withAlpha(hot ? 1.0f : 0.75f)); g.strokePath(ring, juce::PathStrokeType(hot ? 3.0f : 1.6f));
     }
     for (int i = 0; i < 3; ++i)
     {
+        if (manip.planar && i == 2) continue;
         const auto tip = offset(manipulatorHandle(i, false, 1.0f)); const bool hot = manipAxis == i && !manipRotate;
         const auto colour = hot ? active : colours[i];
         g.setColour(colour); g.drawLine({ centre, tip }, hot ? 3.5f : 2.4f);
@@ -1046,6 +1086,17 @@ void Viewport3D::drawManipulator(juce::Graphics& g)
         g.setColour(juce::Colour(0xe0151d24)); g.fillRoundedRectangle(manipMouse.x + 14, manipMouse.y + 10, 150, 22, 4); g.setColour(active); g.setFont(juce::Font(13.0f)); g.drawText(value, (int) manipMouse.x + 20, (int) manipMouse.y + 10, 140, 22, juce::Justification::centredLeft);
     }
     g.setColour(juce::Colour(0xffd8e4ea)); g.setFont(juce::Font(12.0f)); g.drawFittedText(line, 10, juce::jmax(40, getHeight() - 48), getWidth() - 20, 18, juce::Justification::left, 1);
+}
+void Viewport3D::frameBox(const std::array<float, 3>& minimum, const std::array<float, 3>& maximum)
+{
+    const float dx = maximum[0] - minimum[0], dy = maximum[1] - minimum[1], dz = maximum[2] - minimum[2];
+    const float radius = juce::jmax(1.0e-3f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+    const auto aspect = getHeight() > 0 ? juce::jmax(0.01f, (float) getWidth() / (float) getHeight()) : 1.0f;
+    const float verticalHalfFov = 0.85f * 0.5f, horizontalHalfFov = std::atan(std::tan(verticalHalfFov) * aspect);
+    targetX = 0.5f * (minimum[0] + maximum[0]); targetY = 0.5f * (minimum[1] + maximum[1]); targetZ = 0.5f * (minimum[2] + maximum[2]);
+    distance = juce::jmax(1.0e-3f, radius * 1.25f / std::tan(juce::jmin(verticalHalfFov, horizontalHalfFov)));
+    panX = panY = 0.0f;
+    cameraChanged(); markDirty();
 }
 bool Viewport3D::setStandardView(const juce::String& name)
 {

@@ -412,7 +412,11 @@ std::vector<Pt> footprint(const OrientedPart& part, const LayoutItem& item)
 
 gp_Trsf itemTransform(const PartGeometry& part, const LayoutPart& lp, const LayoutItem& item)
 {
-    const auto oriented = orient(part, lp.orientX, lp.orientY);
+    return itemTransform(orient(part, lp.orientX, lp.orientY), lp, item);
+}
+
+gp_Trsf itemTransform(const OrientedPart& oriented, const LayoutPart& lp, const LayoutItem& item)
+{
     const auto turnedHull = turned(oriented.hull, item.rotZ);
     const auto c = centreOf(boundsOf(turnedHull));
     gp_Trsf move; move.SetTranslation(gp_Vec(item.x - c.x, item.y - c.y, -oriented.zMin));

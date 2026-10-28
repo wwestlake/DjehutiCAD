@@ -378,7 +378,7 @@ bool CadDocument::mutateManufacturing(std::function<bool(mfg::ManufacturingData&
     auto next = manufacturing;
     ocafDocument->NewCommand();
     if (!action(next, error)) { ocafDocument->AbortCommand(); return false; }
-    manufacturing = std::move(next);
+    manufacturing = std::move(next); ++manufacturingSerial;
     writeString(ocafDocument->Main().FindChild(kManufacturingContainerTag, true), 1, juce::JSON::toString(mfg::toJson(manufacturing), true));
     ocafDocument->CommitCommand();
     dirty = true;
@@ -389,6 +389,7 @@ bool CadDocument::restoreManufacturingFromOCAF(juce::String& error)
 {
     const auto container = ocafDocument->Main().FindChild(kManufacturingContainerTag, false);
     const auto text = container.IsNull() ? juce::String() : readString(container, 1);
+    ++manufacturingSerial;
     if (text.isEmpty()) { manufacturing = {}; return true; }
     return mfg::fromJson(juce::JSON::parse(text), manufacturing, error);
 }
