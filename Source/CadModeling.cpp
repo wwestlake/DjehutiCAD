@@ -473,7 +473,7 @@ juce::var CadDocument::modelingCommand(const juce::String& type,const juce::var&
     if(type=="surface_split_region"&&action=="create")return fail("invalid_arguments","Split regions are created by their parent Split Surface operation.");
     if(action!="create"&&(f==nullptr||(f->type!=type&&!(type=="surface_split"&&f->type=="surface_split_region"))))return fail("not_found","Unknown "+type+" feature: "+id);
     if(action=="update"&&f->type=="surface_split_region")return fail("invalid_arguments","Edit the parent Split Surface operation; individual regions keep their identities and visibility.");
-    if(action=="delete"){if(type=="text")for(const auto& child:std::vector<CadFeature>(items))if(child.type=="text"&&child.modeling["operation"].toString()=="inlay_body"&&child.modeling["inlayOf"].toString()==id&&!remove(child.id,error))return fail("dependency_error",error);if(!remove(id,error))return fail("dependency_error",error);out->setProperty("ok",true);out->setProperty("id",id);out->setProperty("deleted",true);return reply;}
+    if(action=="delete"){if(!remove(id,error))return fail("dependency_error",error);out->setProperty("ok",true);out->setProperty("id",id);out->setProperty("deleted",true);return reply;}
     if(action=="create"||action=="update")
     {
         if(!args["parameters"].isObject())return fail("invalid_arguments","Parameters must be an object.");auto p=action=="create"?modelingDefaults(type):copyJson(f->modeling);for(const auto& v:args["parameters"].getDynamicObject()->getProperties())p.getDynamicObject()->setProperty(v.name,copyJson(v.value));
@@ -545,28 +545,29 @@ juce::var CadDocument::modelingCommand(const juce::String& type,const juce::var&
                 if((target&&(isSurfaceType(type)||type=="mill"||p["operation"].toString()!="new"))||(!target&&modelingDependencies(p).contains(value.id)&&value.id!=p["reference"]["feature"].toString()&&value.id!=p["inlayOf"].toString()))value.visible=false;
             }
             if(type=="surface_split")for(auto& value:items)if(value.id==created)value.visible=false;
+            if(type=="text")
+            {
+                // An inlay is a pair made in this one transaction: the recess (this feature) and the matching letter solid, a feature of its own that can take its own material or colour.
+                const bool wantsInlay=p["operation"].toString()=="inlay";juce::String companion;
+                for(const auto& child:items)if(child.type=="text"&&child.modeling["operation"].toString()=="inlay_body"&&child.modeling["inlayOf"].toString()==created)companion=child.id;
+                if(wantsInlay&&companion.isEmpty())
+                {
+                    CadFeature body;body.id=newId("text",nextNumber++);body.type="text";body.modeling=text::defaults();
+                    body.modeling.getDynamicObject()->setProperty("operation","inlay_body");body.modeling.getDynamicObject()->setProperty("inlayOf",created);
+                    for(const auto& value:items)if(value.id==created)body.name=value.name+" inlay";
+                    items.push_back(body);
+                }
+                else if(!wantsInlay&&companion.isNotEmpty())
+                {
+                    items.erase(std::remove_if(items.begin(),items.end(),[&](const CadFeature& child){return child.id==companion;}),items.end());
+                    auto& assigned=materials.assignments;assigned.erase(std::remove_if(assigned.begin(),assigned.end(),[&](const CadMaterialAssignment& value){return value.featureId==companion;}),assigned.end());
+                }
+            }
             return true;
         },error);
         if(!ok)return fail("modeling_failed",error.isEmpty()?"OCCT could not construct this feature. Check source geometry and parameters.":error);id=created;f=find(id);
     }
-    if(type=="text"&&(action=="create"||action=="update")&&f->modeling["operation"].toString()!="inlay_body")
-    {
-        // An inlay is a pair: the recess (this feature) and the matching letter solid, a separate feature that can take its own material or colour.
-        const juce::String recessId=id;const bool wantsInlay=f->modeling["operation"].toString()=="inlay";juce::String companionId;
-        for(const auto& child:items)if(child.type=="text"&&child.modeling["operation"].toString()=="inlay_body"&&child.modeling["inlayOf"].toString()==recessId)companionId=child.id;
-        if(wantsInlay&&companionId.isEmpty())
-        {
-            auto body=object();body.getDynamicObject()->setProperty("operation","inlay_body");body.getDynamicObject()->setProperty("inlayOf",recessId);
-            auto request=object();request.getDynamicObject()->setProperty("action","create");request.getDynamicObject()->setProperty("parameters",body);
-            const auto made=modelingCommand("text",request);
-            if(!(bool)made["ok"]){juce::String ignored;remove(recessId,ignored);return fail("modeling_failed","The inlay lettering solid could not be built: "+made["error"].toString());}
-            companionId=made["id"].toString();
-            for(auto& child:items)if(child.id==companionId)child.name=find(recessId)->name+" inlay";
-            f=find(recessId);
-        }
-        else if(!wantsInlay&&companionId.isNotEmpty()){juce::String ignored;remove(companionId,ignored);f=find(recessId);}
-        if(companionId.isNotEmpty()&&wantsInlay)out->setProperty("inlayId",companionId);
-    }
+    if(type=="text"&&f->modeling["operation"].toString()=="inlay")for(const auto& child:items)if(child.type=="text"&&child.modeling["operation"].toString()=="inlay_body"&&child.modeling["inlayOf"].toString()==id)out->setProperty("inlayId",child.id);
     out->setProperty("ok",true);out->setProperty("id",id);out->setProperty("type",f->type);out->setProperty("parameters",copyJson(f->modeling));if(isSurfaceType(type))out->setProperty("topology",surfaceTopology(f->shape));
     if(type=="surface_split"&&f->type=="surface_split")
     {juce::Array<juce::var> all;for(const auto& child:items)if(child.type=="surface_split_region"&&child.modeling["parent"].toString()==id)all.add(child.id);out->setProperty("regions",all);}

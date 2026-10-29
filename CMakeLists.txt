@@ -64,9 +64,9 @@ juce_add_binary_data(DjehutiEngineeringData HEADER_NAME EngineeringData.h NAMESP
     SOURCES Resources/engineering-reference.json Resources/component-library-seed.json Resources/craft-stock-seed.json)
 target_link_libraries(DjehutiCAD PRIVATE DjehutiEngineeringData)
 
-# Lettering fonts: PT Sans, PT Sans Narrow, Share Tech Mono and Allerta Stencil, all under the SIL Open Font License (Resources/fonts/OFL-*.txt).
+# Lettering fonts: glyph outlines of PT Sans, PT Sans Narrow, Share Tech Mono and Allerta Stencil (SIL Open Font License, Resources/fonts/OFL-*.txt), generated from the .ttf files by tools/generate_font_outlines.py.
 juce_add_binary_data(DjehutiFontData HEADER_NAME FontData.h NAMESPACE FontData
-    SOURCES Resources/fonts/sans.ttf Resources/fonts/condensed.ttf Resources/fonts/mono.ttf Resources/fonts/stencil.ttf)
+    SOURCES Resources/fonts/outlines.json)
 target_link_libraries(DjehutiCAD PRIVATE DjehutiFontData)
 
 target_sources(DjehutiCAD PRIVATE

@@ -765,9 +765,9 @@ void CadLayoutWorkspace::syncFromDocument(bool force)
     if (current.plates.empty() && !geometry.empty())
     {
         // First use: the physical parts of the assembly become the layout; the CAD model is untouched.
+        // The default is shown but not stored: storing it would be an undoable document command, run by a timer, and any new command ends
+        // the Redo history, so every Undo of a CAD edit would lose its Redo. The first edit made here stores the layout.
         current = mfg::createFromParts(geometry, *printer());
-        juce::String saveError;
-        if (doc.setManufacturingLayout(current, saveError)) shownLayoutRevision = doc.manufacturingRevision();
     }
     else if (geometryChanged && !geometry.empty() && !current.plates.empty())
     {

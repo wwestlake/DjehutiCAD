@@ -6,8 +6,8 @@
 
 #include "DjehutiCAD.h"
 #include "FrustExecution.h"
+#include <thread>
 #include "CadDocument.h"
-#include "CadText.h"
 #include "CadEngineeringUnits.h"
 #include "CadGeometricProperties.h"
 #include "CadComponentBrowser.h"
@@ -34,7 +34,7 @@ bool runSketchUsabilityCheck(juce::var&);
 bool runCadWorkflowUiCheck(juce::var&);
 bool runSketchLineRepairCheck(juce::var&);
 namespace djehuti::cad { bool runCadSurfaceCreationCheck(juce::var&); bool runCadSurfacePhase2Check(juce::var&); }
-namespace djehuti::cad { bool runCadTextCheck(juce::var&); bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
+namespace djehuti::cad { bool runCadTextCheck(juce::var&, int); bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
 
 #include <BRepBndLib.hxx>
 #include <Poly_Triangulation.hxx>
@@ -2471,12 +2471,21 @@ public:
         }
         if (commandLine.startsWith("--cad-text-check"))
         {
-            juce::MessageManager::callAsync([this]
+            // The geometry checks run for minutes: on a worker thread, so the message thread keeps serving the main window; the
+            // interactive checks drive the workspace panel and so run on the message thread afterwards.
+            std::thread([this]
             {
-                juce::var report; const bool ok = djehuti::cad::runCadTextCheck(report);
-                juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-text-check.result.json").replaceWithText(juce::JSON::toString(report, false));
-                setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
-            });
+                juce::var geometry; const bool geometryOk = djehuti::cad::runCadTextCheck(geometry, 0);
+                juce::MessageManager::callAsync([this, geometry, geometryOk]
+                {
+                    juce::var interactive; const bool interactiveOk = djehuti::cad::runCadTextCheck(interactive, 1);
+                    juce::Array<juce::var> all; if (const auto* a = geometry["checks"].getArray()) all.addArray(*a); if (const auto* a = interactive["checks"].getArray()) all.addArray(*a);
+                    auto* root = new juce::DynamicObject(); const bool ok = geometryOk && interactiveOk;
+                    root->setProperty("ok", ok); root->setProperty("passed", (int) geometry["passed"] + (int) interactive["passed"]); root->setProperty("failed", (int) geometry["failed"] + (int) interactive["failed"]); root->setProperty("checks", all);
+                    juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-text-check.result.json").replaceWithText(juce::JSON::toString(juce::var(root), false));
+                    setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
+                });
+            }).detach();
         }
         if (commandLine.startsWith("--cad-gear-check"))
         {
@@ -2564,7 +2573,13 @@ public:
         mainWindow = std::make_unique<MainWindow>(getApplicationName());
     }
 
-    void shutdown() override { navigationCheckWindow=nullptr;mainWindow = nullptr; djehuti::cad::text::releaseFonts(); }
+    void shutdown() override
+    {
+        // Hidden first: tearing down the OpenGL views pumps messages, and a pending paint must not reach a half-destroyed window.
+        if (mainWindow != nullptr) mainWindow->setVisible(false);
+        if (navigationCheckWindow != nullptr) navigationCheckWindow->setVisible(false);
+        navigationCheckWindow=nullptr; mainWindow = nullptr;
+    }
 
     void systemRequestedQuit() override
     {

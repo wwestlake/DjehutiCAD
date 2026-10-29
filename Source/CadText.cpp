@@ -1,8 +1,6 @@
 #include "CadText.h"
 #include "FontData.h"
 
-#include <juce_graphics/juce_graphics.h>
-
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -50,22 +48,37 @@ const juce::StringArray kOperations { "extrude", "emboss", "engrave", "inlay", "
 juce::var object() { return juce::var(new juce::DynamicObject()); }
 bool numeric(const juce::var& v) { return (v.isInt() || v.isInt64() || v.isDouble()) && std::isfinite((double) v); }
 
-std::mutex fontLock;
-std::map<juce::String, juce::Typeface::Ptr> fontCache;
+struct GlyphOutline { double advance = 0.0; std::vector<std::vector<double>> contours; };   // contours: x, y, on-curve triplets in font units
+struct FontOutlines { double upm = 1000.0, cap = 700.0; std::map<int, GlyphOutline> glyphs; };
 
-juce::Typeface::Ptr typefaceFor(const juce::String& font)
+std::mutex fontLock;
+std::map<juce::String, std::shared_ptr<const FontOutlines>> fontCache;
+
+// Glyph outlines of the four bundled fonts, read once from the embedded outlines.json (tools/generate_font_outlines.py).
+std::shared_ptr<const FontOutlines> outlinesFor(const juce::String& font)
 {
-    auto& lock = fontLock; auto& cache = fontCache;
-    const std::lock_guard<std::mutex> guard(lock);
-    const auto found = cache.find(font);
-    if (found != cache.end()) return found->second;
-    const char* data = FontData::sans_ttf; int size = FontData::sans_ttfSize;
-    if (font == "condensed") { data = FontData::condensed_ttf; size = FontData::condensed_ttfSize; }
-    else if (font == "monospaced") { data = FontData::mono_ttf; size = FontData::mono_ttfSize; }
-    else if (font == "stencil") { data = FontData::stencil_ttf; size = FontData::stencil_ttfSize; }
-    auto face = juce::Typeface::createSystemTypefaceFor(data, (size_t) size);
-    cache[font] = face;
-    return face;
+    const std::lock_guard<std::mutex> guard(fontLock);
+    if (fontCache.empty())
+    {
+        const auto root = juce::JSON::parse(juce::String::fromUTF8(FontData::outlines_json, FontData::outlines_jsonSize));
+        if (auto* fonts = root.getDynamicObject())
+            for (const auto& entry : fonts->getProperties())
+            {
+                auto outlines = std::make_shared<FontOutlines>();
+                outlines->upm = (double) entry.value["upm"]; outlines->cap = (double) entry.value["cap"];
+                if (auto* glyphs = entry.value["glyphs"].getDynamicObject())
+                    for (const auto& g : glyphs->getProperties())
+                    {
+                        GlyphOutline glyph; glyph.advance = (double) g.value["a"];
+                        if (const auto* contours = g.value["c"].getArray())
+                            for (const auto& contour : *contours) { std::vector<double> flat; if (const auto* values = contour.getArray()) for (const auto& v : *values) flat.push_back((double) v); glyph.contours.push_back(std::move(flat)); }
+                        outlines->glyphs[g.name.toString().getIntValue()] = std::move(glyph);
+                    }
+                fontCache[entry.name.toString()] = outlines;
+            }
+    }
+    const auto found = fontCache.find(font);
+    return found == fontCache.end() ? nullptr : found->second;
 }
 
 struct Segment { int kind = 1; gp_Pnt2d p[3]; };   // 1 line to p[0]; 2 quadratic via p[0] to p[1]; 3 cubic via p[0], p[1] to p[2]
@@ -167,13 +180,11 @@ TopoDS_Face insetFace(const TopoDS_Face& original, double inset)
 }
 }
 
-void releaseFonts() { const std::lock_guard<std::mutex> guard(fontLock); fontCache.clear(); juce::Typeface::clearTypefaceCache(); }
-
 juce::var defaults()
 {
     auto p = object(); auto* o = p.getDynamicObject();
     o->setProperty("text", "TEXT"); o->setProperty("font", "sans"); o->setProperty("heightMm", 10.0);
-    o->setProperty("spacingPercent", 0.0); o->setProperty("lineSpacingPercent", 160.0); o->setProperty("align", "left");
+    o->setProperty("spacingPercent", 0.0); o->setProperty("lineSpacingPercent", 160.0); o->setProperty("align", "center");
     o->setProperty("operation", "extrude"); o->setProperty("depthMm", 2.0); o->setProperty("clearanceMm", 0.15);
     o->setProperty("target", ""); o->setProperty("inlayOf", "");
     auto r = object(); auto* ro = r.getDynamicObject();
@@ -230,21 +241,10 @@ bool buildLetterFaces(const juce::var& p, LetterFaces& result, juce::String& err
 {
     try
     {
-        auto typeface = typefaceFor(p["font"].toString());
-        if (typeface == nullptr) { error = "The " + p["font"].toString() + " font could not be loaded."; return false; }
-        juce::Font font(typeface);
-        font.setHeight(200.0f);
-
-        // Capital height in font units, measured from the font itself so that heightMm means what it says.
-        double capHeight = 0.0;
-        {
-            juce::GlyphArrangement probe; probe.addLineOfText(font, "H", 0.0f, 0.0f);
-            juce::Path hp; if (probe.getNumGlyphs() > 0) probe.getGlyph(0).createPath(hp);
-            capHeight = hp.getBounds().getHeight();
-            if (capHeight < 1.0) capHeight = font.getAscent();
-        }
-        const double scale = (double) p["heightMm"] / capHeight;
-        const double tracking = (double) p["spacingPercent"] / 100.0 * capHeight;
+        const auto outlines = outlinesFor(p["font"].toString());
+        if (outlines == nullptr) { error = "The " + p["font"].toString() + " font could not be loaded."; return false; }
+        const double scale = (double) p["heightMm"] / outlines->cap;
+        const double tracking = (double) p["spacingPercent"] / 100.0 * outlines->cap;   // font units
         const double pitch = (double) p["heightMm"] * (double) p["lineSpacingPercent"] / 100.0;
         const auto align = p["align"].toString();
         const auto lines = juce::StringArray::fromLines(p["text"].toString());
@@ -256,58 +256,47 @@ bool buildLetterFaces(const juce::var& p, LetterFaces& result, juce::String& err
         {
             const auto line = lines[row];
             if (line.trim().isEmpty()) continue;
-            juce::GlyphArrangement arrangement; arrangement.addLineOfText(font, line, 0.0f, 0.0f);
-            const double width = font.getStringWidthFloat(line) + tracking * juce::jmax(0, line.length() - 1);
-            const double shift = align == "center" ? -width * 0.5 : align == "right" ? -width : 0.0;
-            const double baseline = firstBaseline - row * pitch;
-            for (int g = 0; g < arrangement.getNumGlyphs(); ++g)
+            double width = 0.0; int characters = 0;
+            for (auto c = line.getCharPointer(); !c.isEmpty();)
             {
-                const auto& glyph = arrangement.getGlyph(g);
-                if (glyph.isWhitespace()) continue;
-                juce::Path path; glyph.createPath(path);
-                if (path.isEmpty()) { error = "The character '" + juce::String::charToString(glyph.getCharacter()) + "' is not available in the " + p["font"].toString() + " font."; return false; }
-                ++result.glyphs;
-                const double dx = shift + g * tracking;
-                const auto map = [&](double x, double y) { return gp_Pnt2d((x + dx) * scale, baseline - y * scale); };
-                Loop current; bool open = false; gp_Pnt2d last;
-                const auto push = [&](const Segment& s) { current.segments.push_back(s); last = endOf(s); };
-                const auto finish = [&]
+                const auto code = (int) c.getAndAdvance();
+                const auto found = outlines->glyphs.find(code);
+                if (found == outlines->glyphs.end()) { error = "The character '" + juce::String::charToString((juce::juce_wchar) code) + "' is not available in the " + p["font"].toString() + " font."; return false; }
+                width += found->second.advance; ++characters;
+            }
+            width += tracking * juce::jmax(0, characters - 1);
+            double pen = align == "center" ? -width * 0.5 : align == "right" ? -width : 0.0;
+            const double baseline = firstBaseline - row * pitch;
+            for (auto c = line.getCharPointer(); !c.isEmpty();)
+            {
+                const auto& glyph = outlines->glyphs.at((int) c.getAndAdvance());
+                const auto map = [&](double x, double y) { return gp_Pnt2d((x + pen) * scale, baseline + y * scale); };
+                if (!glyph.contours.empty()) ++result.glyphs;
+                for (const auto& flat : glyph.contours)
                 {
-                    if (!open) return;
-                    if (last.Distance(current.start) > 1e-6) { Segment s; s.kind = 1; s.p[0] = current.start; current.segments.push_back(s); }
-                    if (current.segments.size() >= 2) loops.push_back(std::move(current));
-                    current = Loop(); open = false;
-                };
-                for (juce::Path::Iterator it(path); it.next();)
-                {
-                    switch (it.elementType)
+                    // TrueType contour: quadratic curves, with an implied on-curve point between consecutive off-curve points.
+                    struct Pt { double x, y; bool on; };
+                    std::vector<Pt> pts; for (size_t i = 0; i + 2 < flat.size(); i += 3) pts.push_back({ flat[i], flat[i + 1], flat[i + 2] != 0.0 });
+                    if (pts.size() < 3) continue;
+                    int first = -1; for (size_t i = 0; i < pts.size(); ++i) if (pts[i].on) { first = (int) i; break; }
+                    Pt start { 0, 0, true }; std::vector<Pt> sequence;
+                    if (first >= 0) { start = pts[(size_t) first]; for (size_t k = 1; k < pts.size(); ++k) sequence.push_back(pts[((size_t) first + k) % pts.size()]); }
+                    else { start = { (pts.front().x + pts.back().x) * 0.5, (pts.front().y + pts.back().y) * 0.5, true }; sequence = pts; }
+                    Loop current; current.start = map(start.x, start.y); gp_Pnt2d last = current.start;
+                    const auto line_to = [&](const gp_Pnt2d& end) { if (last.Distance(end) > 1e-6) { Segment s; s.kind = 1; s.p[0] = end; current.segments.push_back(s); last = end; } };
+                    const auto quad_to = [&](const gp_Pnt2d& control, const gp_Pnt2d& end) { if (last.Distance(end) > 1e-6 || last.Distance(control) > 1e-6) { Segment s; s.kind = 2; s.p[0] = control; s.p[1] = end; current.segments.push_back(s); last = end; } };
+                    bool hasControl = false; Pt control { 0, 0, false };
+                    for (const auto& q : sequence)
                     {
-                        case juce::Path::Iterator::startNewSubPath: finish(); current.start = last = map(it.x1, it.y1); open = true; break;
-                        case juce::Path::Iterator::lineTo:
-                        {
-                            if (!open) break;
-                            const auto end = map(it.x1, it.y1);
-                            if (last.Distance(end) > 1e-6) { Segment s; s.kind = 1; s.p[0] = end; push(s); }
-                            break;
-                        }
-                        case juce::Path::Iterator::quadraticTo:
-                        {
-                            if (!open) break;
-                            const auto c = map(it.x1, it.y1), end = map(it.x2, it.y2);
-                            if (last.Distance(end) > 1e-6 || last.Distance(c) > 1e-6) { Segment s; s.kind = 2; s.p[0] = c; s.p[1] = end; push(s); }
-                            break;
-                        }
-                        case juce::Path::Iterator::cubicTo:
-                        {
-                            if (!open) break;
-                            const auto c1 = map(it.x1, it.y1), c2 = map(it.x2, it.y2), end = map(it.x3, it.y3);
-                            if (last.Distance(end) > 1e-6 || last.Distance(c1) > 1e-6 || last.Distance(c2) > 1e-6) { Segment s; s.kind = 3; s.p[0] = c1; s.p[1] = c2; s.p[2] = end; push(s); }
-                            break;
-                        }
-                        case juce::Path::Iterator::closePath: finish(); break;
+                        if (q.on) { if (hasControl) quad_to(map(control.x, control.y), map(q.x, q.y)); else line_to(map(q.x, q.y)); hasControl = false; }
+                        else if (hasControl) { const Pt mid { (control.x + q.x) * 0.5, (control.y + q.y) * 0.5, true }; quad_to(map(control.x, control.y), map(mid.x, mid.y)); control = q; }
+                        else { control = q; hasControl = true; }
                     }
+                    if (hasControl) quad_to(map(control.x, control.y), current.start); else line_to(current.start);
+                    if (last.Distance(current.start) > 1e-6) line_to(current.start);
+                    if (current.segments.size() >= 2) loops.push_back(std::move(current));
                 }
-                finish();
+                pen += glyph.advance + tracking;
             }
         }
         if (loops.empty()) { error = "The text has no printable outlines."; return false; }

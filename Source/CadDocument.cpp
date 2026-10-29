@@ -1027,6 +1027,8 @@ bool CadDocument::remove(const juce::String& id,juce::String& error)
         juce::StringArray deleting{id};
         if(targetItem->type=="surface_split")for(const auto& item:items)
             if(item.type=="surface_split_region"&&item.modeling["parent"].toString()==id)deleting.add(item.id);
+        if(targetItem->type=="text")for(const auto& item:items)   // an inlay recess takes its lettering solid with it, in the same undo step
+            if(item.type=="text"&&item.modeling["operation"].toString()=="inlay_body"&&item.modeling["inlayOf"].toString()==id)deleting.add(item.id);
         for(const auto& sketch:sketches)if(deleting.contains(sketch.supportFeature))
         {e="Cannot delete a body that supports "+(find(sketch.id)!=nullptr?find(sketch.id)->name:sketch.id)+"; delete that sketch first.";return false;}
         for(const auto& instance:mechanics.instances)if(deleting.contains(instance.featureId))

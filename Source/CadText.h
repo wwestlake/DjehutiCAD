@@ -10,7 +10,7 @@
 //   font           "sans" | "condensed" | "monospaced" | "stencil" (bundled SIL OFL fonts, see Resources/fonts)
 //   heightMm       capital-letter height
 //   spacingPercent extra tracking as a percentage of the height; lineSpacingPercent: baseline pitch, percent of the height
-//   align          "left" | "center" | "right" about the anchor point
+//   align          "left" | "center" (default) | "right" about the anchor point
 //   operation      "extrude" (standalone solid) | "emboss" (raised on the target) | "engrave" (cut into the target)
 //                  | "inlay" (recess in the target; a companion "inlay_body" feature carries the matching letter solid)
 //   depthMm        thickness / raised height / engraving depth / recess depth
@@ -20,8 +20,6 @@
 namespace djehuti::cad::text
 {
 inline bool isTextType(const juce::String& type) { return type == "text"; }
-// Releases the loaded fonts; call before the application shuts JUCE down.
-void releaseFonts();
 juce::var defaults();
 bool validate(const juce::var& parameters, juce::String& error);
 juce::String operationLabel(const juce::String& operation);
