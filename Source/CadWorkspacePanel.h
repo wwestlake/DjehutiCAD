@@ -211,6 +211,8 @@ private:
     void showError(const juce::String& error) { setMessage(error, 2); }
     void showFeatureMenu(const juce::String& id);
     void toggleVisibility(const juce::String& id);
+    juce::StringArray visibilityTargets() const;
+    bool applyVisibilityCommand(const juce::String& command);
     void deleteFeature(const juce::String& id);
     bool isSolid(const juce::String& id) const;
     juce::String featureName(const juce::String& id) const;

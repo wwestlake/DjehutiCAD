@@ -1019,6 +1019,22 @@ bool CadDocument::setDimensions(const juce::String& id,double w,double d,double 
 bool CadDocument::booleanOp(const juce::String& kind,const juce::String& first,const juce::String& second,juce::String& id,juce::String& error) { return mutate([&](juce::String& e){if((kind!="union"&&kind!="subtract"&&kind!="intersect")||find(first)==nullptr||find(second)==nullptr||first==second){e="Boolean operation requires two distinct existing features.";return false;}for(const auto* operand:{find(first),find(second)})if(operand->type=="sketch"||operand->shape.IsNull()){e=operand->name+" is not a solid body; Boolean operations need two solid bodies.";return false;}CadFeature f;f.id=newId(kind.toRawUTF8(),nextNumber++);f.name=kind.substring(0,1).toUpperCase()+kind.substring(1)+" "+juce::String(nextNumber-1);f.type=kind;f.firstOperand=first;f.secondOperand=second;for(auto& source:items)if(source.id==first||source.id==second)source.visible=false;items.push_back(f);juce::StringArray active;const auto result=evaluate(f.id,e,active);if(result.IsNull())return false;if(!TopExp_Explorer(result,TopAbs_SOLID).More()){e=f.name+" would produce no solid: the bodies do not overlap.";return false;}id=f.id;return true;},error); }
 bool CadDocument::rename(const juce::String& id,const juce::String& name,juce::String& error) { return mutate([&](juce::String& e){for(auto& f:items)if(f.id==id){if(name.trim().isEmpty()){e="Name cannot be empty.";return false;}f.name=name.trim();return true;}e="Unknown feature id: "+id;return false;},error); }
 bool CadDocument::setVisible(const juce::String& id,bool visible,juce::String& error) { return mutate([&](juce::String& e){for(auto& f:items)if(f.id==id){f.visible=visible;return true;}e="Unknown feature id: "+id;return false;},error); }
+// Visibility is display state only: no feature is suppressed and nothing is rebuilt, so hidden features stay available to every modeling operation.
+bool CadDocument::setVisibility(const juce::StringArray& ids,bool visible,juce::String& error)
+{
+    juce::StringArray changing;
+    for(const auto& id:ids){const auto* f=find(id);if(f==nullptr){error="Unknown feature id: "+id;return false;}if(f->visible!=visible)changing.addIfNotAlreadyThere(id);}
+    if(changing.isEmpty())return true;
+    return mutate([&](juce::String&){for(auto& f:items)if(changing.contains(f.id))f.visible=visible;return true;},error);
+}
+// Shows the given features and hides every other one, as a single undoable command.
+bool CadDocument::isolateFeatures(const juce::StringArray& keep,juce::String& error)
+{
+    for(const auto& id:keep)if(find(id)==nullptr){error="Unknown feature id: "+id;return false;}
+    bool differs=false;for(const auto& f:items)if(f.visible!=keep.contains(f.id))differs=true;
+    if(!differs)return true;
+    return mutate([&](juce::String&){for(auto& f:items)f.visible=keep.contains(f.id);return true;},error);
+}
 bool CadDocument::remove(const juce::String& id,juce::String& error)
 {
     return mutate([&](juce::String& e)

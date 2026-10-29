@@ -61,6 +61,8 @@ public:
         quality.addItem("Fine - surface 0.01 mm, angle 5 deg", 2);
         quality.addItem("Custom", 3);
         quality.addItem("Low - surface 0.2 mm, angle 28 deg (draft)", 4);
+        quality.addItem("High detail - surface 0.005 mm, angle 3 deg (rendering, normal-map baking)", 5);
+        quality.addItem("Game resolution - low polygon, 4% of feature size, angle 25 deg", 6);
         quality.setSelectedId(1, juce::dontSendNotification);
         unitsBox.addItem("Millimetres (mm)", 1); unitsBox.addItem("Centimetres (cm)", 2); unitsBox.addItem("Metres (m)", 3); unitsBox.addItem("Inches (in)", 4);
         unitsBox.setSelectedId(1, juce::dontSendNotification); unitsBox.onChange = [this] { refreshSummary(); };
@@ -69,6 +71,10 @@ public:
         addAndMakeVisible(unitsBox); addAndMakeVisible(upBox);
         quality.onChange = [this] { qualityChanged(); };
         addAndMakeVisible(quality);
+        relativeToggle.setColour(juce::ToggleButton::textColourId, kText); relativeToggle.setTooltip("Custom only: read the surface tolerance as a fraction of each feature's own size instead of millimetres, so a small and a large part get proportionate meshes.");
+        relativeToggle.onClick = [this] { qualityChanged(); }; addAndMakeVisible(relativeToggle);
+        countButton.setTooltip("Mesh the chosen parts at this quality without writing a file, and report the triangle count and accuracy."); countButton.onClick = [this] { countTriangles(); }; addAndMakeVisible(countButton);
+        countLabel.setColour(juce::Label::textColourId, kDim); addAndMakeVisible(countLabel);
         for (auto* e : { &chordal, &angular }) { e->setInputRestrictions(8, "0123456789."); e->onTextChange = [this] { refreshSummary(); }; addAndMakeVisible(*e); }
         // Bambu Studio / OrcaSlicer filament metadata (3MF only). Slot numbers are the user's; nothing is guessed.
         bambuToggle.setToggleState(true, juce::dontSendNotification);
@@ -119,7 +125,7 @@ public:
         bar.setVisible(false);
         qualityChanged();
         formatChanged();
-        setSize(620, 740);
+        setSize(620, 774);
     }
 
     ~ExportDialog() override { stopTimer(); job.reset(); }
@@ -145,6 +151,8 @@ public:
         auto tolerances = area.removeFromTop(26).withTrimmedLeft(110); area.removeFromTop(8);
         chordal.setBounds(tolerances.removeFromLeft(60)); chordalUnit.setBounds(tolerances.removeFromLeft(150));
         angular.setBounds(tolerances.removeFromLeft(60)); angularUnit.setBounds(tolerances);
+        auto counting = area.removeFromTop(26).withTrimmedLeft(110); area.removeFromTop(4);
+        relativeToggle.setBounds(counting.removeFromLeft(90)); countButton.setBounds(counting.removeFromLeft(110)); counting.removeFromLeft(8); countLabel.setBounds(counting);
         auto bambu = area.removeFromTop(24).withTrimmedLeft(110); area.removeFromTop(4);
         bambuToggle.setBounds(bambu);
         filamentMap.setBounds(row(filamentLabel, 26));
@@ -194,7 +202,7 @@ private:
         s.bambuCompatibility = bambuToggle.getToggleState();
         filamentError = {};
         if (s.format == CadExportFormat::threeMF && s.bambuCompatibility && !exporting::parseFilamentMap(filamentMap.getText(), s.filamentMap, filamentError)) s.filamentMap.clear();
-        if (quality.getSelectedId() == 3) { s.quality.chordalMm = number(chordal); s.quality.angularDeg = number(angular); }
+        if (quality.getSelectedId() == 3) { s.quality.chordalMm = number(chordal); s.quality.angularDeg = number(angular); s.quality.relative = relativeToggle.getToggleState(); }
         return s;
     }
 
@@ -207,7 +215,7 @@ private:
         if (!names.isEmpty()) filamentMap.setTextToShowWhenEmpty(names.joinIntoString(" = ?;  ") + " = ?   (slot number in your slicer project)", kDim);
     }
 
-    juce::String qualityKey() const { return quality.getSelectedId() == 2 ? "fine" : quality.getSelectedId() == 3 ? "custom" : quality.getSelectedId() == 4 ? "low" : "standard"; }
+    juce::String qualityKey() const { return quality.getSelectedId() == 2 ? "fine" : quality.getSelectedId() == 3 ? "custom" : quality.getSelectedId() == 4 ? "low" : quality.getSelectedId() == 5 ? "detail" : quality.getSelectedId() == 6 ? "game" : "standard"; }
 
     void formatChanged()
     {
@@ -218,7 +226,7 @@ private:
         if (gltf) { unitsBox.setSelectedId(3, juce::dontSendNotification); upBox.setSelectedId(2, juce::dontSendNotification); }
         else if (f == CadExportFormat::threeMF || f == CadExportFormat::step) upBox.setSelectedId(1, juce::dontSendNotification);
         updateFileControls();
-        for (juce::Component* c : { (juce::Component*) &quality, (juce::Component*) &qualityLabel, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &chordalUnit, (juce::Component*) &angularUnit }) c->setVisible(mesh);
+        for (juce::Component* c : { (juce::Component*) &quality, (juce::Component*) &qualityLabel, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &chordalUnit, (juce::Component*) &angularUnit, (juce::Component*) &relativeToggle, (juce::Component*) &countButton, (juce::Component*) &countLabel }) c->setVisible(mesh);
         const bool threeMF = f == CadExportFormat::threeMF;
         for (juce::Component* c : { (juce::Component*) &bambuToggle, (juce::Component*) &filamentLabel }) c->setVisible(threeMF);
         filamentMap.setVisible(threeMF && bambuToggle.getToggleState());
@@ -250,8 +258,11 @@ private:
             CadMeshQuality q; juce::String ignored;
             exporting::qualityPreset(qualityKey(), q, ignored);
             chordal.setText(juce::String(q.chordalMm), juce::dontSendNotification); angular.setText(juce::String(q.angularDeg), juce::dontSendNotification);
+            relativeToggle.setToggleState(q.relative, juce::dontSendNotification);
         }
-        chordal.setEnabled(custom); angular.setEnabled(custom);
+        chordal.setEnabled(custom); angular.setEnabled(custom); relativeToggle.setEnabled(custom);
+        chordalUnit.setText(relativeToggle.getToggleState() ? "of feature size (chordal)" : "mm surface (chordal)", juce::dontSendNotification);
+        countLabel.setText({}, juce::dontSendNotification);   // the counts belong to the settings they were measured at
         refreshSummary();
     }
 
@@ -269,6 +280,52 @@ private:
                         + " x " + juce::String(preview.max[2] - preview.min[2], 2) + " mm (X x Y x Z).", juce::dontSendNotification);
         status.setText({}, juce::dontSendNotification);
         exportButton.setEnabled(true);
+    }
+
+    static juce::String describe(const CadMeshReport& report)
+    {
+        const auto& level = report.levels.front(); double worst = 0.0;
+        for (const auto& part : level.parts) worst = std::max(worst, part.volumeErrorPercent);
+        return juce::String(level.triangles) + " triangles, " + juce::String(worst, 2) + "% volume error";
+    }
+
+public:
+    // Chooses a quality, measures it now (no worker thread) and returns the dialog as an image.
+    juce::Image render(const juce::String& qualityKey)
+    {
+        const int id = qualityKey == "fine" ? 2 : qualityKey == "low" ? 4 : qualityKey == "detail" ? 5 : qualityKey == "game" ? 6 : 1;
+        quality.setSelectedId(id, juce::dontSendNotification); qualityChanged();
+        auto s = settings(); CadExportPlan plan; juce::String error;
+        if (!service->planExport(s, plan, error)) return {};
+        const auto report = exporting::measureMesh(plan, { s.quality });
+        if (!report.ok) return {};
+        countLabel.setText(describe(report), juce::dontSendNotification);
+        resized();
+        juce::Image image(juce::Image::RGB, getWidth(), getHeight(), true);
+        juce::Graphics g(image); g.fillAll(kBackground); paintEntireComponent(g, false);
+        return image;
+    }
+
+private:
+    // Meshes the checked parts at the chosen quality on a worker thread (plans on this thread, from copies of the geometry) and reports the sizes.
+    void countTriangles()
+    {
+        if (job != nullptr || counting) return;
+        auto s = settings(); juce::String error; CadExportPlan plan;
+        if (!exporting::validateQuality(s.quality, error) || !service->planExport(s, plan, error)) { countLabel.setText(error, juce::dontSendNotification); return; }
+        counting = true; countButton.setEnabled(false); countLabel.setText("Meshing...", juce::dontSendNotification);
+        auto shared = std::make_shared<CadExportPlan>(std::move(plan)); const auto quality = s.quality;
+        juce::Thread::launch([safe = juce::Component::SafePointer<ExportDialog>(this), shared, quality]
+        {
+            const auto report = exporting::measureMesh(*shared, { quality });
+            juce::MessageManager::callAsync([safe, report]
+            {
+                if (safe == nullptr) return;
+                safe->counting = false; safe->countButton.setEnabled(true);
+                if (!report.ok) { safe->countLabel.setText(report.error, juce::dontSendNotification); return; }
+                safe->countLabel.setText(describe(report), juce::dontSendNotification);
+            });
+        });
     }
 
     void choose(bool thenExport)
@@ -364,6 +421,10 @@ private:
                 qualityLabel { {}, "Mesh quality" }, fileUnitsLabel { {}, "Units / axes" }, outputLabel { {}, "Output" }, summary, placementNote, formatNote, status, chordalUnit, angularUnit;
     juce::ComboBox format, quality, unitsBox, upBox;
     juce::TextEditor chordal, angular, path, filamentMap;
+    juce::ToggleButton relativeToggle { "Relative" };
+    juce::TextButton countButton { "Count triangles" };
+    juce::Label countLabel;
+    bool counting = false;
     juce::ToggleButton bambuToggle { "Bambu Studio / OrcaSlicer compatibility (filament numbers per object)" };
     juce::Label filamentLabel { {}, "Filaments" };
     mutable juce::String filamentError;
@@ -390,4 +451,14 @@ void showCadExportDialog(std::shared_ptr<djehuti::cad::CadCommandService> servic
     options.useNativeTitleBar = true;
     options.resizable = false;
     options.launchAsync();
+}
+
+bool renderCadExportDialog(std::shared_ptr<djehuti::cad::CadCommandService> service, const juce::String& qualityKey, const juce::File& png)
+{
+    if (service == nullptr) return false;
+    ExportDialog dialog(std::move(service), {});
+    const auto image = dialog.render(qualityKey);
+    if (!image.isValid()) return false;
+    png.deleteFile(); juce::FileOutputStream out(png);
+    return out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out);
 }

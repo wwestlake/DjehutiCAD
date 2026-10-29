@@ -114,6 +114,7 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadText.h
     Source/CadText.cpp
     Source/CadTextChecks.cpp
+    Source/CadMeshChecks.cpp
     Source/CadModelingChecks.cpp
     Source/CadTSlot.h
     Source/CadTSlot.cpp

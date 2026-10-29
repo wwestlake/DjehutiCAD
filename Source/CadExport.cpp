@@ -3,6 +3,7 @@
 #include "CadExportMesh.h"
 
 #include <BRepBndLib.hxx>
+#include <BRepTools.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
@@ -293,17 +294,25 @@ bool effectiveYUp(const CadExportSettings& settings)
 bool qualityPreset(const juce::String& name, CadMeshQuality& quality, juce::String& error)
 {
     const auto key = name.trim().toLowerCase();
-    if (key.isEmpty() || key == "standard" || key == "medium") quality = { key == "medium" ? "medium" : "standard", 0.05, 15.0 };
-    else if (key == "low" || key == "coarse") quality = { "low", 0.2, 28.0 };
-    else if (key == "fine" || key == "high") quality = { key == "high" ? "high" : "fine", 0.01, 5.0 };
+    if (key.isEmpty() || key == "standard" || key == "medium") quality = { key == "medium" ? "medium" : "standard", 0.05, 15.0, false };
+    else if (key == "low" || key == "coarse") quality = { "low", 0.2, 28.0, false };
+    else if (key == "fine" || key == "high") quality = { key == "high" ? "high" : "fine", 0.01, 5.0, false };
+    // High detail: for rendering and as the source of normal-map baking. Game resolution: a lower-polygon mesh sized to each feature.
+    else if (key == "detail" || key == "high-detail" || key == "high_detail") quality = { "detail", 0.005, 3.0, false };
+    else if (key == "game" || key == "game-resolution" || key == "game_resolution") quality = { "game", 0.04, 25.0, true };
     else if (key == "custom") quality.preset = "custom";
-    else { error = "Unknown mesh quality \"" + name + "\"; use low, medium, high, standard, fine or custom."; return false; }
+    else { error = "Unknown mesh quality \"" + name + "\"; use game, low, medium, standard, fine, high, detail or custom."; return false; }
     return true;
 }
 
 bool validateQuality(const CadMeshQuality& quality, juce::String& error)
 {
-    if (!std::isfinite(quality.chordalMm) || quality.chordalMm < 0.001 || quality.chordalMm > 1.0)
+    if (quality.relative)
+    {
+        if (!std::isfinite(quality.chordalMm) || quality.chordalMm < 0.001 || quality.chordalMm > 0.5)
+        { error = "A relative surface tolerance must be between 0.001 and 0.5 (a fraction of the feature size)."; return false; }
+    }
+    else if (!std::isfinite(quality.chordalMm) || quality.chordalMm < 0.001 || quality.chordalMm > 1.0)
     { error = "Surface (chordal) tolerance must be between 0.001 and 1 mm."; return false; }
     if (!std::isfinite(quality.angularDeg) || quality.angularDeg < 0.5 || quality.angularDeg > 45.0)
     { error = "Angular tolerance must be between 0.5 and 45 degrees."; return false; }
@@ -370,6 +379,7 @@ bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::
     {
         settings.quality.chordalMm = args.getProperty("chordal_mm", juce::var()).isVoid() ? std::nan("") : (double) args.getProperty("chordal_mm", 0.0);
         settings.quality.angularDeg = args.getProperty("angular_deg", juce::var()).isVoid() ? std::nan("") : (double) args.getProperty("angular_deg", 0.0);
+        settings.quality.relative = (bool) args.getProperty("relative", false);
     }
     settings.overwrite = (bool) args.getProperty("overwrite", false);
     if (!parseUnit(args.getProperty("units", "mm").toString(), settings.units)) { error = "units must be mm, cm, m or in."; return false; }
@@ -547,6 +557,7 @@ juce::var djehuti::cad::CadExportResult::toVar(const CadExportPlan& plan) const
     {
         auto q = std::make_unique<juce::DynamicObject>();
         q->setProperty("preset", plan.settings.quality.preset); q->setProperty("chordal_mm", plan.settings.quality.chordalMm); q->setProperty("angular_deg", plan.settings.quality.angularDeg);
+        q->setProperty("relative", plan.settings.quality.relative);
         root->setProperty("quality", juce::var(q.release()));
     }
     juce::Array<juce::var> fileList; for (const auto& f : files) fileList.add(f);
@@ -565,6 +576,37 @@ juce::var djehuti::cad::CadExportResult::toVar(const CadExportPlan& plan) const
     }
     root->setProperty("parts", partList);
     if (!warnings.isEmpty()) { juce::Array<juce::var> w; for (const auto& s : warnings) w.add(s); root->setProperty("warnings", w); }
+    return juce::var(root.release());
+}
+
+juce::var djehuti::cad::CadMeshReport::toVar() const
+{
+    auto root = std::make_unique<juce::DynamicObject>();
+    root->setProperty("ok", ok);
+    if (error.isNotEmpty()) root->setProperty("error", error);
+    juce::Array<juce::var> list;
+    for (size_t i = 0; i < levels.size(); ++i)
+    {
+        const auto& level = levels[i];
+        auto o = std::make_unique<juce::DynamicObject>();
+        o->setProperty("preset", level.quality.preset); o->setProperty("chordal_mm", level.quality.chordalMm); o->setProperty("angular_deg", level.quality.angularDeg); o->setProperty("relative", level.quality.relative);
+        o->setProperty("triangles", level.triangles); o->setProperty("vertices", level.vertices); o->setProperty("milliseconds", level.milliseconds);
+        if (i > 0 && levels.front().triangles > 0) o->setProperty("triangles_vs_first_percent", 100.0 * level.triangles / levels.front().triangles);
+        juce::Array<juce::var> parts;
+        for (const auto& p : level.parts)
+        {
+            auto po = std::make_unique<juce::DynamicObject>();
+            po->setProperty("id", p.id); po->setProperty("name", p.name); po->setProperty("solids", p.solids);
+            po->setProperty("triangles", p.triangles); po->setProperty("vertices", p.vertices);
+            po->setProperty("volume_mm3", p.exactVolume); po->setProperty("mesh_volume_mm3", p.meshVolume); po->setProperty("volume_error_percent", p.volumeErrorPercent);
+            po->setProperty("bounds_error_mm", p.boundsErrorMm);
+            juce::Array<juce::var> size; for (double s : p.size) size.add(s); po->setProperty("size_mm", size);
+            parts.add(juce::var(po.release()));
+        }
+        o->setProperty("parts", parts);
+        list.add(juce::var(o.release()));
+    }
+    root->setProperty("levels", list);
     return juce::var(root.release());
 }
 
@@ -612,7 +654,7 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
         IMeshTools_Parameters parameters;
         parameters.Deflection = plan.settings.quality.chordalMm;
         parameters.Angle = juce::degreesToRadians(plan.settings.quality.angularDeg);
-        parameters.Relative = Standard_False;
+        parameters.Relative = plan.settings.quality.relative ? Standard_True : Standard_False;
         parameters.InParallel = Standard_False;
         BRepMesh_IncrementalMesh mesher(source.shape, parameters, indicator->Start());
         if (cancelled) return fail({});
@@ -932,4 +974,102 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
     report(1.0, "Done");
     return result;
 }
+
+bool meshLevelsFromJson(const juce::var& args, std::vector<CadMeshQuality>& levels, juce::String& error)
+{
+    levels.clear();
+    const auto parse = [&](const juce::var& spec) -> bool
+    {
+        CadMeshQuality quality;
+        if (spec.isString()) { if (!qualityPreset(spec.toString(), quality, error)) return false; }
+        else if (spec.isObject())
+        {
+            if (!qualityPreset(spec.getProperty("quality", "standard").toString(), quality, error)) return false;
+            if (quality.preset == "custom")
+            {
+                quality.chordalMm = spec.getProperty("chordal_mm", juce::var()).isVoid() ? std::nan("") : (double) spec.getProperty("chordal_mm", 0.0);
+                quality.angularDeg = spec.getProperty("angular_deg", juce::var()).isVoid() ? std::nan("") : (double) spec.getProperty("angular_deg", 0.0);
+                quality.relative = (bool) spec.getProperty("relative", false);
+            }
+        }
+        else { error = "Each mesh level is a preset name or an object."; return false; }
+        if (!validateQuality(quality, error)) return false;
+        levels.push_back(quality); return true;
+    };
+    if (const auto* list = args.getProperty("levels", juce::var()).getArray())
+    {
+        if (list->isEmpty() || list->size() > 8) { error = "Give one to eight mesh levels."; return false; }
+        for (const auto& spec : *list) if (!parse(spec)) return false;
+        return true;
+    }
+    return parse(args);
+}
+
+CadMeshReport measureMesh(const CadExportPlan& plan, const std::vector<CadMeshQuality>& levels, const std::function<bool(double, const juce::String&)>& progress)
+{
+    CadMeshReport report;
+    if (plan.sources.empty()) { report.error = "There is nothing to mesh."; return report; }
+    const double total = (double) (levels.size() * plan.sources.size());
+    double done = 0.0;
+    for (const auto& quality : levels)
+    {
+        CadMeshLevelReport level; level.quality = quality;
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        for (const auto& source : plan.sources)
+        {
+            if (progress && !progress(done++ / total, "Meshing " + source.name)) { report.error = "Cancelled."; return report; }
+            CadMeshPartReport part; part.id = source.id; part.name = source.name;
+            try
+            {
+                for (TopExp_Explorer ex(source.shape, TopAbs_SOLID); ex.More(); ex.Next()) ++part.solids;
+                if (part.solids == 0) { report.error = source.name + " contains no closed solid."; return report; }
+                BRepTools::Clean(source.shape);   // a copy: drop any earlier triangulation so every level meshes from the exact geometry
+                IMeshTools_Parameters parameters;
+                parameters.Deflection = quality.chordalMm; parameters.Angle = juce::degreesToRadians(quality.angularDeg);
+                parameters.Relative = quality.relative ? Standard_True : Standard_False; parameters.InParallel = Standard_False;
+                BRepMesh_IncrementalMesh mesher(source.shape, parameters);
+                if (!mesher.IsDone()) { report.error = source.name + ": OCCT could not mesh the solid."; return report; }
+                MeshData mesh; juce::String meshError;
+                if (!extractMesh(source.shape, mesh, meshError)) { report.error = source.name + ": " + meshError + "."; return report; }
+                part.triangles = (int) mesh.triangles.size(); part.vertices = (int) mesh.points.size();
+                GProp_GProps props; BRepGProp::VolumeProperties(source.shape, props); part.exactVolume = props.Mass();
+                part.meshVolume = signedVolume(mesh);
+                part.volumeErrorPercent = part.exactVolume > 0.0 ? 100.0 * std::abs(part.meshVolume - part.exactVolume) / part.exactVolume : 0.0;
+                double lo[3] { 1e300, 1e300, 1e300 }, hi[3] { -1e300, -1e300, -1e300 };
+                for (const auto& point : mesh.points) { const double c[3] { point.X(), point.Y(), point.Z() }; for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], c[k]); hi[k] = std::max(hi[k], c[k]); } }
+                Bnd_Box exact; BRepBndLib::AddOptimal(source.shape, exact, false, false);
+                double e0[3], e1[3]; exact.Get(e0[0], e0[1], e0[2], e1[0], e1[1], e1[2]);
+                for (int k = 0; k < 3; ++k) { part.size[k] = e1[k] - e0[k]; part.boundsErrorMm = std::max({ part.boundsErrorMm, std::abs(lo[k] - e0[k]), std::abs(hi[k] - e1[k]) }); }
+            }
+            catch (const Standard_Failure& failure) { report.error = source.name + ": " + juce::String(failure.GetMessageString()); return report; }
+            level.triangles += part.triangles; level.vertices += part.vertices;
+            level.parts.push_back(std::move(part));
+        }
+        level.milliseconds = juce::Time::getMillisecondCounterHiRes() - started;
+        report.levels.push_back(std::move(level));
+    }
+    report.ok = true;
+    return report;
+}
+}
+
+// cad_mesh: triangle counts and accuracy of the model's parts at one or several mesh quality levels. Reads the document, writes nothing.
+juce::var djehuti::cad::CadCommandService::meshCommand(const juce::var& args)
+{
+    using namespace exporting;
+    const auto fail = [](const juce::String& e) { auto* o = new juce::DynamicObject(); o->setProperty("ok", false); o->setProperty("error", e); return juce::var(o); };
+    juce::String error; std::vector<CadMeshQuality> levels;
+    if (!meshLevelsFromJson(args, levels, error)) return fail(error);
+    CadExportSettings settings; settings.format = CadExportFormat::stl;
+    const auto parts = args.getProperty("parts", juce::var());
+    if (const auto* list = parts.getArray()) for (const auto& p : *list) settings.partIds.addIfNotAlreadyThere(p.toString().trim());
+    else settings.partIds.addTokens(parts.toString(), ",", "\"");
+    settings.partIds.trim(); settings.partIds.removeEmptyStrings();
+    CadExportPlan plan;
+    if (!planExport(settings, plan, error)) return fail(error);
+    const auto report = measureMesh(plan, levels);
+    auto result = report.toVar();
+    result.getDynamicObject()->setProperty("scope", plan.scope);
+    result.getDynamicObject()->setProperty("note", "Meshes are derived from the exact solids on copies; the document and its parametric features are unchanged.");
+    return result;
 }

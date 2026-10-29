@@ -26,8 +26,11 @@ enum class CadExportUnit { millimetre, centimetre, metre, inch };
 // angularDeg is the largest angle between neighbouring facet normals along a curve.
 struct CadMeshQuality
 {
-    juce::String preset = "standard";   // "standard", "fine", "low", "medium", "high" or "custom"
+    juce::String preset = "standard";   // "standard", "fine", "low", "medium", "high", "detail", "game" or "custom"
     double chordalMm = 0.05, angularDeg = 15.0;
+    // false: chordalMm is a distance in millimetres. true: it is a fraction of each edge's or face's own size (OCCT relative deflection), so the
+    // same setting gives a proportionate mesh on a small and on a large part; the preset "game" uses it.
+    bool relative = false;
 };
 
 // A slicer filament slot chosen by the user for one document material: the 1-based position in the slicer project's
@@ -105,6 +108,30 @@ struct CadExportPartReport
     juce::StringArray warnings;
 };
 
+// Mesh sizes at one or several quality settings, from the same authoritative geometry. Measured on copies: the document is never changed.
+struct CadMeshPartReport
+{
+    juce::String id, name;
+    int solids = 0, triangles = 0, vertices = 0;
+    double exactVolume = 0.0, meshVolume = 0.0, volumeErrorPercent = 0.0;
+    double boundsErrorMm = 0.0;   // largest difference between the mesh's bounding box and the exact solid's, per side
+    double size[3] {};
+};
+struct CadMeshLevelReport
+{
+    CadMeshQuality quality;
+    std::vector<CadMeshPartReport> parts;
+    int triangles = 0, vertices = 0;
+    double milliseconds = 0.0;
+};
+struct CadMeshReport
+{
+    bool ok = false;
+    juce::String error;
+    std::vector<CadMeshLevelReport> levels;
+    juce::var toVar() const;
+};
+
 struct CadExportResult
 {
     bool ok = false, cancelled = false;
@@ -132,6 +159,11 @@ bool qualityPreset(const juce::String& name, CadMeshQuality& quality, juce::Stri
 // "PETG - Standard = 1; TPU 95A = 2 external": material name = slot [external], separated by ';' or new lines.
 bool parseFilamentMap(const juce::String& text, std::map<juce::String, CadFilamentSlot>& map, juce::String& error);
 bool validateQuality(const CadMeshQuality& quality, juce::String& error);
+// Quality levels from tool arguments: "levels": ["game", "detail", { quality: "custom", chordal_mm, angular_deg, relative }], or one level from
+// top-level quality / chordal_mm / angular_deg / relative. At most eight levels.
+bool meshLevelsFromJson(const juce::var& args, std::vector<CadMeshQuality>& levels, juce::String& error);
+// Any thread, on the plan's geometry copies. Meshes every source body at each level and reports triangle counts and accuracy. Writes nothing.
+CadMeshReport measureMesh(const CadExportPlan& plan, const std::vector<CadMeshQuality>& levels, const std::function<bool(double, const juce::String&)>& progress = {});
 // Arguments shared by the agent tool, FRust and nodes:
 // { format, path, parts: [ids] or "a,b", quality: low|standard|fine|custom, chordal_mm, angular_deg, units: mm|cm|m|in,
 //   up_axis: "z"|"y", overwrite, bambu: true|false (3MF, default true),

@@ -198,6 +198,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
             return juce::JSON::toString(safeThis->cadWorkspace->checkInterference(pose == "reference")).toStdString();
         }
         if (name == "cad_export") return runExportCommand(safeThis, arguments);
+        if (name == "cad_mesh") return juce::JSON::toString(safeThis->cadService->meshCommand(parsedArgs), false, 17).toStdString();
         if (name == "cad_list_faces" || name == "cad_create_face_sketch") return runFaceCommand(safeThis, name, arguments);
         if (name == "cad_component" || name == "cad_fixture" || name == "cad_catalog" || name == "cad_stock" || name.rfind("cad_material_", 0) == 0 || name.rfind("cad_analysis_", 0) == 0) return runEngineeringCommand(safeThis, name, arguments);
         if (const auto ik = ikCommandForTool(name); ik.isNotEmpty()) return runIkCommand(safeThis, ik, arguments);

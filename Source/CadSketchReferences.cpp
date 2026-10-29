@@ -264,7 +264,18 @@ void SketchReferenceScene::paint(juce::Graphics& g,const juce::AffineTransform& 
 }
 juce::Rectangle<double> SketchReferenceScene::referenceBounds() const
 {
-    juce::Rectangle<double> bounds;bool found=false;eachCurve([&](const Curve& c){if(c.reference){buildPath(c,1);const auto next=c.path.getBounds().toDouble();bounds=found?bounds.getUnion(next):next;found=true;}});return bounds;
+    // Extents of every reference curve, solid edges included. Built from minima and maxima: a straight horizontal or vertical edge has an
+    // empty JUCE rectangle, and getUnion() ignores empty rectangles, which would leave only the first such edge in the result.
+    double minX=0,minY=0,maxX=0,maxY=0;bool found=false;
+    eachCurve([&](const Curve& c)
+    {
+        if(!(c.reference||c.solid))return;
+        const auto& r=c.bounds;
+        if(!found){minX=r.getX();minY=r.getY();maxX=r.getRight();maxY=r.getBottom();found=true;}
+        else{minX=std::min(minX,r.getX());minY=std::min(minY,r.getY());maxX=std::max(maxX,r.getRight());maxY=std::max(maxY,r.getBottom());}
+    });
+    if(!found)return {};
+    return juce::Rectangle<double>::leftTopRightBottom(minX-0.001,minY-0.001,maxX+0.001,maxY+0.001);   // never empty while a reference exists
 }
 juce::var SketchReferenceScene::state() const
 {int curveCount=0,pointCount=0,sectionCount=0;eachCurve([&](const Curve& c){++curveCount;if(c.section)++sectionCount;});eachPoint([&](const Point&){++pointCount;});juce::StringArray shown;for(const auto& s:solids)shown.add(s->ghost.source);

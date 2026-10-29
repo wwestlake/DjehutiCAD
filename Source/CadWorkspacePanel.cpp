@@ -444,6 +444,25 @@ public:
         scale = juce::jlimit(0.05, 400.0, 0.75 * std::max(1, std::min(getWidth(), getHeight())) / span);
         repaint();
     }
+    // A new sketch is framed on its (empty) content, so references chosen afterwards can lie outside the view. When none of them is in view,
+    // frame the content again with them included, exactly as reopening the sketch does; a view that already shows some is left alone.
+    bool referencesInView() const
+    {
+        ensureReferences(); const auto b = referenceScene.referenceBounds();
+        if (b.isEmpty() || getWidth() <= 0 || scale <= 0.0) return false;
+        const double halfW = getWidth() / scale * 0.5, halfH = getHeight() / scale * 0.5;
+        return juce::Rectangle<double>(centre.x - halfW, centre.y - halfH, 2.0 * halfW, 2.0 * halfH).intersects(b.expanded(0.01));   // a single line has no area
+    }
+    juce::String viewDescription() const
+    {
+        ensureReferences(); const auto b = referenceScene.referenceBounds();
+        return "canvas " + juce::String(getWidth()) + "x" + juce::String(getHeight()) + ", centre " + juce::String(centre.x, 1) + "," + juce::String(centre.y, 1) + ", scale " + juce::String(scale, 3) + ", reference bounds " + b.toString();
+    }
+    void revealReferences()
+    {
+        ensureReferences(); if (referenceScene.referenceBounds().isEmpty() || getWidth() <= 0) return;
+        if (!referencesInView()) fitToContent();
+    }
     void resized() override { if (needsFit && getWidth() > 0) fitToContent(); }
 
     void paint(juce::Graphics& g) override
@@ -922,7 +941,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
             { "Surfaces", { E{86,"Planar Surface...",!sketching},E{87,"Extruded Surface...",!sketching},E{88,"Revolved Surface...",!sketching},E{89,"Ruled Surface...",!sketching},E{90,"Trim Surface...",!sketching},E{91,"Extend Surface...",!sketching},E{92,"Split Surface...",!sketching},E{93,"Sew Surfaces...",!sketching},E{94,"Create Solid from Shell...",!sketching},E{95,"Thicken Surface...",!sketching},E{96,"Offset Surface...",!sketching},E{97,"Hollow Solid...",!sketching} } },
             { "Sketch", { E{11,"Select",sketching}, E{12,"Line",sketching}, E{13,"Rectangle",sketching}, E{14,"Circle",sketching}, E{35,"Curve",sketching}, E{15,"Constrain...",sketching}, E{16,"Fit sketch",sketching}, E{17,"Finish sketch",sketching}, E{53,"Delete selected entities",sketching&&sketchEntityId.isNotEmpty()} } },
             { "Assembly", { E{18,"Instance...",!sketching}, E{19,"Joint...",!sketching}, E{20,"Coupling...",!sketching}, E{21,"Motion link..."}, E{22,"Inverse kinematics...",!sketching}, E{26,"Check interference",!sketching}, E{27,"Clear interference",interferenceActive} } },
-            { "View", { E{23,"Fit all"}, E{24,"Reset camera"}, E{25,"3D Views"}, E{63,"Focus Selected (Shift+F)",!sketching}, E{64,"Fly Mode (Ctrl+Shift+F)",!sketching,modelView.isFlyMode()}, E{65,"Set Orbit Point...",!sketching}, E{70,"Front view",!sketching}, E{71,"Back view",!sketching}, E{72,"Left view",!sketching}, E{73,"Right view",!sketching}, E{74,"Top view",!sketching}, E{75,"Bottom view",!sketching}, E{76,"Isometric view",!sketching}, E{66,"Show All Sketches"}, E{67,"Hide All Sketches"}, E{61,"Selection toolbox",true,sketching?selectionPalette->isVisible():modelSelectionPalette->isVisible()}, E{62,"Dock Selection toolbox",true,sketching?selectionPalette->isDocked():modelSelectionPalette->isDocked()}, E{54,"Sketch toolbox",true,sketchPalette->wanted()}, E{55,"Dock sketch toolbox",sketching,sketchPalette->isDocked()}, E{56,"Modify toolbar",true,modifyPalette->visiblePreference()}, E{57,"Dock Modify toolbar",!sketching,modifyPalette->isDocked()}, E{58,"Snap toolbar",true,snapPalette->visiblePreference()}, E{59,"Dock Snap toolbar",true,snapPalette->isDocked()}, E{60,"Reference geometry...",sketching}, E{30,"Floor grid",true,modelView.guideEnabled("floor")}, E{31,"World planes",true,modelView.guideEnabled("world")}, E{32,"Selected local planes",true,modelView.guideEnabled("local")}, E{33,"Joint frames and limits",true,modelView.guideEnabled("joints")} } }
+            { "View", { E{23,"Fit all"}, E{24,"Reset camera"}, E{25,"3D Views"}, E{63,"Focus Selected (Shift+F)",!sketching}, E{64,"Fly Mode (Ctrl+Shift+F)",!sketching,modelView.isFlyMode()}, E{65,"Set Orbit Point...",!sketching}, E{70,"Front view",!sketching}, E{71,"Back view",!sketching}, E{72,"Left view",!sketching}, E{73,"Right view",!sketching}, E{74,"Top view",!sketching}, E{75,"Bottom view",!sketching}, E{76,"Isometric view",!sketching}, E{66,"Show All Sketches"}, E{67,"Hide All Sketches"}, E{176,"Hide Selected (H)",!sketching}, E{177,"Show Selected",!sketching}, E{178,"Isolate Selected (hide the rest)",!sketching}, E{179,"Show All Objects",!sketching}, E{61,"Selection toolbox",true,sketching?selectionPalette->isVisible():modelSelectionPalette->isVisible()}, E{62,"Dock Selection toolbox",true,sketching?selectionPalette->isDocked():modelSelectionPalette->isDocked()}, E{54,"Sketch toolbox",true,sketchPalette->wanted()}, E{55,"Dock sketch toolbox",sketching,sketchPalette->isDocked()}, E{56,"Modify toolbar",true,modifyPalette->visiblePreference()}, E{57,"Dock Modify toolbar",!sketching,modifyPalette->isDocked()}, E{58,"Snap toolbar",true,snapPalette->visiblePreference()}, E{59,"Dock Snap toolbar",true,snapPalette->isDocked()}, E{60,"Reference geometry...",sketching}, E{30,"Floor grid",true,modelView.guideEnabled("floor")}, E{31,"World planes",true,modelView.guideEnabled("world")}, E{32,"Selected local planes",true,modelView.guideEnabled("local")}, E{33,"Joint frames and limits",true,modelView.guideEnabled("joints")} } }
         };
     };
     workspaceMenu.invoke = [this](int id)
@@ -933,6 +952,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         else if(id>=86&&id<=89)executeUiCommand(juce::StringArray{"surfacePlanar","surfaceExtrude","surfaceRevolve","surfaceRuled"}[id-86]);
         else if(id>=90&&id<=94)executeUiCommand(juce::StringArray{"surface_trim","surface_extend","surface_split","surface_sew","surface_solidify"}[id-90]);
         else if(id>=95&&id<=97)executeUiCommand(juce::StringArray{"surface_thicken","surface_offset","surface_hollow"}[id-95]);
+        else if(id>=176&&id<=179)executeUiCommand(juce::StringArray{"hideSelected","showSelected","isolateSelected","showAllObjects"}[id-176]);
         else if(id>=63&&id<=67)executeUiCommand(juce::StringArray{"focusSelected","flyMode","orbitPoint","showAllSketches","hideAllSketches"}[id-63]);
         else if(id==61||id==62)executeUiCommand(id==61?"selectionToolbox":"dockSelectionToolbox");
         else if(id>=53&&id<=55)executeUiCommand(juce::StringArray{"deleteSketchEntities","sketchToolbox","dockSketchToolbox"}[id-53]);
@@ -3008,6 +3028,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             form->addButton("revolve", "Revolve...", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->startTask(Task::revolve); }); }, "Revolve this sketch around an axis.");
             form->addButton("cut", "Cut Sketch...", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->startTask(Task::cut); }); }, "Cut this sketch's profile from a body.");
             const auto id = selectedId;
+            form->addButton("visibility", f->visible ? "Hide" : "Show", [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->toggleVisibility(id); }); }, "Toggle visibility in the model view; the sketch is kept.");
             form->addButton("delete", "Delete", [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->deleteFeature(id); }); }, "Delete this sketch (Undo restores it).");
             break;
         }
@@ -4021,7 +4042,7 @@ void CadWorkspacePanel::showFeatureMenu(const juce::String& id)
         if (task == Task::boolean) { menu.addItem(5, "Use as Target"); menu.addItem(6, "Use as Tool"); }
         if (task == Task::fillet) { menu.addItem(11, "Use as Fillet Target"); }
     }
-    if (f->type != "sketch") menu.addItem(7, f->visible ? "Hide" : "Show");
+    menu.addItem(7, f->visible ? "Hide" : "Show");
     if (isSolid(id)) menu.addItem(13, "Colour...");
     if (isSolid(id) && f->visible) menu.addItem(9, "Export...");
     menu.addSeparator(); menu.addItem(8, "Delete");
@@ -4563,6 +4584,41 @@ void CadWorkspacePanel::previewJoint(bool reset)
     setMessage("Previewing " + joint->name + " at " + juce::String(form->number("preview"), 3) + " " + uiUnit(joint->type) + ". The document is unchanged.", 0);
 }
 
+// The objects the visibility commands act on: the multi-selection if there is one, otherwise the selected feature. Whole features only (not faces or edges).
+juce::StringArray CadWorkspacePanel::visibilityTargets() const
+{
+    juce::StringArray ids;
+    if(selection!=nullptr)for(const auto& p:selection->items())if(p.face<0&&p.edge<0&&p.drawId.isNotEmpty()&&service->document().find(p.drawId)!=nullptr)ids.addIfNotAlreadyThere(p.drawId);
+    if(ids.isEmpty()&&selectedId.isNotEmpty()&&service->document().find(selectedId)!=nullptr)ids.add(selectedId);
+    return ids;
+}
+// Hide, show, isolate or show everything. Visibility is display state only: nothing is suppressed or rebuilt, hidden objects stay in the document
+// and stay available to modeling operations, and each command is one undoable step.
+bool CadWorkspacePanel::applyVisibilityCommand(const juce::String& command)
+{
+    if(editingSketchId.isNotEmpty()){setMessage("Finish the sketch to hide or show objects.",1);return false;}
+    const auto& document=service->document();const auto targets=visibilityTargets();juce::StringArray ids;bool visible=true;juce::String error,message;
+    if(command=="showAllObjects"){for(const auto& f:document.features())if(!f.visible)ids.add(f.id);message=juce::String(ids.size())+(ids.size()==1?" object is":" objects are")+" shown.";}
+    else
+    {
+        if(targets.isEmpty()){setMessage("Select an object first.",1);return false;}
+        if(command=="toggleSelectedVisibility"){bool anyShown=false;for(const auto& id:targets)if(document.find(id)->visible)anyShown=true;visible=!anyShown;}
+        else visible=command!="hideSelected";
+        ids=targets;message=juce::String(targets.size())+(targets.size()==1?" object is ":" objects are ")+(visible?"shown.":"hidden. Nothing is deleted or suppressed; Show brings them back.");
+        if(command=="isolateSelected")
+        {
+            int others=0;for(const auto& f:document.features())if(!targets.contains(f.id)&&f.visible)++others;
+            if(!service->isolateFeatures(targets,error)){showError(error);return false;}
+            refreshFromDocument(true);modelView.markDirty();tree.repaint();if(task==Task::body||task==Task::sketch)rebuildTaskPanel(false);
+            setMessage(juce::String(others)+" other objects are hidden; the selection is shown. Show All Objects restores them.",0);return true;
+        }
+    }
+    if(!service->setVisibility(ids,visible,error)){showError(error);return false;}
+    refreshFromDocument(true);modelView.markDirty();tree.repaint();
+    if(task==Task::body||task==Task::sketch)rebuildTaskPanel(false);
+    setMessage(message,0);return true;
+}
+
 void CadWorkspacePanel::toggleVisibility(const juce::String& id)
 {
     if(isReference(id)){toggleReferenceVisible(id);return;}
@@ -5033,6 +5089,7 @@ bool CadWorkspacePanel::executeUiCommand(const juce::String& command)
     if(command=="flyMode"){modelView.setFlyMode(!modelView.isFlyMode());modelView.grabKeyboardFocus();return true;}
     if(command=="orbitPoint"){modelView.chooseOrbitPoint();return true;}
     if(command=="showAllSketches"||command=="hideAllSketches"){showSketches(command=="showAllSketches");return true;}
+    if(command=="hideSelected"||command=="showSelected"||command=="isolateSelected"||command=="showAllObjects"||command=="toggleSelectedVisibility")return applyVisibilityCommand(command);
     if (command == "pointer" || command == "boxSelect" || command == "circleSelect"||command=="multipleSelect")
     {
         if(selection&&(task==Task::fillet||task==Task::chamfer))selection->setMode(djehuti::cad::CadSelection::Mode::edge);
@@ -5080,6 +5137,8 @@ bool CadWorkspacePanel::uiCommandEnabled(const juce::String& command) const
     if(juce::StringArray{"sketchBox","sketchCircleSelect","sketchFreehand","sketchMultiple","ellipse","sketchRotate","sketchMirror","sketchSplit","sketchPaste","sketchCopy"}.contains(command))return sketch;
     if(command=="deleteSketchEntities")return sketch&&sketchEntityId.isNotEmpty();
     if(command=="dockSketchToolbox"||command=="references")return sketch;
+    if(command=="hideSelected"||command=="showSelected"||command=="isolateSelected"||command=="toggleSelectedVisibility")return !sketch&&!visibilityTargets().isEmpty();
+    if(command=="showAllObjects"){if(sketch)return false;for(const auto& f:service->document().features())if(!f.visible)return true;return false;}
     if(juce::StringArray{"extrude","revolve","lathe","cut","fillet","chamfer","hole","subtract","union","intersect"}.contains(command))return !sketch;
     if(command=="cursor"||command=="cursorPlace"||command=="cursorReset"||command=="cursorToSelection"||command=="referenceNew")return true;
     if(command=="referenceTransform")return !sketch;
@@ -5694,7 +5753,7 @@ bool CadWorkspacePanel::configureReferences(const juce::var& value,juce::String&
     referencePreferencesChanged();return true;
 }
 void CadWorkspacePanel::referencePreferencesChanged()
-{++referenceSerial;sketchCanvas->referencesChanged();sketchCanvas->repaint();tree.repaint();updateFloatingTools();}
+{++referenceSerial;sketchCanvas->referencesChanged();sketchCanvas->revealReferences();sketchCanvas->repaint();tree.repaint();updateFloatingTools();}
 void CadWorkspacePanel::showReferenceControls()
 {
     if(editingSketchId.isEmpty())return;auto panel=std::make_unique<CadReferenceControls>(referenceState());

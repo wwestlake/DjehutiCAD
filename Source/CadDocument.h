@@ -315,6 +315,8 @@ public:
     bool booleanOp(const juce::String& kind, const juce::String& first, const juce::String& second, juce::String& id, juce::String& error);
     bool rename(const juce::String& id, const juce::String& name, juce::String& error);
     bool setVisible(const juce::String& id, bool visible, juce::String& error);
+    bool setVisibility(const juce::StringArray& ids, bool visible, juce::String& error);   // several features, one undoable command
+    bool isolateFeatures(const juce::StringArray& keep, juce::String& error);   // show these, hide all others, one undoable command
     bool remove(const juce::String& id, juce::String& error);
     bool createInstance(const juce::String& featureId, const juce::String& name, juce::String& id, juce::String& error);
     bool setInstancePlacement(const juce::String& id, const CadFrame& placement, juce::String& error);
@@ -580,6 +582,8 @@ public:
     bool booleanOp(const juce::String& kind, const juce::String& a, const juce::String& b, juce::String& id, juce::String& error);
     bool rename(const juce::String& id, const juce::String& name, juce::String& error) { return model.rename(id, name, error); }
     bool setVisible(const juce::String& id, bool value, juce::String& error) { return model.setVisible(id, value, error); }
+    bool setVisibility(const juce::StringArray& ids, bool value, juce::String& error) { return model.setVisibility(ids, value, error); }
+    bool isolateFeatures(const juce::StringArray& keep, juce::String& error) { return model.isolateFeatures(keep, error); }
     bool remove(const juce::String& id, juce::String& error) { return model.remove(id, error); }
     bool createInstance(const juce::String& featureId, const juce::String& name, juce::String& id, juce::String& error) { return model.createInstance(featureId, name, id, error); }
     bool setInstancePlacement(const juce::String& id, const CadFrame& placement, juce::String& error) { return model.setInstancePlacement(id, placement, error); }
@@ -637,6 +641,7 @@ public:
     // Manufacturing export (3MF, binary STL, STEP). planExport reads the document on the message thread and
     // copies the geometry; runExport works only on those copies, so it may run on a worker thread.
     bool planExport(const CadExportSettings& settings, CadExportPlan& plan, juce::String& error) const { return exporting::plan(model, settings, plan, error); }
+    juce::var meshCommand(const juce::var& args);   // mesh report for one or several quality levels (CadExport.cpp)
     static CadExportResult runExport(const CadExportPlan& plan, const std::function<bool(double, const juce::String&)>& progress = {}) { return exporting::run(plan, progress); }
 
 private:
