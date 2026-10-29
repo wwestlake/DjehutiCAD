@@ -64,6 +64,11 @@ juce_add_binary_data(DjehutiEngineeringData HEADER_NAME EngineeringData.h NAMESP
     SOURCES Resources/engineering-reference.json Resources/component-library-seed.json Resources/craft-stock-seed.json)
 target_link_libraries(DjehutiCAD PRIVATE DjehutiEngineeringData)
 
+# Lettering fonts: PT Sans, PT Sans Narrow, Share Tech Mono and Allerta Stencil, all under the SIL Open Font License (Resources/fonts/OFL-*.txt).
+juce_add_binary_data(DjehutiFontData HEADER_NAME FontData.h NAMESPACE FontData
+    SOURCES Resources/fonts/sans.ttf Resources/fonts/condensed.ttf Resources/fonts/mono.ttf Resources/fonts/stencil.ttf)
+target_link_libraries(DjehutiCAD PRIVATE DjehutiFontData)
+
 target_sources(DjehutiCAD PRIVATE
     Source/Main.cpp
     Source/DjehutiCAD.h
@@ -106,6 +111,9 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadSurfaceChecks.cpp
     Source/CadSurfaceCreationChecks.cpp
     Source/CadModeling.cpp
+    Source/CadText.h
+    Source/CadText.cpp
+    Source/CadTextChecks.cpp
     Source/CadModelingChecks.cpp
     Source/CadTSlot.h
     Source/CadTSlot.cpp

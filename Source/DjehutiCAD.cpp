@@ -172,7 +172,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
             auto result=name=="cad_gear"?safeThis->cadService->gearCommand(parsedArgs):safeThis->cadService->gearPairCommand(parsedArgs);
             return juce::JSON::toString(result,false,17).toStdString();
         }
-        if(name=="cad_sweep"||name=="cad_loft"||name=="cad_mill"||djehuti::cad::isSurfaceType(juce::String(name).substring(4)))
+        if(name=="cad_sweep"||name=="cad_loft"||name=="cad_mill"||name=="cad_text"||djehuti::cad::isSurfaceType(juce::String(name).substring(4)))
         {
             const juce::String type=juce::String(name).substring(4);
             return juce::JSON::toString(safeThis->cadService->modelingCommand(type,parsedArgs),false,17).toStdString();

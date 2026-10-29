@@ -151,6 +151,7 @@ public:
             else if(k=="linearPattern"){for(int x:{1,9,17})g.drawRect(x,8,6,8,1);line(2,21,22,21);}
             else if(k=="circularPattern"){circle(12,12,8);for(const auto p:std::vector<juce::Point<int>>{{10,1},{1,15},{18,15}})g.drawRect(p.x,p.y,5,5,1);}
             else if(k=="sweep"||k=="mill"){juce::Path p;p.startNewSubPath(3,20);p.lineTo(3,12);p.quadraticTo(3,4,13,4);p.lineTo(21,4);g.strokePath(p,juce::PathStrokeType(k=="mill"?4.f:2.f));if(k=="sweep")g.drawEllipse(0,16,8,6,1.5f);else{line(18,10,18,23);line(14,17,22,17);}}
+            else if(k=="text"){line(4,4,20,4);line(4,4,4,8);line(20,4,20,8);line(12,4,12,20);line(8,20,16,20);}
             else if(k=="loft"){g.drawEllipse(5,2,14,5,1.5f);g.drawRect(1,17,22,6,1);line(5,5,1,20);line(19,5,23,20);}
             else if(k=="surfacePlanar"){juce::Path p;p.startNewSubPath(2,8);p.lineTo(17,3);p.lineTo(22,16);p.lineTo(7,21);p.closeSubPath();g.strokePath(p,juce::PathStrokeType(1.7f));line(5,10,19,6);line(7,15,20,11);}
             else if(k=="surfaceExtrude"){line(3,21,8,16);line(8,16,15,20);line(15,20,22,15);line(3,21,3,7);line(8,16,8,2);line(15,20,15,6);line(22,15,22,1);line(3,7,8,2);line(8,2,15,6);line(15,6,22,1);}

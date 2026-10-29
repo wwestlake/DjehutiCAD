@@ -310,6 +310,8 @@ private:
     void addGearFields();
     void addDinFields();
     void addTSlotFields();
+    void addTextFields();
+    void readTextForm(juce::var& parameters,juce::String& error) const;
     juce::String gearDerivedText(const juce::var& parameters) const;
     void addGearPairFields();
     juce::var readGearPairForm(juce::String& error) const;

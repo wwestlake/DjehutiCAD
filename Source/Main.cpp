@@ -7,6 +7,7 @@
 #include "DjehutiCAD.h"
 #include "FrustExecution.h"
 #include "CadDocument.h"
+#include "CadText.h"
 #include "CadEngineeringUnits.h"
 #include "CadGeometricProperties.h"
 #include "CadComponentBrowser.h"
@@ -33,7 +34,7 @@ bool runSketchUsabilityCheck(juce::var&);
 bool runCadWorkflowUiCheck(juce::var&);
 bool runSketchLineRepairCheck(juce::var&);
 namespace djehuti::cad { bool runCadSurfaceCreationCheck(juce::var&); bool runCadSurfacePhase2Check(juce::var&); }
-namespace djehuti::cad { bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
+namespace djehuti::cad { bool runCadTextCheck(juce::var&); bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
 
 #include <BRepBndLib.hxx>
 #include <Poly_Triangulation.hxx>
@@ -2468,6 +2469,15 @@ public:
         {
             juce::MessageManager::callAsync([this]{juce::var report;const bool ok=djehuti::cad::runCadHoleCheck(report);juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-hole-check.result.json").replaceWithText(juce::JSON::toString(report,false));setApplicationReturnValue(ok?0:1);juce::MessageManager::callAsync([this]{quit();});});return;
         }
+        if (commandLine.startsWith("--cad-text-check"))
+        {
+            juce::MessageManager::callAsync([this]
+            {
+                juce::var report; const bool ok = djehuti::cad::runCadTextCheck(report);
+                juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-text-check.result.json").replaceWithText(juce::JSON::toString(report, false));
+                setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
+            });
+        }
         if (commandLine.startsWith("--cad-gear-check"))
         {
             juce::MessageManager::callAsync([this]
@@ -2554,7 +2564,7 @@ public:
         mainWindow = std::make_unique<MainWindow>(getApplicationName());
     }
 
-    void shutdown() override { navigationCheckWindow=nullptr;mainWindow = nullptr; }
+    void shutdown() override { navigationCheckWindow=nullptr;mainWindow = nullptr; djehuti::cad::text::releaseFonts(); }
 
     void systemRequestedQuit() override
     {

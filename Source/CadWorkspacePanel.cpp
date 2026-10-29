@@ -917,7 +917,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         const bool sketching = editingSketchId.isNotEmpty();
         return std::vector<S> {
             { "Edit", { E{1,"Undo"}, E{2,"Redo"}, E{36,"Materials and Sheet Stock...",!sketching}, E{120,"Manufacturing Layout...",!sketching} } },
-            { "Create", { E{3,"Sketch...",!sketching}, E{4,"Box...",!sketching}, E{5,"Cylinder...",!sketching}, E{68,"Gear...",!sketching}, E{69,"Gear Pair...",!sketching}, E{83,"DIN Rail...",!sketching}, E{84,"DIN Module Bottom...",!sketching}, E{85,"T-Slot Rail...",!sketching}, E{78,"Insert Component...",!sketching}, E{79,"Construction Reference...",true}, E{80,"Working Cursor...",true}, E{81,"Place Cursor by Clicking",true} } },
+            { "Create", { E{3,"Sketch...",!sketching}, E{4,"Box...",!sketching}, E{5,"Cylinder...",!sketching}, E{68,"Gear...",!sketching}, E{69,"Gear Pair...",!sketching}, E{83,"DIN Rail...",!sketching}, E{84,"DIN Module Bottom...",!sketching}, E{85,"T-Slot Rail...",!sketching}, E{175,"Text...",!sketching}, E{78,"Insert Component...",!sketching}, E{79,"Construction Reference...",true}, E{80,"Working Cursor...",true}, E{81,"Place Cursor by Clicking",true} } },
             { "Modify", { E{77,"Move / Rotate (T)",!sketching,transformTool}, E{82,"Transform with References...",!sketching}, E{6,"Extrude...",!sketching}, E{37,"Revolve...",!sketching}, E{38,"Virtual Lathe...",!sketching}, E{7,"Cut sketch...",!sketching}, E{34,"Fillet...",!sketching}, E{39,"Chamfer...",!sketching}, E{40,"Drill Press / Hole...",!sketching}, E{41,"Mirror...",!sketching}, E{42,"Linear Pattern...",!sketching}, E{43,"Circular Pattern...",!sketching}, E{44,"Sweep...",!sketching}, E{45,"Loft...",!sketching}, E{46,"Virtual Router / Mill...",!sketching}, E{47,"Create Surface...",!sketching}, E{48,"Trim Surface...",!sketching}, E{49,"Extend Surface...",!sketching}, E{50,"Sew Surfaces...",!sketching}, E{51,"Create Solid from Shell...",!sketching}, E{52,"Thicken Surface...",!sketching}, E{8,"Subtract...",!sketching}, E{9,"Union...",!sketching}, E{10,"Intersect...",!sketching} } },
             { "Surfaces", { E{86,"Planar Surface...",!sketching},E{87,"Extruded Surface...",!sketching},E{88,"Revolved Surface...",!sketching},E{89,"Ruled Surface...",!sketching},E{90,"Trim Surface...",!sketching},E{91,"Extend Surface...",!sketching},E{92,"Split Surface...",!sketching},E{93,"Sew Surfaces...",!sketching},E{94,"Create Solid from Shell...",!sketching},E{95,"Thicken Surface...",!sketching},E{96,"Offset Surface...",!sketching},E{97,"Hollow Solid...",!sketching} } },
             { "Sketch", { E{11,"Select",sketching}, E{12,"Line",sketching}, E{13,"Rectangle",sketching}, E{14,"Circle",sketching}, E{35,"Curve",sketching}, E{15,"Constrain...",sketching}, E{16,"Fit sketch",sketching}, E{17,"Finish sketch",sketching}, E{53,"Delete selected entities",sketching&&sketchEntityId.isNotEmpty()} } },
@@ -941,6 +941,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         else if (id == 68 || id == 69) executeUiCommand(id == 68 ? "gear" : "gearPair");
         else if (id == 83 || id == 84) executeUiCommand(id == 83 ? "din_rail" : "din_bottom");
         else if (id == 85) executeUiCommand("tslot_rail");
+        else if (id == 175) executeUiCommand("text");
         else if (id >= 70 && id <= 76) executeUiCommand(juce::StringArray{"viewFront","viewBack","viewLeft","viewRight","viewTop","viewBottom","viewIsometric"}[id-70]);
         else if (id == 77) executeUiCommand("transform");
         else if (id == 78) executeUiCommand("insertComponent");
@@ -1037,7 +1038,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
     using Toolbar=CadFloatingToolbar;
     modifyPalette=std::make_unique<Toolbar>("Modify toolbar",std::vector<Toolbar::Tool>{
         {"transform","Select a body or component, then move or rotate it with arrows or rings (T)"},{"extrude","Select a closed sketch; extrude its profile into a solid with a specified distance"},{"revolve","Select a closed sketch; revolve it around a chosen axis and angle"},{"lathe","Virtual Lathe: select or edit a closed turning profile, then revolve it"},{"cut","Select a closed sketch and target body; remove the extruded profile"},{"fillet","Select a solid and one or more edges; round them with a radius"},{"chamfer","Select a solid and one or more edges; bevel them by a distance"},{"hole","Select a planar face on a solid; position and size a blind or through hole"},
-        {"mirror","Select a source body and mirror plane; create a reflected body"},{"linearPattern","Select a source body; repeat it along a specified direction and spacing"},{"circularPattern","Select a source body and rotation axis; repeat it by angle and count"},{"sweep","Select a closed profile and connected path; sweep a solid along the path"},{"loft","Select two or more ordered closed profiles; blend or rule a solid between them"},{"mill","Select a target solid, reference face and path or region; remove material"},
+        {"mirror","Select a source body and mirror plane; create a reflected body"},{"linearPattern","Select a source body; repeat it along a specified direction and spacing"},{"circularPattern","Select a source body and rotation axis; repeat it by angle and count"},{"sweep","Select a closed profile and connected path; sweep a solid along the path"},{"loft","Select two or more ordered closed profiles; blend or rule a solid between them"},{"mill","Select a target solid, reference face and path or region; remove material"},{"text","Text: editable lettering as raised, engraved, extruded or inlaid solid geometry on a planar face or plane"},
         {"surfacePlanar","Planar Surface: fill a closed sketch or wire"},{"surfaceExtrude","Extruded Surface: extrude curves without caps"},{"surfaceRevolve","Revolved Surface: rotate curves about an axis"},{"surfaceRuled","Ruled Surface: connect two compatible curves"},{"surface_trim","Trim a surface with cutting geometry"},{"surface_extend","Extend surface boundaries"},{"surface_split","Split a surface into independently selectable regions"},{"surface_sew","Sew adjoining surface boundaries into an editable shell"},{"surface_solidify","Create a solid body from one closed shell"},{"surface_thicken","Thicken a surface into a solid"},{"surface_offset","Offset a selected surface face"},{"surface_hollow","Hollow a solid with optional removed faces"},
         {"subtract","Select a target body and tool body; remove their overlapping volume from the target"},{"union","Select two overlapping bodies; combine them into one solid"},{"intersect","Select two bodies; retain only their shared solid volume"}},true,juce::Point<int>{12,12});
     snapPalette=std::make_unique<Toolbar>("Snap toolbar",std::vector<Toolbar::Tool>{{"grid","Grid"},{"vertex","Vertex"},{"edge","Nearest edge"},{"midpoint","Midpoint"},{"center","Circle / arc centre"},{"intersection","Intersection"},{"face","Planar face point (Drill Press)"},{"off","Temporarily disable snapping"},{"references","Reference geometry visibility..."}},false,juce::Point<int>{76,100});
@@ -1777,22 +1778,25 @@ void CadWorkspacePanel::startTask(Task next, const juce::String& kind)
     if(next==Task::modeling)
     {
         modelingKind=kind;editingModelingId=selected!=nullptr&&selected->type==kind?selectedId:juce::String();
+        if(kind=="text"&&selected!=nullptr&&selected->type=="text"&&selected->modeling["operation"].toString()=="inlay_body")editingModelingId=selected->modeling["inlayOf"].toString();
         if(kind=="surface_split"&&selected!=nullptr&&selected->type=="surface_split_region")editingModelingId=selected->modeling["parent"].toString();
         const auto* editingFeature=service->document().find(editingModelingId);
         modelingSettings=editingFeature==nullptr?djehuti::cad::modelingDefaults(kind):juce::JSON::parse(juce::JSON::toString(editingFeature->modeling,false,17));modelingRevision=service->document().revision();
         modelingPick=kind=="sweep"||kind=="surface"?"profile":kind=="loft"?"sections":kind=="surface_sew"?"sources":"target";
         if(kind=="gear")modelingPick={};
+        if(kind=="text")modelingPick="reference";
         if(editingModelingId.isEmpty()&&selected!=nullptr&&kind!="gear")
         {
             if(selected->type=="sketch")
             {if(kind=="sweep"||kind=="surface"){modelingSettings.getDynamicObject()->setProperty("profile",selectedId);modelingPick="path";}else if(kind=="loft"){modelingSettings.getDynamicObject()->setProperty("sections",juce::Array<juce::var>{selectedId});}else {modelingSettings.getDynamicObject()->setProperty("region",selectedId);}}
             else if(kind=="mill"&&isSolid(selectedId)){modelingSettings.getDynamicObject()->setProperty("target",selectedId);defaultMillFace(selectedId);modelingPick="region";}
+            else if(kind=="text"&&isSolid(selectedId)){modelingSettings.getDynamicObject()->setProperty("target",selectedId);defaultMillFace(selectedId);modelingSettings.getDynamicObject()->setProperty("operation","emboss");}
             else if(djehuti::cad::isSurfaceType(kind)&&selected->type!="sketch")
             {if(kind=="surface_sew")modelingSettings.getDynamicObject()->setProperty("sources",juce::Array<juce::var>{selectedId});else if(kind!="surface")modelingSettings.getDynamicObject()->setProperty("target",selectedId);}
         }
         if(kind=="surface"&&phaseOneSurface(modelingSettings))modelingPick="surfaceSource";
         if(kind=="surface_hollow")modelingPick="target";
-        if(selection!=nullptr)selection->setMode(kind=="surface"&&phaseOneSurface(modelingSettings)?djehuti::cad::CadSelection::Mode::edge:djehuti::cad::CadSelection::Mode::body);
+        if(selection!=nullptr)selection->setMode(kind=="surface"&&phaseOneSurface(modelingSettings)?djehuti::cad::CadSelection::Mode::edge:kind=="text"?djehuti::cad::CadSelection::Mode::face:djehuti::cad::CadSelection::Mode::body);
     }
     if(next==Task::gearPair)
     {
@@ -2034,6 +2038,7 @@ juce::var CadWorkspacePanel::readModelingForm(juce::String& error) const
         {juce::Array<juce::var> origin,normal;for(const auto* component:{"X","Y","Z"}){if(!form->numberValid(juce::String("advOrigin")+component)||!form->numberValid(juce::String("advNormal")+component)){error="Reference origin/normal must be numeric.";return {};}origin.add(form->number(juce::String("advOrigin")+component));normal.add(form->number(juce::String("advNormal")+component));}r.getDynamicObject()->setProperty("origin",origin);r.getDynamicObject()->setProperty("vector",normal);}
         p.getDynamicObject()->setProperty("reference",r);
     }
+    if(modelingKind=="text"&&form->control("advTextContent")!=nullptr)readTextForm(p,error);
     if(djehuti::cad::isSurfaceType(modelingKind))readSurfaceForm(p,error);
     if(error.isEmpty())djehuti::cad::validateModeling(modelingKind,p,error);return p;
 }
@@ -2042,6 +2047,7 @@ void CadWorkspacePanel::addModelingFields()
 {
     if(modelingKind=="gear"){addGearFields();return;}
     if(djehuti::cad::din::isDinType(modelingKind)){addDinFields();return;}
+    if(modelingKind=="text"){addTextFields();return;}
     if(djehuti::cad::tslot::isTSlotType(modelingKind)){addTSlotFields();return;}
     const auto p=modelingSettings;const auto beginPick=[this](const juce::String& role,djehuti::cad::CadSelection::Mode mode)
     {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();modelingPick=role;if(selection!=nullptr)selection->setMode(mode);showModelingSources();setMessage(role=="path"?"Choose a path sketch in the tree, or click connected edges in a model view.":"Choose the "+role+" in the tree or model view.",0);};
@@ -2121,6 +2127,67 @@ void CadWorkspacePanel::addDinFields()
         number("screwAdvanceMm", "Friction screw advance", 0.0, "mm", "0 to 0.9 mm; about 0.7 mm touches the rail flange.");
     }
     form->addNote("dinNote", "The hook, spring clip, release lug and screw block keep fixed positions from the alignment corner, so they never change with these dimensions. Tabs are edited with the cad_din tool.", 3);
+}
+
+// Lettering fields (CadText.h). The same feature definition is edited by the cad_text tool; Preview shows an isolated draft.
+void CadWorkspacePanel::addTextFields()
+{
+    const auto p = modelingSettings;
+    const auto number = [&](const char* key, const char* caption, double value, const char* unit, const char* tip) { form->addNumber(juce::String("adv_") + key, caption, value, unit, tip, 3); };
+    form->addMultiline("advTextContent", "Text", p["text"].toString(), "The lettering. Press Return for a new line. Uppercase, lowercase, digits and punctuation are supported.");
+    form->addChoice("advTextFont", "Font", { "Sans-serif", "Condensed", "Monospaced", "Stencil" }, juce::StringArray { "sans", "condensed", "monospaced", "stencil" }.indexOf(p["font"].toString()), "Stencil keeps the inside of letters such as O, A and B attached to the letter by bridges, so they can be cut out.");
+    number("heightMm", "Text height", (double) p["heightMm"], "mm", "Height of the capital letters.");
+    number("spacingPercent", "Character spacing", (double) p["spacingPercent"], "%", "Extra space between characters, as a percentage of the text height. Negative values tighten.");
+    number("lineSpacingPercent", "Line spacing", (double) p["lineSpacingPercent"], "%", "Distance between baselines of multiple lines, as a percentage of the text height.");
+    form->addChoice("advTextAlign", "Alignment", { "Left", "Center", "Right" }, juce::StringArray { "left", "center", "right" }.indexOf(p["align"].toString()), "Alignment about the text anchor point.");
+    form->addChoice("advTextOperation", "Operation", { "Extruded text (new solid)", "Raised / embossed", "Engraved", "Recessed with inlay solid" }, juce::StringArray { "extrude", "emboss", "engrave", "inlay" }.indexOf(p["operation"].toString()), "Extruded text is a standalone solid. Raised adds to the body; engraved cuts into it. Recessed cuts the body and also makes a separate matching letter solid you can give another material or colour.");
+    number("depthMm", "Height / depth", (double) p["depthMm"], "mm", "Thickness of extruded text, raised height, engraving depth or recess depth.");
+    number("clearanceMm", "Fit clearance", (double) p["clearanceMm"], "mm", "Inlay only: the inlay letters are made this much smaller on every side than the recess.");
+    const auto reference = p["reference"];
+    form->addChoice("advTextPlane", "Placed on", { "XY plane", "XZ plane", "YZ plane", "Planar face" }, juce::StringArray { "XY", "XZ", "YZ", "face" }.indexOf(reference["type"].toString()), "The plane the lettering lies on; it reads correctly viewed from the plane's outward side.");
+    form->addButton("advTextPick", "Pick planar face...", [this]
+    {
+        juce::String ignored; const auto current = readModelingForm(ignored); if (current.isObject()) modelingSettings = current;
+        clearModelingView(); modelingPick = "reference"; if (selection != nullptr) selection->setMode(djehuti::cad::CadSelection::Mode::face); showModelingSources();
+        setMessage("Click a planar face of the model to place the text on.", 0);
+    }, "Choose a persistently named planar face; the text follows it if the model changes.");
+    form->addNote("advTextFace", reference["face"].toString().isNotEmpty() ? "Face: " + featureName(reference["feature"].toString()) + " / " + reference["face"].toString() : juce::String("No face chosen yet."), 2);
+    form->addSlot("advTextTarget", "Body", p["target"].toString().isEmpty() ? juce::String("Choose body") : featureName(p["target"].toString()), accentColour, p["target"].toString().isEmpty(), [this]
+    {
+        juce::String ignored; const auto current = readModelingForm(ignored); if (current.isObject()) modelingSettings = current;
+        clearModelingView(); modelingPick = "target"; if (selection != nullptr) selection->setMode(djehuti::cad::CadSelection::Mode::body); showModelingSources();
+        setMessage("Choose the body to raise, engrave or inlay the lettering on.", 0);
+    }, "The body the lettering is added to or cut from.");
+    number("uMm", "Position across", (double) p["uMm"], "mm", "Anchor offset along the text direction, from the face centre or plane origin.");
+    number("vMm", "Position up", (double) p["vMm"], "mm", "Anchor offset perpendicular to the text direction.");
+    number("rotationDegrees", "Rotation", (double) p["rotationDegrees"], "deg", "Rotation about the plane normal.");
+    form->addToggle("advTextReverse", "Flip to the other side", (bool) reference.getProperty("reverse", false), "Place the text on the opposite side of the plane.");
+    form->addNote("advTextNote", "The text is a real, editable solid feature: change any value later and it regenerates. Inlay creates a second, separate lettering solid.", 3);
+    form->addButton("modelingPreview", "Preview", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->previewModeling(); }); }, "Evaluate and display an isolated draft without live document or Undo changes.");
+    form->addButton("modelingClearPreview", "Clear preview", [this] { clearModelingView(); showModelingSources(); validateTask(); }, "Restore the source geometry for picking.");
+}
+
+void CadWorkspacePanel::readTextForm(juce::var& p, juce::String& error) const
+{
+    juce::ignoreUnused(error);
+    auto* o = p.getDynamicObject();
+    const auto pick = [&](const char* field, const juce::StringArray& values) { return values[juce::jlimit(0, values.size() - 1, form->choice(field))]; };
+    if (auto* editor = dynamic_cast<juce::TextEditor*>(form->control("advTextContent"))) o->setProperty("text", editor->getText());
+    o->setProperty("font", pick("advTextFont", { "sans", "condensed", "monospaced", "stencil" }));
+    o->setProperty("align", pick("advTextAlign", { "left", "center", "right" }));
+    const auto operation = pick("advTextOperation", { "extrude", "emboss", "engrave", "inlay" });
+    o->setProperty("operation", operation);
+    auto reference = juce::var(new juce::DynamicObject());
+    const auto plane = pick("advTextPlane", { "XY", "XZ", "YZ", "face" });
+    reference.getDynamicObject()->setProperty("type", plane);
+    reference.getDynamicObject()->setProperty("reverse", form->toggle("advTextReverse"));
+    reference.getDynamicObject()->setProperty("feature", plane == "face" ? p["reference"]["feature"].toString() : juce::String());
+    reference.getDynamicObject()->setProperty("face", plane == "face" ? p["reference"]["face"].toString() : juce::String());
+    o->setProperty("reference", reference);
+    auto target = p["target"].toString();
+    if (operation == "extrude") target = {};
+    else if (target.isEmpty() && plane == "face") target = p["reference"]["feature"].toString();
+    o->setProperty("target", target);
 }
 
 // Parametric T-slot rail fields: the same feature definition the cad_tslot tool edits.
@@ -3447,7 +3514,8 @@ void CadWorkspacePanel::validateTask()
     {
         if(auto* button=form->control("modelingPreview"))button->setEnabled(problem.isEmpty());
         if(modelingKind=="gear"){juce::String e;const auto current=readModelingForm(e);form->setCaption("gearDerived",current.isObject()?gearDerivedText(current):e);}
-        if(!djehuti::cad::isSurfaceType(modelingKind)&&modelingKind!="mill")form->setRowVisible("advTarget",form->choice("advOperation")!=0);
+        if(modelingKind=="text"){const int operation=form->choice("advTextOperation"),reference=form->choice("advTextPlane");form->setRowVisible("adv_clearanceMm",operation==3);form->setRowVisible("advTextPick",reference==3);form->setRowVisible("advTextFace",reference==3);form->setRowVisible("advTextTarget",operation!=0);}
+        else if(!djehuti::cad::isSurfaceType(modelingKind)&&modelingKind!="mill")form->setRowVisible("advTarget",form->choice("advOperation")!=0);
         if(modelingKind=="sweep")for(const auto* component:{"X","Y","Z"})form->setRowVisible(juce::String("advBinormal")+component,form->choice("advOrientation")==2);
         if(modelingKind=="mill")
         {
