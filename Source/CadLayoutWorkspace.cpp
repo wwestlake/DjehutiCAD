@@ -3,7 +3,9 @@
 #include "CadExport.h"
 #include "CadExportMesh.h"
 
+#include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <Bnd_Box.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -358,6 +360,14 @@ public:
         g.drawText(g2 != owner.geometry.end() ? g2->second.materialName : juce::String(), w - 128, 0, 76, h, juce::Justification::centredRight, true);
         g.setColour(kText); g.setFont(13.0f); g.drawText("x " + juce::String(owner.current.quantity(part.partId)), w - 52, 0, 46, h, juce::Justification::centredRight);
     }
+    juce::String getTooltipForRow(int row) override
+    {
+        if (row < 0 || row >= (int) owner.current.parts.size()) return {};
+        const auto& id = owner.current.parts[(size_t) row].partId;
+        for (const auto& s : owner.sourceStatesCache) if ((s.resolvedId == id || s.id == id) && s.message.isNotEmpty()) return s.message;
+        for (const auto& p : owner.problemsCache) if (p.id == id) return p.message;
+        const auto g = owner.geometry.find(id); return g != owner.geometry.end() ? "CAD body " + id + " (" + g->second.name + ")" : "CAD body " + id;
+    }
     void selectedRowsChanged(int row) override
     {
         if (owner.updating) return;
@@ -512,7 +522,7 @@ void CadLayoutWorkspace::buildUi()
         edit([id](Layout& l, juce::String&) { l.printerId = id; return true; });
     };
     for (auto* c : { &orientX, &orientY }) { for (int i = 0; i < 4; ++i) c->addItem(juce::String(i * 90) + " deg", i + 1); c->onChange = [this] { if (!updating) applyOrientation(); }; addAndMakeVisible(*c); }
-    orientX.setTooltip("Turn the part about X before it lies on the plate (changes which side is down)."); orientY.setTooltip("Turn the part about Y before it lies on the plate.");
+    orientX.setTooltip("Turn the part about X before it lies on the plate: 180 deg puts it upside down. Applies to every copy; the CAD model is never changed."); orientY.setTooltip("Turn the part about Y before it lies on the plate. Applies to every copy.");
     const char* names[] = { "Black", "White", "Grey", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Brown", "Metallic blue", "Silver", "Natural", "Signal red" };
     namedColours.addItem("Named colour...", 1000); for (int i = 0; i < (int) std::size(names); ++i) namedColours.addItem(names[i], i + 1);
     namedColours.onChange = [this] { juce::uint32 argb = 0; if (!updating && namedColours.getSelectedId() != 1000 && mfg::colourFromText(namedColours.getText(), argb)) setOverride(argb); };
@@ -584,7 +594,9 @@ void CadLayoutWorkspace::buildUi()
     add(focusButton, "Frame the active plate.", [this] { focusPlate(current.plateIndex(activePlate)); });
     add(topButton, "Look straight down.", [this] { view.setStandardView("top"); });
     add(isoButton, "Isometric view.", [this] { view.setStandardView("isometric"); });
-    add(updateButton, "Bring new CAD parts in and drop parts that no longer exist. Deleted copies stay deleted: use Add parts for those.", [this] { syncFromDocument(true); });
+    add(updateButton, "Update from Model: re-read the CAD bodies, follow a source that was edited into a new body, and bring in new finished bodies (unless you chose the sources yourself). Quantities, orientation and positions are kept; a missing source is reported, never dropped silently.", [this] { syncFromDocument(true); });
+    add(sourcesButton, "Choose which CAD bodies are manufactured. Finished bodies are told apart from intermediate ones (inputs of other features) and hidden ones.", [this] { chooseSources(); });
+    add(flipButton, "Turn the selected parts over (180 degrees about X), for example to print a hollow part open end down. Applies to every copy and never changes the CAD model.", [this] { flipSelectedParts(); });
     add(addPartsButton, "Put back one copy of every part that has none (after deleting copies), and bring in new CAD parts. Set the quantity afterwards.", [this] { restoreParts(); });
     add(undoButton, "Undo the last change (Ctrl+Z).", [this] { undoRedo(false); });
     add(redoButton, "Redo (Ctrl+Y or Ctrl+Shift+Z).", [this] { undoRedo(true); });
@@ -605,7 +617,7 @@ void CadLayoutWorkspace::buildUi()
 
     // The toolbar. The buttons that stand for its icons keep their behaviour and tooltips but are not shown themselves.
     for (auto* b : { &arrangeAllButton, &arrangeFreeButton, &alignButton, &distributeButton, &gridButton, &snapNowButton, &copyButton, &deleteButton, &rotateButton, &allPlatesButton, &focusButton, &topButton, &isoButton,
-                     &updateButton, &addPartsButton, &undoButton, &redoButton, &exportButton, &addPlateButton, &duplicatePlateButton, &removePlateButton })
+                     &updateButton, &sourcesButton, &flipButton, &addPartsButton, &undoButton, &redoButton, &exportButton, &addPlateButton, &duplicatePlateButton, &removePlateButton })
         b->setVisible(false);
     toolbar = std::make_unique<Toolbar>(*this); addAndMakeVisible(*toolbar);
     toolbar->addGroup();   // plate controls
@@ -624,7 +636,7 @@ void CadLayoutWorkspace::buildUi()
     toolbar->addToggle("mfgGrid", "Plate grid", gridToggle.getTooltip(), [this] { gridToggle.setToggleState(!gridToggle.getToggleState(), juce::dontSendNotification); gridToggle.onClick(); }, [this] { return current.showGrid; });
     toolbar->addToggle("mfgTab", "Plate tab", cardToggle.getTooltip(), [this] { cardToggle.setToggleState(!cardToggle.getToggleState(), juce::dontSendNotification); cardToggle.onClick(); }, [this] { return current.showCards; });
     toolbar->addGroup();   // manufacturing
-    toolbar->addCommand("mfgUpdate", "Update from CAD", updateButton); toolbar->addCommand("mfgAddParts", "Add parts", addPartsButton); toolbar->addCommand("mfgExport", "Export Bambu project", exportButton);
+    toolbar->addCommand("mfgSources", "Sources", sourcesButton); toolbar->addCommand("mfgUpdate", "Update from Model", updateButton); toolbar->addCommand("mfgFlip", "Flip over", flipButton); toolbar->addCommand("mfgAddParts", "Add parts", addPartsButton); toolbar->addCommand("mfgExport", "Export Bambu project", exportButton);
 }
 
 void CadLayoutWorkspace::resized()
@@ -752,48 +764,84 @@ void CadLayoutWorkspace::syncFromDocument(bool force)
     const bool geometryChanged = force || doc.revision() != shownDocumentRevision || doc.documentInstance() != shownDocumentInstance;
     const bool layoutChanged = force || doc.manufacturingRevision() != shownLayoutRevision;
     if (!geometryChanged && !layoutChanged) return;
-    juce::String error;
-    if (geometryChanged)
-    {
-        shownDocumentRevision = doc.revision(); shownDocumentInstance = doc.documentInstance();
-        if (!mfg::extractParts(doc, geometry, error)) { geometry.clear(); showStatus(doc.features().empty() ? juce::String("No parts yet: model solid parts in the CAD workspace, then come back to lay them out.") : error, !doc.features().empty()); }
-        orientCache.clear(); partMeshes.clear(); scenePartSignature.clear();
-    }
+    shownDocumentRevision = doc.revision(); shownDocumentInstance = doc.documentInstance();
     shownLayoutRevision = doc.manufacturingRevision();
     current = doc.manufacturingData().layout;
     if (catalog.find(current.printerId) == nullptr) current.printerId = catalog.find("bambu-p2s") != nullptr ? "bambu-p2s" : catalog.all().front().id;
+
+    // Which CAD bodies feed the layout. The layout stores their ids, never their names. A body that other features consumed (a cut that removed the
+    // bottom, a Boolean, a fillet) is followed to what was made from it, in memory, so editing the model does not orphan its layout entries; the new
+    // link is stored with the next edit or Update from Model. Nothing is ever dropped silently: what cannot be used is reported.
+    juce::StringArray notes; bool relinked = false;
+    sourceStatesCache.clear();
+    std::vector<juce::String> wanted;
+    if (!current.parts.empty())
+    {
+        std::vector<juce::String> ids; for (const auto& p : current.parts) ids.push_back(p.partId);
+        sourceStatesCache = mfg::resolveSources(doc, ids);
+        for (const auto& s : sourceStatesCache)
+        {
+            if (s.state == "replaced") { if (mfg::relinkSource(current, s.id, s.resolvedId)) relinked = true; }
+            if (s.message.isNotEmpty()) notes.add(s.message);
+        }
+        for (const auto& p : current.parts)
+        {
+            bool usable = true; for (const auto& s : sourceStatesCache) if ((s.resolvedId == p.partId || s.id == p.partId) && (s.state == "missing" || s.state == "notSolid")) usable = false;
+            if (usable) wanted.push_back(p.partId);
+        }
+    }
+    else wanted = mfg::defaultSources(doc);
+
+    juce::String key; for (const auto& id : wanted) key << id << ",";
+    if (geometryChanged || key != extractedKey)
+    {
+        extractedKey = key;
+        mfg::extractSources(doc, wanted, geometry, problemsCache);
+        for (const auto& problem : problemsCache) notes.add(problem.message);
+        orientCache.clear(); partMeshes.clear(); scenePartSignature.clear();
+        if (geometry.empty() && current.parts.empty())
+            showStatus(doc.features().empty() ? juce::String("No parts yet: model solid parts in the CAD workspace, then come back to lay them out.") : juce::String("No finished solid body in the model yet. Use Sources... to choose which bodies to manufacture."), !doc.features().empty());
+    }
+
+    bool changed = false;
     if (current.plates.empty() && !geometry.empty())
     {
-        // First use: the physical parts of the assembly become the layout; the CAD model is untouched.
+        // First use: the finished bodies of the model become the layout; the CAD model is untouched.
         // The default is shown but not stored: storing it would be an undoable document command, run by a timer, and any new command ends
         // the Redo history, so every Undo of a CAD edit would lose its Redo. The first edit made here stores the layout.
         current = mfg::createFromParts(geometry, *printer());
     }
-    else if (geometryChanged && !geometry.empty() && !current.plates.empty())
+    else if (force && !current.plates.empty())
     {
-        // New CAD parts join the first plate; parts that no longer exist leave. Existing placements stay.
-        bool changed = false;
-        Layout next = current;
-        std::set<juce::String> gone; for (const auto& part : next.parts) if (geometry.count(part.partId) == 0) gone.insert(part.partId);
-        if (!gone.empty() && force)
+        // Update from Model, asked for by the user, so it may be stored. New finished bodies join the first plate unless the user chose the sources.
+        Layout next = current; int joined = 0;
+        if (!next.sourcesChosen)
+            for (const auto& id : mfg::defaultSources(doc))
+                if (next.findPart(id) == nullptr && geometry.count(id) != 0)
+                {
+                    next.parts.push_back({ id, 0, 0, std::nullopt }); juce::String ignored; mfg::setQuantity(next, id, 1, next.plates.front().id, ignored); ++joined;
+                }
+        if (joined > 0) { mfg::arrange(next, geometry, *catalog.find(next.printerId), true); notes.add(juce::String(joined) + (joined == 1 ? " new finished body joined" : " new finished bodies joined") + " the layout."); }
+        if (joined > 0 || relinked)
         {
-            next.items.erase(std::remove_if(next.items.begin(), next.items.end(), [&](const mfg::LayoutItem& i) { return gone.count(i.partId) != 0; }), next.items.end());
-            next.parts.erase(std::remove_if(next.parts.begin(), next.parts.end(), [&](const mfg::LayoutPart& p) { return gone.count(p.partId) != 0; }), next.parts.end());
-            changed = true;
-        }
-        if (force)
-            for (const auto& [id, g] : geometry) if (next.findPart(id) == nullptr) { next.parts.push_back({ id, 0, 0, std::nullopt }); juce::String ignored; mfg::setQuantity(next, id, 1, next.plates.front().id, ignored); changed = true; }
-        if (changed)
-        {
-            mfg::arrange(next, geometry, *catalog.find(next.printerId), true);
             juce::String saveError;
-            if (doc.setManufacturingLayout(next, saveError)) { current = next; shownLayoutRevision = doc.manufacturingRevision(); }
+            if (doc.setManufacturingLayout(next, saveError)) { current = next; shownLayoutRevision = doc.manufacturingRevision(); changed = true; }
         }
+        else if (next.sourcesChosen)
+            for (const auto& s : mfg::listSources(doc)) if (s.kind == "finished" && current.findPart(s.id) == nullptr) { notes.add(s.name + " is a finished body that is not a source part; use Sources... to add it."); }
     }
     if (current.findPlate(activePlate) == nullptr) activePlate = current.plates.empty() ? juce::String() : current.plates.front().id;
     juce::StringArray kept; for (const auto& id : selected) if (current.findItem(id) != nullptr) kept.add(id);
     selected = kept;
     refresh(geometryChanged);
+    if (force)
+    {
+        const bool problem = !problemsCache.empty() || std::any_of(sourceStatesCache.begin(), sourceStatesCache.end(), [](const mfg::SourceState& s) { return s.state != "ok" && s.state != "replaced"; });
+        juce::String summary = "Updated from the model: " + juce::String((int) geometry.size()) + (geometry.size() == 1 ? " source part" : " source parts") + ", " + juce::String((int) current.items.size()) + " copies; quantities, orientation and positions kept.";
+        if (!notes.isEmpty()) summary += " " + notes.joinIntoString(" ");
+        showStatus(summary, problem); (void) changed;
+    }
+    else if (!notes.isEmpty() && !current.parts.empty()) showStatus(notes.joinIntoString(" "), std::any_of(sourceStatesCache.begin(), sourceStatesCache.end(), [](const mfg::SourceState& s) { return s.state == "missing" || s.state == "notSolid"; }) || !problemsCache.empty());
 }
 
 void CadLayoutWorkspace::refresh(bool forceScene)
@@ -1123,7 +1171,7 @@ void CadLayoutWorkspace::updateControls()
     qtyValue.setEnabled(has);
     addPartsButton.setEnabled(true);
     undoButton.setEnabled(true); redoButton.setEnabled(true);
-    for (juce::Component* c : { (juce::Component*) &qtyMinus, (juce::Component*) &qtyPlus, (juce::Component*) &orientX, (juce::Component*) &orientY, (juce::Component*) &colourHex, (juce::Component*) &namedColours, (juce::Component*) &pickColourButton, (juce::Component*) &cadColourButton })
+    for (juce::Component* c : { (juce::Component*) &flipButton, (juce::Component*) &qtyMinus, (juce::Component*) &qtyPlus, (juce::Component*) &orientX, (juce::Component*) &orientY, (juce::Component*) &colourHex, (juce::Component*) &namedColours, (juce::Component*) &pickColourButton, (juce::Component*) &cadColourButton })
         c->setEnabled(has);
     for (juce::Component* c : { (juce::Component*) &copyButton, (juce::Component*) &deleteButton, (juce::Component*) &rotateButton, (juce::Component*) &turnLeft, (juce::Component*) &turnRight })
         c->setEnabled(!selected.isEmpty());
@@ -1146,16 +1194,17 @@ void CadLayoutWorkspace::updateControls()
 
 //==============================================================================
 // Every change is one undoable layout command; the workspace then follows the document.
-void CadLayoutWorkspace::edit(const std::function<bool(Layout&, juce::String&)>& action)
+bool CadLayoutWorkspace::edit(const std::function<bool(Layout&, juce::String&)>& action)
 {
     auto copy = current; juce::String error;
-    if (!action(copy, error)) { showStatus(error, true); return; }
-    if (!document().setManufacturingLayout(copy, error)) { showStatus(error, true); return; }
+    if (!action(copy, error)) { showStatus(error, true); return false; }
+    if (!document().setManufacturingLayout(copy, error)) { showStatus(error, true); return false; }
     current = std::move(copy); shownLayoutRevision = document().manufacturingRevision();
     if (current.findPlate(activePlate) == nullptr && !current.plates.empty()) activePlate = current.plates.front().id;
     juce::StringArray kept; for (const auto& id : selected) if (current.findItem(id) != nullptr) kept.add(id);
     selected = kept;
     refresh(false);
+    return true;
 }
 
 void CadLayoutWorkspace::selectItems(const juce::StringArray& ids)
@@ -1474,6 +1523,221 @@ void CadLayoutWorkspace::restoreParts()
         });
     pickedParts.clear();
     showStatus(restored > 0 ? juce::String(restored) + (restored == 1 ? " part" : " parts") + " added back to the layout. Type a quantity to make more copies." : "Every CAD part already has copies in the layout.");
+}
+
+//==============================================================================
+// The Sources dialog: every solid body of the model, told apart as finished, intermediate or hidden, with a tick for the ones that are manufactured.
+class CadLayoutWorkspace::SourcesDialog final : public juce::Component
+{
+public:
+    SourcesDialog(CadLayoutWorkspace& o) : owner(o)
+    {
+        infos = mfg::listSources(owner.document());
+        // Layout parts whose body is gone are listed too, ticked, so they can be removed on purpose.
+        for (const auto& s : owner.sourceStatesCache)
+            if (s.state == "missing" || s.state == "notSolid")
+            {
+                bool listed = false; for (const auto& i : infos) if (i.id == s.id) listed = true;
+                if (!listed) infos.insert(infos.begin(), { s.id, s.name, "missing", s.message, false });
+            }
+        std::set<juce::String> chosen; for (const auto& p : owner.current.parts) chosen.insert(p.partId);
+        const bool first = chosen.empty();
+        title.setText("Source parts: the CAD bodies that are manufactured", juce::dontSendNotification); title.setFont(juce::Font(15.0f, juce::Font::bold)); title.setColour(juce::Label::textColourId, kText); addAndMakeVisible(title);
+        help.setText("Finished bodies are complete parts. Intermediate bodies are inputs of other features (a Boolean operand, the target of a cut, hole or fillet) and are normally not manufactured. "
+                     "Identity is the model's own id, so renaming a body does not break the layout.", juce::dontSendNotification);
+        help.setColour(juce::Label::textColourId, kDim); help.setFont(12.5f); help.setJustificationType(juce::Justification::topLeft); addAndMakeVisible(help);
+        list.setViewedComponent(&content, false); list.setScrollBarsShown(true, false); addAndMakeVisible(list);
+        for (const auto& info : infos)
+        {
+            auto* toggle = toggles.add(new juce::ToggleButton());
+            const auto kindText = info.kind == "finished" ? "Finished body" : info.kind == "intermediate" ? "Intermediate" : info.kind == "hidden" ? "Hidden body" : "Missing";
+            toggle->setButtonText(info.name + "    [" + kindText + "]" + (info.note.isNotEmpty() ? "  " + info.note : juce::String()));
+            toggle->setTooltip("Model id: " + info.id);
+            toggle->setColour(juce::ToggleButton::textColourId, info.kind == "finished" ? kText : info.kind == "missing" ? kError : kDim);
+            toggle->setToggleState(first ? info.kind == "finished" : chosen.count(info.id) != 0, juce::dontSendNotification);
+            toggle->setComponentID(info.id); content.addAndMakeVisible(toggle);
+        }
+        for (auto* b : { &finishedButton, &allButton, &noneButton, &okButton, &cancelButton }) addAndMakeVisible(*b);
+        finishedButton.onClick = [this] { for (int i = 0; i < toggles.size(); ++i) toggles[i]->setToggleState(infos[(size_t) i].kind == "finished", juce::dontSendNotification); };
+        allButton.onClick = [this] { for (auto* t : toggles) t->setToggleState(true, juce::dontSendNotification); };
+        noneButton.onClick = [this] { for (auto* t : toggles) t->setToggleState(false, juce::dontSendNotification); };
+        okButton.onClick = [this] { apply(); }; cancelButton.onClick = [this] { close(); };
+        setSize(640, juce::jlimit(320, 620, 190 + (int) infos.size() * 26));
+    }
+    std::vector<juce::String> chosenIds() const { std::vector<juce::String> ids; for (auto* t : toggles) if (t->getToggleState()) ids.push_back(t->getComponentID()); return ids; }
+    void paint(juce::Graphics& g) override { g.fillAll(kBack); }
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(14);
+        title.setBounds(area.removeFromTop(24)); help.setBounds(area.removeFromTop(48)); area.removeFromTop(6);
+        auto buttons = area.removeFromBottom(30); area.removeFromBottom(8);
+        okButton.setBounds(buttons.removeFromRight(90)); buttons.removeFromRight(8); cancelButton.setBounds(buttons.removeFromRight(90));
+        finishedButton.setBounds(buttons.removeFromLeft(130)); buttons.removeFromLeft(6); allButton.setBounds(buttons.removeFromLeft(60)); buttons.removeFromLeft(6); noneButton.setBounds(buttons.removeFromLeft(60));
+        list.setBounds(area);
+        int y = 0; for (auto* t : toggles) { t->setBounds(0, y, area.getWidth() - 16, 26); y += 26; }
+        content.setSize(area.getWidth() - 16, juce::jmax(1, y));
+    }
+    juce::Image render()
+    {
+        resized(); juce::Image image(juce::Image::RGB, getWidth(), getHeight(), true); juce::Graphics g(image); g.fillAll(kBack); paintEntireComponent(g, false); return image;
+    }
+private:
+    void apply()
+    {
+        juce::String error;
+        if (!owner.applySourceSelection(chosenIds(), error)) { help.setText(error, juce::dontSendNotification); help.setColour(juce::Label::textColourId, kError); return; }
+        close();
+    }
+    void close() { if (auto* window = findParentComponentOfClass<juce::DialogWindow>()) window->exitModalState(0); }
+    CadLayoutWorkspace& owner;
+    std::vector<mfg::SourceInfo> infos;
+    juce::Label title, help;
+    juce::Viewport list; juce::Component content;
+    juce::OwnedArray<juce::ToggleButton> toggles;
+    juce::TextButton finishedButton { "Finished bodies only" }, allButton { "All" }, noneButton { "None" }, okButton { "Use these" }, cancelButton { "Cancel" };
+};
+
+void CadLayoutWorkspace::chooseSources()
+{
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(new SourcesDialog(*this));
+    options.dialogTitle = "Manufacturing sources"; options.dialogBackgroundColour = kBack; options.escapeKeyTriggersCloseButton = true; options.useNativeTitleBar = true; options.resizable = false;
+    options.launchAsync();
+}
+
+juce::Image CadLayoutWorkspace::sourcesDialogImage() { SourcesDialog dialog(*this); return dialog.render(); }
+
+bool CadLayoutWorkspace::applySourceSelection(const std::vector<juce::String>& ids, juce::String& error)
+{
+    const auto* p = printer(); if (p == nullptr) { error = "No printer is chosen."; return false; }
+    mfg::Geometry loaded; std::vector<mfg::SourceProblem> problems;
+    mfg::extractSources(document(), ids, loaded, problems);
+    mfg::SourceChange change;
+    const bool ok = edit([&](Layout& l, juce::String&) { change = mfg::applySources(l, ids, loaded, *p); return true; });
+    if (!ok) { error = statusText(); return false; }
+    pickedParts.clear();
+    juce::String message = juce::String((int) ids.size()) + (ids.size() == 1 ? " source part" : " source parts") + " chosen: " + juce::String(change.added) + " added, " + juce::String(change.removed) + " removed.";
+    for (const auto& problem : problems) message += " " + problem.message;
+    showStatus(message, !problems.empty());
+    return true;
+}
+
+void CadLayoutWorkspace::flipSelectedParts()
+{
+    const auto types = activeParts();
+    if (types.isEmpty()) { showStatus("Select a part in the list or the scene to flip it.", true); return; }
+    orientCache.clear();
+    if (edit([&](Layout& l, juce::String& e) { for (const auto& id : types) if (const auto* lp = l.findPart(id)) if (!mfg::setOrientation(l, id, (lp->orientX + 180) % 360, lp->orientY, e)) return false; return true; }))
+    {
+        int copies = 0; for (const auto& id : types) copies += current.quantity(id);
+        showStatus("Turned over: " + juce::String(types.size()) + (types.size() == 1 ? " part" : " parts") + ", " + juce::String(copies) + (copies == 1 ? " copy" : " copies") + ". Quantity changes keep this orientation; the CAD model is unchanged.");
+    }
+}
+
+juce::var CadLayoutWorkspace::command(const juce::var& args)
+{
+    auto reply = new juce::DynamicObject(); juce::var result(reply); juce::String error;
+    const auto action = args.getProperty("action", "state").toString();
+    const auto fail = [&](const juce::String& e) { reply->setProperty("ok", false); reply->setProperty("error", e); };
+    const auto partOf = [&](const char* key) { return args.getProperty(key, juce::var()).toString(); };
+    if (action == "update") syncFromDocument(true);
+    else if (action == "set_sources" || action == "add_source" || action == "remove_source")
+    {
+        std::vector<juce::String> ids;
+        if (action == "set_sources") { if (const auto* list = args["ids"].getArray()) for (const auto& v : *list) ids.push_back(v.toString()); }
+        else
+        {
+            for (const auto& p : current.parts) ids.push_back(p.partId);
+            const auto id = partOf("id");
+            if (action == "add_source") { if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id); }
+            else ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+        }
+        if (!applySourceSelection(ids, error)) fail(error);
+    }
+    else if (action == "set_quantity")
+    {
+        const auto part = partOf("part"); const int quantity = (int) args.getProperty("quantity", 1);
+        if (current.findPart(part) == nullptr) fail("There is no part " + part + " in the layout.");
+        else if (!edit([&](Layout& l, juce::String& e) { return mfg::setQuantity(l, part, quantity, activePlate.isNotEmpty() ? activePlate : l.plates.front().id, e); })) fail(statusText());
+    }
+    else if (action == "set_orientation" || action == "flip")
+    {
+        const auto part = partOf("part");
+        if (current.findPart(part) == nullptr) fail("There is no part " + part + " in the layout.");
+        else
+        {
+            orientCache.clear();
+            const bool ok = action == "flip" ? edit([&](Layout& l, juce::String& e) { const auto* lp = l.findPart(part); return mfg::setOrientation(l, part, (lp->orientX + 180) % 360, lp->orientY, e); })
+                                             : edit([&](Layout& l, juce::String& e) { return mfg::setOrientation(l, part, (int) args.getProperty("orientX", 0), (int) args.getProperty("orientY", 0), e); });
+            if (!ok) fail(statusText());
+        }
+    }
+    else if (action == "arrange") arrangeAll(false);
+    else if (action == "select_part") { const auto part = partOf("part"); for (size_t i = 0; i < current.parts.size(); ++i) if (current.parts[i].partId == part) { partsList.selectRow((int) i); } }
+    else if (action == "capture")
+    {
+        const auto path = partOf("path"); if (path.isEmpty()) { fail("path is required."); return result; }
+        auto request = juce::JSON::parse(R"({"operation":"capture"})"); request.getDynamicObject()->setProperty("path", path);
+        if (!view.controlCamera(request, error)) fail(error); else reply->setProperty("pending", true);
+    }
+    else if (action == "compose")
+    {
+        // Paints the workspace panels and overlay around a GPU capture of the scene (the capture must have finished).
+        const auto gpuFile = juce::File(partOf("gpu")); const auto out = juce::File(partOf("path"));
+        const auto image = juce::ImageFileFormat::loadFrom(gpuFile);
+        if (!image.isValid() || out == juce::File()) { fail("The GPU capture is not available yet."); return result; }
+        auto combined = createComponentSnapshot(getLocalBounds()); juce::Graphics g(combined);
+        const auto area = getLocalArea(&view, view.getLocalBounds());
+        g.drawImage(image, area.toFloat()); g.drawImageAt(view.createComponentSnapshot(view.getLocalBounds()), area.getX(), area.getY());
+        if (auto* o = overlayComponent()) g.drawImageAt(o->createComponentSnapshot(o->getLocalBounds()), o->getX(), o->getY());
+        out.deleteFile(); if (auto stream = out.createOutputStream()) juce::PNGImageFormat().writeImageToStream(combined, *stream);
+    }
+    else if (action == "sources_image")
+    {
+        const auto out = juce::File(partOf("path")); const auto image = sourcesDialogImage();
+        out.deleteFile(); if (auto stream = out.createOutputStream()) juce::PNGImageFormat().writeImageToStream(image, *stream);
+    }
+    else if (action != "state") fail("Unknown layout action: " + action);
+
+    // State.
+    if (!reply->hasProperty("ok")) reply->setProperty("ok", true);
+    reply->setProperty("status", statusText()); reply->setProperty("sourcesChosen", current.sourcesChosen);
+    juce::Array<juce::var> sources;
+    std::set<juce::String> inLayout; for (const auto& p : current.parts) inLayout.insert(p.partId);
+    for (const auto& info : mfg::listSources(document()))
+    {
+        auto* o = new juce::DynamicObject(); o->setProperty("id", info.id); o->setProperty("name", info.name); o->setProperty("kind", info.kind); o->setProperty("note", info.note); o->setProperty("selected", inLayout.count(info.id) != 0);
+        sources.add(juce::var(o));
+    }
+    reply->setProperty("sources", sources);
+    juce::Array<juce::var> parts;
+    for (const auto& lp : current.parts)
+    {
+        auto* o = new juce::DynamicObject(); o->setProperty("id", lp.partId); o->setProperty("name", partName(lp.partId)); o->setProperty("quantity", current.quantity(lp.partId));
+        o->setProperty("orientX", lp.orientX); o->setProperty("orientY", lp.orientY); o->setProperty("inGeometry", geometry.count(lp.partId) != 0);
+        juce::String state = "ok", message; for (const auto& s : sourceStatesCache) if (s.resolvedId == lp.partId || s.id == lp.partId) { state = s.state; message = s.message; }
+        o->setProperty("sourceState", state); if (message.isNotEmpty()) o->setProperty("message", message);
+        if (const auto found = geometry.find(lp.partId); found != geometry.end()) { Bnd_Box box; BRepBndLib::AddOptimal(found->second.shape, box, false, false); double x0, y0, z0, x1, y1, z1; box.Get(x0, y0, z0, x1, y1, z1); juce::Array<juce::var> size { x1 - x0, y1 - y0, z1 - z0 }; o->setProperty("cadSizeMm", size); }
+        parts.add(juce::var(o));
+    }
+    reply->setProperty("parts", parts);
+    juce::Array<juce::var> items; const auto issues = (printer() != nullptr) ? mfg::evaluate(current, geometry, *printer()) : std::map<juce::String, int>();
+    for (const auto& item : current.items)
+    {
+        auto* o = new juce::DynamicObject(); o->setProperty("id", item.id); o->setProperty("part", item.partId); o->setProperty("plate", item.plateId);
+        o->setProperty("x", item.x); o->setProperty("y", item.y); o->setProperty("rotZ", item.rotZ);
+        if (const auto found = issues.find(item.id); found != issues.end() && found->second != 0) o->setProperty("issues", mfg::describeIssues(found->second));
+        if (const auto* lp = current.findPart(item.partId); lp != nullptr && geometry.count(item.partId) != 0)
+        {
+            const auto oriented = mfg::orient(geometry.at(item.partId), lp->orientX, lp->orientY);
+            o->setProperty("printHeightMm", oriented.zMax - oriented.zMin);
+        }
+        items.add(juce::var(o));
+    }
+    reply->setProperty("items", items);
+    juce::Array<juce::var> problems; for (const auto& p : problemsCache) { auto* o = new juce::DynamicObject(); o->setProperty("id", p.id); o->setProperty("message", p.message); problems.add(juce::var(o)); }
+    reply->setProperty("problems", problems);
+    return result;
 }
 
 // Layout changes are steps of the one document history, so undo and redo here are the document's undo and redo.

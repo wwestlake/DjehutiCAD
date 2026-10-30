@@ -191,6 +191,8 @@ public:
             else if(k=="mfgIso"){line(3,8,12,3);line(12,3,21,8);line(21,8,12,13);line(12,13,3,8);line(3,8,3,19);line(3,19,12,23);line(12,23,21,19);line(21,19,21,8);line(12,13,12,23);}
             else if(k=="mfgGrid"){box(2,2,20,20);for(int i:{8,14}){line((float)i,2,(float)i,22);line(2,(float)i,22,(float)i);}g.setColour(juce::Colour(0xffff716b));line(2,22,22,22);g.setColour(juce::Colour(0xff7ee08a));line(2,2,2,22);}
             else if(k=="mfgTab"){plate(2,3,15,18);box(17,8,5,8);line(5,17,14,17);}
+            else if(k=="mfgSources"){box(3,3,12,5);box(3,10,12,5);box(3,17,12,5);line(17,5,19,7);line(19,7,22,3);line(17,12,19,14);line(19,14,22,10);}
+            else if(k=="mfgFlip"){box(4,8,16,10);juce::Path p;p.addCentredArc(12,12,9,9,0,-2.6f,-0.5f,true);g.strokePath(p,juce::PathStrokeType(1.5f));line(18,3,20,6);line(20,6,16,6);}
             else if(k=="mfgUpdate"){juce::Path p;p.addCentredArc(12,12,8,8,0,0.4f,3.2f,true);g.strokePath(p,juce::PathStrokeType(1.5f));juce::Path q;q.addCentredArc(12,12,8,8,0,3.5f,6.3f,true);g.strokePath(q,juce::PathStrokeType(1.5f));line(20,12,20,6);line(20,12,14,12);line(4,12,4,18);line(4,12,10,12);}
             else if(k=="mfgAddParts"){line(3,8,11,4);line(11,4,19,8);line(19,8,11,12);line(11,12,3,8);line(3,8,3,17);line(3,17,11,21);line(11,21,19,17);line(19,17,19,8);line(11,12,11,21);plus(19,5,4);}
             else if(k=="mfgExport"){box(3,12,18,10);arrow(12,16,12,2);}

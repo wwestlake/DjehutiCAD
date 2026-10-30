@@ -95,6 +95,8 @@ struct Layout
     std::vector<LayoutPart> parts;
     std::vector<LayoutItem> items;
     int nextNumber = 1;
+    // false: the layout takes the finished CAD bodies and Update from Model adds new ones. true: the user chose the source parts, and only they are used.
+    bool sourcesChosen = false;
     std::vector<BuildSurface> customSurfaces;   // user-defined surfaces, saved with the project
     juce::String displayUnit = "mm";            // "mm" or "in" (the keys the export units use); positions are always stored in millimetres
     bool showGrid = true, showCards = true;     // viewport aids; never part of the exported geometry
@@ -149,6 +151,36 @@ struct PartGeometry
 };
 using Geometry = std::map<juce::String, PartGeometry>;
 bool extractParts(const CadDocument& document, Geometry& geometry, juce::String& error);
+
+// ---- Source parts: which CAD bodies are manufactured ----
+// Every solid body (or assembly instance) of the model that could be a part, told apart as the user sees them:
+//   "finished"      visible and not an input of any other feature
+//   "intermediate"  an input of another feature (the operand of a Boolean, the target of a hole, fillet, text ...)
+//   "hidden"        hidden in the CAD workspace and not an input of anything
+// Identity is the feature (or instance) id, never the display name, so renaming never breaks a layout.
+struct SourceInfo { juce::String id, name, kind, note; bool instance = false; };
+std::vector<SourceInfo> listSources(const CadDocument& document);
+std::vector<juce::String> defaultSources(const CadDocument& document);   // the finished bodies
+
+struct SourceState
+{
+    juce::String id;          // as stored in the layout
+    juce::String resolvedId;  // the body it stands for now (differs from id when the CAD body was replaced)
+    juce::String name;        // current CAD name
+    juce::String state;       // "ok", "replaced", "ambiguous", "missing" or "notSolid"
+    juce::String message;     // a plain-language account, empty when ok
+};
+// Checks each id against the model. A source that is hidden because another feature consumed it (a Boolean, a cut that removed the bottom, a
+// fillet) follows its single successor, so editing a body does not orphan its layout entries; with several successors it is reported.
+std::vector<SourceState> resolveSources(const CadDocument& document, const std::vector<juce::String>& ids);
+struct SourceProblem { juce::String id, message; };
+// Geometry of exactly these bodies (a hidden one is allowed when it was chosen). A body that cannot be used is reported, the rest still load.
+bool extractSources(const CadDocument& document, const std::vector<juce::String>& ids, Geometry& geometry, std::vector<SourceProblem>& problems);
+// The layout's entries for oldId (part, copies) now belong to newId; quantity, orientation, name, colour and every pose are kept.
+bool relinkSource(Layout& layout, const juce::String& oldId, const juce::String& newId);
+// Replaces the chosen source parts: new ones join the first plate (one copy, arranged), removed ones leave with their copies. Marks the choice as explicit.
+struct SourceChange { int added = 0, removed = 0; };
+SourceChange applySources(Layout& layout, const std::vector<juce::String>& ids, const Geometry& geometry, const PrinterProfile& printer);
 
 // A part turned by its orientation (before the free turn about Z): convex hull of its footprint and its Z extent.
 struct OrientedPart { std::vector<Pt> hull; double zMin = 0.0, zMax = 0.0; };

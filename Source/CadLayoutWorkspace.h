@@ -73,6 +73,19 @@ public:
     juce::TextButton& addPartsToolbarButton() { return addPartsButton; }
     juce::ListBox& partsListBox() { return partsList; }
     void updateFromCad() { syncFromDocument(true); }
+    void syncNow() { syncFromDocument(false); }   // what the timer does when the model or layout changed: nothing is stored
+    // Source parts: which CAD bodies are manufactured (by id; names are only displayed). The dialog lists every solid body with what it is.
+    void chooseSources();
+    bool applySourceSelection(const std::vector<juce::String>& ids, juce::String& error);
+    void flipSelectedParts();   // turns the selected parts over (180 degrees about X): every copy, the CAD model untouched
+    const std::vector<djehuti::cad::mfg::SourceState>& sourceStates() const { return sourceStatesCache; }
+    const std::vector<djehuti::cad::mfg::SourceProblem>& sourceProblems() const { return problemsCache; }
+    const djehuti::cad::mfg::Geometry& partGeometry() const { return geometry; }
+    juce::TextButton& updateToolbarButton() { return updateButton; }
+    juce::TextButton& flipToolbarButton() { return flipButton; }
+    juce::TextButton& sourcesToolbarButton() { return sourcesButton; }
+    juce::var command(const juce::var& arguments);   // automation (the cad_layout tool): state, sources, update, quantity, orientation, capture
+    juce::Image sourcesDialogImage();                 // the Sources dialog, rendered for documentation and checks
 
 private:
     class Overlay;
@@ -80,6 +93,8 @@ private:
     class PartsModel;
     class PlatesModel;
     class Toolbar;
+    class SourcesDialog;
+    friend class SourcesDialog;
     friend class Toolbar;
     friend class Overlay;
     friend class PlateStrip;
@@ -111,7 +126,7 @@ private:
     juce::String partName(const juce::String& partId) const;
     const djehuti::cad::mfg::OrientedPart* orientedFor(const juce::String& partId) const;
 
-    void edit(const std::function<bool(Layout&, juce::String&)>& action);
+    bool edit(const std::function<bool(Layout&, juce::String&)>& action);
     bool pressed(const juce::String& drawId, const juce::ModifierKeys& mods);
     void dragged(const std::array<float, 3>& delta, bool finished);
     bool manipulated(const Viewport3D::Manipulation& m);
@@ -162,6 +177,9 @@ private:
     std::unique_ptr<Overlay> overlay;
     std::unique_ptr<PlateStrip> strip;
     std::unique_ptr<Toolbar> toolbar;
+    std::vector<djehuti::cad::mfg::SourceState> sourceStatesCache;     // each layout part checked against the model at the last sync
+    std::vector<djehuti::cad::mfg::SourceProblem> problemsCache;       // sources that could not be loaded
+    juce::String extractedKey;                                          // which bodies the current geometry was extracted for
     std::unique_ptr<PartsModel> partsModel;
     std::unique_ptr<PlatesModel> platesModel;
     juce::ListBox partsList, platesList;
@@ -171,7 +189,7 @@ private:
     juce::Label printerNote, partTitle, itemTitle, colourTitle, plateTitle, exportTitle, status, spacingLabel, snapLabel, qtyLabel, nameLabel, surfaceLabel;
     juce::TextButton arrangeAllButton { "Arrange all" }, arrangeFreeButton { "Arrange free" }, alignButton { "Align" }, distributeButton { "Distribute" }, gridButton { "Grid" }, snapNowButton { "Snap to grid" },
         copyButton { "Copy" }, deleteButton { "Delete" }, rotateButton { "Rotate 90" }, allPlatesButton { "All plates" }, focusButton { "Focus plate" }, topButton { "Top" }, isoButton { "Iso" },
-        updateButton { "Update from CAD" }, addPartsButton { "Add parts" }, undoButton { "Undo" }, redoButton { "Redo" }, exportButton { "Export Bambu project..." }, profileButton { "Printer..." }, addPlateButton { "+ Plate" }, duplicatePlateButton { "Duplicate" }, removePlateButton { "Remove" },
+        updateButton { "Update from Model" }, sourcesButton { "Sources..." }, flipButton { "Flip over" }, addPartsButton { "Add parts" }, undoButton { "Undo" }, redoButton { "Redo" }, exportButton { "Export Bambu project..." }, profileButton { "Printer..." }, addPlateButton { "+ Plate" }, duplicatePlateButton { "Duplicate" }, removePlateButton { "Remove" },
         customSurfaceButton { "Custom..." }, allSurfacesButton { "All plates" }, qtyMinus { "-" }, qtyPlus { "+" }, poseApplyButton { "Apply" }, turnLeft { "-90" }, turnRight { "+90" }, pickColourButton { "Pick..." }, cadColourButton { "CAD colour" };
     juce::Rectangle<int> colourSwatch;
     std::unique_ptr<juce::FileChooser> chooser;

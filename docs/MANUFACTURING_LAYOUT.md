@@ -164,3 +164,28 @@ Not covered: native mouse input (the pointer events are delivered to the viewpor
 - Ticks and numbers are engraved on the bottom and left rims as plate geometry (a small stroke font): 0, 1, 2, ... per 10 mm along the bottom edge (left to right) and 1, 2, ... up the left edge (the origin is numbered once). Zoomed far out they step to every 50 mm; in inches they count inches. Verified: the layout origin is the bottom-left printable corner in top view, X right, Y up, so nothing about placement or export changed.
 - The tab text (`PLATE 01 - TEXTURED PEI`) is engraved on the tab's label face in the same way and is rebuilt when the plate's surface changes. "PEI" names drop the word PLATE; other names keep it (`ENGINEERING PLATE`).
 - The earlier screen-space edge labels, origin marker and tab text were removed.
+
+## Source parts, model synchronisation and orientation
+
+**What is manufactured.** The layout's parts are CAD bodies chosen by the user. `Sources...` lists every solid body of the model, told apart as
+*finished* (visible and not an input of any other feature), *intermediate* (an input of a Boolean, cut, hole, fillet, text and so on) and *hidden*, with a
+tick for the ones that are manufactured. Until the user chooses, the layout takes the finished bodies only; the choice is then stored
+(`sourcesChosen`) and only the chosen bodies are used. Adding, removing or changing sources is one undoable step; a removed source leaves with its copies.
+
+**Identity.** Layout parts are keyed by the model's feature (or instance) id and never by name, so renaming a body changes only what is displayed.
+The earlier "empty layout after editing" had a different cause: an edit that consumes a body (a cut that removes the bottom, a Boolean, a fillet)
+produces a new feature id, so the layout pointed at a dead id, the new body appeared only after Update, and Update dropped the old copies and added a
+default part, losing quantity and orientation.
+
+**Following edits.** A source that is hidden because other features consumed it is followed to the single body made from it, keeping quantity,
+orientation, name, colour and every pose. The link is shown at once but stored only with the next edit or **Update from Model** (a timer must not write a document
+command, which would end the Redo history). With several successors the source is reported as ambiguous. A deleted body or one without solid geometry stays in the
+layout as a missing source, with its copies, and the status line and the Sources dialog say so in plain words; it can be removed on purpose. **Update from Model** re-reads
+the geometry, adds new finished bodies (unless the sources were chosen) and reports what it did.
+
+**Orientation and replication.** Orientation belongs to the part, not to a copy: `orientX` and `orientY` (multiples of 90 degrees, applied before the free
+turn about Z) apply to every copy, so quantity changes keep it and replicas need no manual rotation. **Flip over** turns the selected parts 180 degrees
+about X (a hollow part printed open end down). Layout orientation never changes the CAD model.
+
+**Automation.** `cad_layout` (state, update, set_sources, add_source, remove_source, set_quantity, set_orientation, flip, arrange, capture, compose,
+sources_image) and `tools/cad_api/layout_workflow.py`. Checks: `--cad-layout-source-check` (39 checks).

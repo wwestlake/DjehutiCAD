@@ -220,6 +220,7 @@ juce::var toJson(const ManufacturingData& data)
     juce::Array<juce::var> plates, parts, items;
     for (const auto& p : l.plates) { auto* o = new juce::DynamicObject(); o->setProperty("id", p.id); o->setProperty("name", p.name); if (p.surfaceId.isNotEmpty()) o->setProperty("surface", p.surfaceId); plates.add(juce::var(o)); }
     layout->setProperty("units", l.displayUnit); layout->setProperty("grid", l.showGrid); layout->setProperty("cards", l.showCards);
+    if (l.sourcesChosen) layout->setProperty("sourcesChosen", true);
     juce::Array<juce::var> surfaces;
     for (const auto& s : l.customSurfaces)
     {
@@ -273,6 +274,7 @@ bool fromJson(const juce::var& json, ManufacturingData& data, juce::String& erro
     if (l.hasProperty("units")) { const auto u = l["units"].toString(); if (u != "mm" && u != "in") { error = "Unknown display unit '" + u + "' in the layout."; return false; } out.displayUnit = u; }
     if (l.hasProperty("grid")) out.showGrid = (bool) l["grid"];
     if (l.hasProperty("cards")) out.showCards = (bool) l["cards"];
+    if (l.hasProperty("sourcesChosen")) out.sourcesChosen = (bool) l["sourcesChosen"];
     if (const auto* list = l["surfaces"].getArray())
         for (const auto& v : *list)
         {
@@ -434,12 +436,11 @@ double hullArea(const std::vector<Pt>& poly)
     return std::abs(a) * 0.5;
 }
 
-bool extractParts(const CadDocument& document, Geometry& geometry, juce::String& error)
+namespace
 {
-    geometry.clear();
-    CadExportSettings settings; settings.format = CadExportFormat::step;   // no output: parts and bounds only
-    CadExportPlan plan;
-    if (!exporting::plan(document, settings, plan, error)) return false;
+// Copies the planned parts into placed, measured geometry (the live document is untouched).
+bool appendPlanned(const CadDocument& document, const CadExportPlan& plan, Geometry& geometry, juce::String& error)
+{
     const auto& appearance = document.manufacturingData().appearance;
     for (const auto& part : plan.parts)
     {
@@ -464,6 +465,154 @@ bool extractParts(const CadDocument& document, Geometry& geometry, juce::String&
         geometry[g.partId] = std::move(g);
     }
     return true;
+}
+
+bool solidBody(const CadFeature& f) { return f.type != "sketch" && !f.shape.IsNull() && TopExp_Explorer(f.shape, TopAbs_SOLID).More(); }
+
+// Does feature f take body `id` as an input (consume it)? The lettering solid of an inlay is its own part, not a consumer of the recess.
+bool takesInput(const CadFeature& f, const juce::String& id)
+{
+    if (f.id == id) return false;
+    if (f.type == "text" && f.modeling["operation"].toString() == "inlay_body") return false;
+    if (f.firstOperand == id || f.secondOperand == id || f.targetFeatureId == id) return true;
+    if (replicationDependencies(f.replication).contains(id)) return true;
+    return modelingDependencies(f.modeling).contains(id);
+}
+
+std::vector<const CadFeature*> consumersOf(const CadDocument& document, const juce::String& id)
+{
+    std::vector<const CadFeature*> found;
+    for (const auto& f : document.features()) if (solidBody(f) && takesInput(f, id)) found.push_back(&f);
+    return found;
+}
+}
+
+bool extractParts(const CadDocument& document, Geometry& geometry, juce::String& error)
+{
+    geometry.clear();
+    CadExportSettings settings; settings.format = CadExportFormat::step;   // no output: parts and bounds only
+    CadExportPlan plan;
+    if (!exporting::plan(document, settings, plan, error)) return false;
+    return appendPlanned(document, plan, geometry, error);
+}
+
+std::vector<SourceInfo> listSources(const CadDocument& document)
+{
+    std::vector<SourceInfo> out;
+    std::map<juce::String, std::vector<const CadMechanicalInstance*>> instancesOf;
+    for (const auto& instance : document.mechanicsData().instances) instancesOf[instance.featureId].push_back(&instance);
+    for (const auto& f : document.features())
+    {
+        if (!solidBody(f)) continue;
+        const auto consumers = consumersOf(document, f.id);
+        juce::String kind = !consumers.empty() ? "intermediate" : f.visible ? "finished" : "hidden", note;
+        if (!consumers.empty()) { juce::StringArray names; for (const auto* c : consumers) names.add(c->name); note = "Input to " + names.joinIntoString(", "); if (!f.visible) note += " (hidden)"; }
+        else if (!f.visible) note = "Hidden in the CAD workspace";
+        const auto found = instancesOf.find(f.id);
+        if (found == instancesOf.end()) { out.push_back({ f.id, f.name, kind, note, false }); continue; }
+        for (const auto* instance : found->second) out.push_back({ instance->id, instance->name + " (" + f.name + ")", kind, note, true });
+    }
+    return out;
+}
+
+std::vector<juce::String> defaultSources(const CadDocument& document)
+{
+    std::vector<juce::String> ids;
+    for (const auto& s : listSources(document)) if (s.kind == "finished") ids.push_back(s.id);
+    return ids;
+}
+
+std::vector<SourceState> resolveSources(const CadDocument& document, const std::vector<juce::String>& ids)
+{
+    std::vector<SourceState> out;
+    for (const auto& id : ids)
+    {
+        SourceState s; s.id = id; s.resolvedId = id; s.state = "ok";
+        if (const auto* instance = document.mechanicsData().findInstance(id))
+        {
+            const auto* f = document.find(instance->featureId);
+            s.name = instance->name;
+            if (f == nullptr || !solidBody(*f)) { s.state = "missing"; s.message = instance->name + " has no solid body any more."; }
+            out.push_back(s); continue;
+        }
+        const auto* f = document.find(id);
+        if (f == nullptr) { s.state = "missing"; s.name = id; s.message = "The CAD body " + id + " was deleted from the model. Remove it from the layout or choose another source."; out.push_back(s); continue; }
+        s.name = f->name;
+        if (!solidBody(*f)) { s.state = "notSolid"; s.message = f->name + " has no solid geometry (it may have failed to rebuild)."; out.push_back(s); continue; }
+        // A body that is hidden because other features consumed it stands for what was made from it.
+        const CadFeature* current = f; std::set<juce::String> seen { f->id };
+        while (!current->visible)
+        {
+            const auto consumers = consumersOf(document, current->id);
+            if (consumers.empty()) break;
+            if (consumers.size() > 1)
+            {
+                juce::StringArray names; for (const auto* c : consumers) names.add(c->name);
+                s.state = "ambiguous"; s.message = f->name + " was used to make " + names.joinIntoString(" and ") + ". Choose which one to manufacture.";
+                break;
+            }
+            current = consumers.front();
+            if (!seen.insert(current->id).second) break;
+        }
+        if (s.state == "ok" && current != f)
+        {
+            s.state = "replaced"; s.resolvedId = current->id;
+            s.message = f->name + " was used to make " + current->name + "; the layout now follows " + current->name + ".";
+        }
+        out.push_back(s);
+    }
+    return out;
+}
+
+bool extractSources(const CadDocument& document, const std::vector<juce::String>& ids, Geometry& geometry, std::vector<SourceProblem>& problems)
+{
+    geometry.clear(); problems.clear();
+    for (const auto& id : ids)
+    {
+        CadExportSettings settings; settings.format = CadExportFormat::step; settings.partIds.add(id); settings.includeHidden = true;
+        CadExportPlan plan; juce::String error;
+        if (!exporting::plan(document, settings, plan, error) || !appendPlanned(document, plan, geometry, error)) problems.push_back({ id, error });
+    }
+    return true;
+}
+
+bool relinkSource(Layout& layout, const juce::String& oldId, const juce::String& newId)
+{
+    if (oldId == newId) return false;
+    bool changed = false;
+    const bool exists = layout.findPart(newId) != nullptr;
+    for (auto& item : layout.items) if (item.partId == oldId) { item.partId = newId; changed = true; }
+    if (auto* part = layout.findPart(oldId))
+    {
+        if (exists) layout.parts.erase(std::remove_if(layout.parts.begin(), layout.parts.end(), [&](const LayoutPart& p) { return &p == part; }), layout.parts.end());
+        else part->partId = newId;
+        changed = true;
+    }
+    return changed;
+}
+
+SourceChange applySources(Layout& layout, const std::vector<juce::String>& ids, const Geometry& geometry, const PrinterProfile& printer)
+{
+    SourceChange change; layout.sourcesChosen = true;
+    std::set<juce::String> wanted(ids.begin(), ids.end());
+    std::vector<juce::String> leaving;
+    for (const auto& p : layout.parts) if (wanted.count(p.partId) == 0) leaving.push_back(p.partId);
+    for (const auto& id : leaving)
+    {
+        layout.items.erase(std::remove_if(layout.items.begin(), layout.items.end(), [&](const LayoutItem& i) { return i.partId == id; }), layout.items.end());
+        layout.parts.erase(std::remove_if(layout.parts.begin(), layout.parts.end(), [&](const LayoutPart& p) { return p.partId == id; }), layout.parts.end());
+        ++change.removed;
+    }
+    if (layout.plates.empty()) addPlate(layout);
+    for (const auto& id : ids)
+        if (layout.findPart(id) == nullptr)
+        {
+            layout.parts.push_back({ id, 0, 0, std::nullopt });
+            layout.items.push_back({ "copy-" + juce::String(layout.nextNumber++), id, layout.plates.front().id, 0.0, 0.0, 0.0 });   // the same id scheme as newItemId
+            ++change.added;
+        }
+    if (change.added > 0) arrange(layout, geometry, printer, true);
+    return change;
 }
 
 OrientedPart orient(const PartGeometry& part, int ox, int oy)

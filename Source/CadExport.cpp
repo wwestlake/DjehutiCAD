@@ -477,7 +477,7 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
             const auto* feature = document.find(id);
             if (feature == nullptr) { error = "There is no body or instance with id " + id + "."; return false; }
             if (feature->type == "sketch") { error = feature->name + " is a sketch; only solid bodies can be exported."; return false; }
-            if (!feature->visible) { error = feature->name + " is hidden (for example a Boolean operand consumed by another body). Export the resulting body instead, or show it first."; return false; }
+            if (!feature->visible && !settings.includeHidden) { error = feature->name + " is hidden (for example a Boolean operand consumed by another body). Export the resulting body instead, or show it first."; return false; }
             if (!hasSolid(feature->shape)) { error = feature->name + " has no solid geometry to export."; return false; }
             addFeature(*feature);
         }

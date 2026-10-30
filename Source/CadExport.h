@@ -55,6 +55,7 @@ struct CadExportSettings
     std::optional<CadExportLayout> layout;
     CadExportFormat format = CadExportFormat::threeMF;
     juce::StringArray partIds;   // feature or instance ids; empty = every visible part of the modeled assembly
+    bool includeHidden = false;  // allow a named body that is hidden in CAD (Manufacturing Layout, where the user chose it)
     CadMeshQuality quality;
     juce::File output;           // STL with several parts: one file per part beside it, "<name>-<part>.stl"
     bool overwrite = false;
