@@ -73,6 +73,20 @@ public:
     juce::TextButton& addPartsToolbarButton() { return addPartsButton; }
     juce::ListBox& partsListBox() { return partsList; }
     void updateFromCad() { syncFromDocument(true); }
+    // Full 3-D placement of the selected copies (the same operations as the inspector, the toolbar and the viewport gizmo).
+    void placeOnPlate() { placeSelectedOnPlate(); }
+    void turnSelectedAbout(char axis, double degrees) { turnAbout(axis, degrees); }
+    void resetSelectedOrientation() { resetRotation(); }
+    juce::Component& inspectorComponent();
+    juce::Viewport& inspectorViewport() { return inspectorView; }
+    bool manipulatedForTest(const Viewport3D::Manipulation& m) { return manipulated(m); }
+    juce::ToggleButton& allCopiesButton() { return allCopiesToggle; }
+    juce::TextEditor& poseZField() { return poseZ; }
+    juce::TextEditor& rotationXField() { return rotXField; }
+    juce::TextEditor& rotationYField() { return rotYField; }
+    juce::TextEditor& rotationZField() { return poseRot; }
+    void applyPoseFields() { applyPose(); }
+    void applyRotationFields() { applyRotation(); }
     void syncNow() { syncFromDocument(false); }   // what the timer does when the model or layout changed: nothing is stored
     // Source parts: which CAD bodies are manufactured (by id; names are only displayed). The dialog lists every solid body with what it is.
     void chooseSources();
@@ -94,7 +108,9 @@ private:
     class PlatesModel;
     class Toolbar;
     class SourcesDialog;
+    class InspectorContent;
     friend class SourcesDialog;
+    friend class InspectorContent;
     friend class Toolbar;
     friend class Overlay;
     friend class PlateStrip;
@@ -125,6 +141,16 @@ private:
     juce::Colour effectiveColour(const juce::String& partId) const;
     juce::String partName(const juce::String& partId) const;
     const djehuti::cad::mfg::OrientedPart* orientedFor(const juce::String& partId) const;
+    const djehuti::cad::mfg::OrientedPart* orientedFor(const djehuti::cad::mfg::LayoutItem& item) const;   // this copy's own orientation
+    // Property inspector (right panel): sections of labelled controls in a scrolling column.
+    int layoutInspector(int width);
+    juce::StringArray rotationTargets() const;   // the selected copies, else every copy of the parts picked in the list
+    void applyRotation();
+    void turnAbout(char axis, double degrees);
+    void resetRotation();
+    void placeSelectedOnPlate();
+    void liftSelected(double deltaMm);
+    juce::String sourceDescription(const juce::String& partId) const;
 
     bool edit(const std::function<bool(Layout&, juce::String&)>& action);
     bool pressed(const juce::String& drawId, const juce::ModifierKeys& mods);
@@ -184,7 +210,7 @@ private:
     std::unique_ptr<PlatesModel> platesModel;
     juce::ListBox partsList, platesList;
     juce::ComboBox printerBox, orientX, orientY, namedColours, surfaceBox, unitBox;
-    juce::TextEditor poseX, poseY, poseRot, plateName, colourHex, filaments, spacing, snap, qtyValue, partNameEdit;
+    juce::TextEditor poseZ, rotXField, rotYField, poseX, poseY, poseRot, plateName, colourHex, filaments, spacing, snap, qtyValue, partNameEdit;
     juce::ToggleButton gridToggle { "Plate grid" }, cardToggle { "Plate tab" }, snapToggle { "Snap" }, bambuToggle { "Bambu Studio project metadata" };
     juce::Label printerNote, partTitle, itemTitle, colourTitle, plateTitle, exportTitle, status, spacingLabel, snapLabel, qtyLabel, nameLabel, surfaceLabel;
     juce::TextButton arrangeAllButton { "Arrange all" }, arrangeFreeButton { "Arrange free" }, alignButton { "Align" }, distributeButton { "Distribute" }, gridButton { "Grid" }, snapNowButton { "Snap to grid" },
@@ -192,6 +218,12 @@ private:
         updateButton { "Update from Model" }, sourcesButton { "Sources..." }, flipButton { "Flip over" }, addPartsButton { "Add parts" }, undoButton { "Undo" }, redoButton { "Redo" }, exportButton { "Export Bambu project..." }, profileButton { "Printer..." }, addPlateButton { "+ Plate" }, duplicatePlateButton { "Duplicate" }, removePlateButton { "Remove" },
         customSurfaceButton { "Custom..." }, allSurfacesButton { "All plates" }, qtyMinus { "-" }, qtyPlus { "+" }, poseApplyButton { "Apply" }, turnLeft { "-90" }, turnRight { "+90" }, pickColourButton { "Pick..." }, cadColourButton { "CAD colour" };
     juce::Rectangle<int> colourSwatch;
+    std::unique_ptr<InspectorContent> inspector; juce::Viewport inspectorView;
+    juce::Label secPart, secPosition, secOrientation, lblName, lblSource, lblQty, qtyUnit, lblX, lblY, lblZ, unitX, unitY, unitZ, lblRotX, lblRotY, lblRotZ, degX, degY, degZ, lblColour, lblNamed, lblFilaments,
+                sourceNote, coordNote, rotationNote, exportNote;
+    juce::TextButton applyPositionButton { "Apply position" }, placePanelButton { "Place on plate" }, revertPoseButton { "Revert" }, applyRotationButton { "Apply rotation" }, resetRotationButton { "Reset orientation" },
+                     flipPanelButton { "Flip over" }, xMinus { "-90" }, xPlus { "+90" }, yMinus { "-90" }, yPlus { "+90" }, placeButton { "Place on plate" }, resetOrientButton { "Reset orientation" };
+    juce::ToggleButton allCopiesToggle { "Turn every copy of the part" };
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CadLayoutWorkspace)

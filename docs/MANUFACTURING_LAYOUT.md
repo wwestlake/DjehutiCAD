@@ -183,9 +183,21 @@ command, which would end the Redo history). With several successors the source i
 layout as a missing source, with its copies, and the status line and the Sources dialog say so in plain words; it can be removed on purpose. **Update from Model** re-reads
 the geometry, adds new finished bodies (unless the sources were chosen) and reports what it did.
 
-**Orientation and replication.** Orientation belongs to the part, not to a copy: `orientX` and `orientY` (multiples of 90 degrees, applied before the free
+**Orientation and replication.** Orientation belongs to the part, not to a copy: `orientX` and `orientY` (any angle; see the 3-D placement section below; applied before the free
 turn about Z) apply to every copy, so quantity changes keep it and replicas need no manual rotation. **Flip over** turns the selected parts 180 degrees
 about X (a hollow part printed open end down). Layout orientation never changes the CAD model.
 
 **Automation.** `cad_layout` (state, update, set_sources, add_source, remove_source, set_quantity, set_orientation, flip, arrange, capture, compose,
 sources_image) and `tools/cad_api/layout_workflow.py`. Checks: `--cad-layout-source-check` (39 checks).
+
+## Property inspector and full 3-D placement
+
+The right-hand panel is a scrolling inspector in five sections: **Part** (selected name, manufacturing name, CAD source, quantity), **Position** (X, Y, Z with the coordinate reference stated; Apply position, Place on plate, Revert), **Orientation** (rotation about X, Y, Z in degrees, +/-90 buttons, Reset orientation, Flip over, and a box choosing whether a turn is shared by every copy of the part), **Appearance** and **Export properties** (Bambu Studio metadata, material and printer profile). Every field has a visible label and a unit.
+
+Coordinates are plate coordinates: origin at the plate's front-left corner, X right, Y toward the back, Z up. X and Y are the centre of the part's footprint; Z is the height of its lowest point above the plate. Orientation is `Rz(z) . Ry(y) . Rx(x)` about the fixed plate axes (X first, then Y, then Z). Typing angles, the +/-90 buttons, the toolbar, the keys and the viewport rings all edit the same three angles; a ring turn is composed with the current orientation and then read back as X, Y, Z. Any angle is allowed, including compound angles.
+
+Raising a part is never undone for you: only **Place on plate** (key P, toolbar) lowers it, so that the lowest point of the transformed geometry touches the surface, keeping orientation and X, Y. PageUp/PageDown raise or lower the selection. Tilted or overhanging parts are valid (they need supports, which are outside this feature). Placements are flagged only when they lie beyond the printable X/Y area, exceed the printer height, intersect another part, or sink below the plate surface.
+
+Viewport: the selected part shows arrows for X, Y and Z translation and rings for rotation about X, Y and Z (Ctrl snaps to the snap size and 15 degrees). All edits are undoable layout commands in the document history, are saved with the document, and are exported as each copy's exact build transform. Replicas keep their own position and height; the shared orientation applies to all copies when "every copy" is ticked, and a copy can also be tilted on its own. None of this touches the CAD model.
+
+`cad_layout` actions: `select_item`, `set_pose` (x, y, z, rotZ), `set_rotation` (x, y, z, allCopies), `turn` (axis, degrees, allCopies), `place_on_plate`, `reset_orientation`; item state reports `z`, `rotX`, `rotY`, `rotation`. Checks: `--cad-layout-source-check` (63 checks including compound rotation, Place on Plate, validation, undo/redo, replicas, export transforms, save/reopen); live workflow `tools/cad_api/layout_pose_workflow.py`. Screenshots are in `docs/images/layout-pose/`.

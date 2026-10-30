@@ -173,6 +173,26 @@ std::vector<mfg::BuildSurface> surfaceChoices(const mfg::Layout& layout, const m
 
 //==============================================================================
 // Names and counts of the plates, drawn over the 3-D scene where the plates are, with the active plate outlined.
+// The scrolling column behind the property inspector: it draws the thin rules under the section titles and the colour swatch.
+class CadLayoutWorkspace::InspectorContent final : public juce::Component
+{
+public:
+    explicit InspectorContent(CadLayoutWorkspace& o) : owner(o) {}
+    std::vector<juce::Rectangle<int>> rules; juce::Rectangle<int> swatch;
+    void paint(juce::Graphics& g) override
+    {
+        g.setColour(kLine); for (const auto& r : rules) g.fillRect(r);
+        if (!swatch.isEmpty())
+        {
+            const auto partId = owner.selectedPartId();
+            if (partId.isNotEmpty()) { g.setColour(owner.effectiveColour(partId)); g.fillRoundedRectangle(swatch.toFloat(), 4.0f); }
+            g.setColour(juce::Colours::white.withAlpha(0.55f)); g.drawRoundedRectangle(swatch.toFloat(), 4.0f, 1.0f);
+        }
+    }
+private:
+    CadLayoutWorkspace& owner;
+};
+
 class CadLayoutWorkspace::Overlay final : public juce::Component
 {
 public:
@@ -200,7 +220,7 @@ public:
             g.setColour(bad > 0 ? kError : active ? kAccent : kText); g.setFont(13.0f); g.drawText(text, box.toNearestInt(), juce::Justification::centred);
         }
         g.setColour(juce::Colour(0xff8fa4ad)); g.setFont(12.0f);
-        g.drawFittedText("Left-drag a part to move it (drop it on another plate to move it there) | drag empty space to orbit | right-drag or Shift-drag to pan | wheel zooms | Del deletes, Ctrl+D copies, R rotates 90 deg, A arranges",
+        g.drawFittedText("Drag a part to move it | selected part: arrows move along X, Y, Z and rings turn about X, Y, Z | P places on the plate, PgUp/PgDn raise or lower | R turns 90 deg about Z | Del, Ctrl+D, A | drag empty space to orbit, wheel zooms",
                          10, 26, getWidth() - 20, 18, juce::Justification::left, 1);
     }
 private:
@@ -478,12 +498,6 @@ void CadLayoutWorkspace::timerCallback()
 void CadLayoutWorkspace::paint(juce::Graphics& g)
 {
     g.fillAll(kBack);
-    if (!colourSwatch.isEmpty())
-    {
-        const auto partId = selectedPartId();
-        if (partId.isNotEmpty()) { g.setColour(effectiveColour(partId)); g.fillRoundedRectangle(colourSwatch.toFloat(), 4.0f); }
-        g.setColour(juce::Colours::white.withAlpha(0.55f)); g.drawRoundedRectangle(colourSwatch.toFloat(), 4.0f, 1.0f);
-    }
 }
 
 //==============================================================================
@@ -521,16 +535,19 @@ void CadLayoutWorkspace::buildUi()
         const auto id = catalog.all()[(size_t) index].id;
         edit([id](Layout& l, juce::String&) { l.printerId = id; return true; });
     };
-    for (auto* c : { &orientX, &orientY }) { for (int i = 0; i < 4; ++i) c->addItem(juce::String(i * 90) + " deg", i + 1); c->onChange = [this] { if (!updating) applyOrientation(); }; addAndMakeVisible(*c); }
-    orientX.setTooltip("Turn the part about X before it lies on the plate: 180 deg puts it upside down. Applies to every copy; the CAD model is never changed."); orientY.setTooltip("Turn the part about Y before it lies on the plate. Applies to every copy.");
     const char* names[] = { "Black", "White", "Grey", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Brown", "Metallic blue", "Silver", "Natural", "Signal red" };
     namedColours.addItem("Named colour...", 1000); for (int i = 0; i < (int) std::size(names); ++i) namedColours.addItem(names[i], i + 1);
     namedColours.onChange = [this] { juce::uint32 argb = 0; if (!updating && namedColours.getSelectedId() != 1000 && mfg::colourFromText(namedColours.getText(), argb)) setOverride(argb); };
     addAndMakeVisible(namedColours);
     colourHex.setTextToShowWhenEmpty("#RRGGBB", kDim); colourHex.onReturnKey = [this] { applyColourText(); }; colourHex.onFocusLost = [this] { if (!updating) applyColourText(); };
     colourHex.setTooltip("Manufacturing colour as #RRGGBB or a colour name. Leave it to use the colour of the CAD part."); addAndMakeVisible(colourHex);
-    for (auto* e : { &poseX, &poseY, &poseRot }) { e->setInputRestrictions(9, "-0123456789."); e->onReturnKey = [this] { applyPose(); }; addAndMakeVisible(*e); }
-    poseX.setTooltip("X position of the selected part on its plate (mm)."); poseY.setTooltip("Y position of the selected part on its plate (mm)."); poseRot.setTooltip("Turn about Z (degrees).");
+    for (auto* e : { &poseX, &poseY, &poseZ, &poseRot, &rotXField, &rotYField }) { e->setInputRestrictions(9, "-0123456789."); e->setJustification(juce::Justification::centredLeft); addAndMakeVisible(*e); }
+    for (auto* e : { &poseX, &poseY, &poseZ }) e->onReturnKey = [this] { applyPose(); };
+    for (auto* e : { &poseRot, &rotXField, &rotYField }) e->onReturnKey = [this] { applyRotation(); };
+    poseX.setTooltip("X position: the centre of the part's footprint, measured from the plate's left edge. Press Return to apply."); poseY.setTooltip("Y position: the centre of the part's footprint, measured from the plate's front edge. Press Return to apply.");
+    poseZ.setTooltip("Z position: the height of the part's lowest point above the plate surface. 0 rests on the plate; more raises it for a supported print. Press Return to apply.");
+    rotXField.setTooltip("Rotation about the plate's X axis (degrees). Orientation is turned about X first, then Y, then Z, about fixed plate axes. Press Return to apply."); rotYField.setTooltip("Rotation about the plate's Y axis (degrees), after X. Press Return to apply.");
+    poseRot.setTooltip("Rotation about the plate's vertical Z axis (degrees), after X and Y. Press Return to apply.");
     plateName.onReturnKey = [this] { const auto name = plateName.getText(); edit([this, name](Layout& l, juce::String& e) { return mfg::renamePlate(l, activePlate, name, e); }); };
     plateName.setTooltip("Rename the active plate (press Return)."); addAndMakeVisible(plateName);
     for (auto* e : { &spacing, &snap }) { e->setInputRestrictions(6, "0123456789."); addAndMakeVisible(*e); }
@@ -568,12 +585,12 @@ void CadLayoutWorkspace::buildUi()
     unitBox.setTooltip("Units shown and typed in this workspace. Positions are stored and exported in millimetres either way.");
     unitBox.onChange = [this] { if (updating) return; const juce::String unit = unitBox.getSelectedId() == 2 ? "in" : "mm"; edit([unit](Layout& l, juce::String& e) { return mfg::setDisplayUnit(l, unit, e); }); };
     addAndMakeVisible(unitBox);
-    gridToggle.setTooltip("Graph-paper grid printed on the build plates, with coordinate labels on their rims (a view aid; not exported).");
-    cardToggle.setTooltip("Identification tab on the side of each build plate: plate number and surface (a view aid; not exported).");
+    gridToggle.setTooltip("Plate grid: shows or hides the graph-paper grid printed on the build plates, with coordinate labels on their rims. A view aid; it is not exported.");
+    cardToggle.setTooltip("Plate tab: shows or hides the identification tab on the side of each build plate (plate number and surface). A view aid; it is not exported.");
     gridToggle.onClick = [this] { if (!updating) { const bool on = gridToggle.getToggleState(); edit([on](Layout& l, juce::String&) { l.showGrid = on; return true; }); } };
     cardToggle.onClick = [this] { if (!updating) { const bool on = cardToggle.getToggleState(); edit([on](Layout& l, juce::String&) { l.showCards = on; return true; }); } };
     snapToggle.setToggleState(true, juce::dontSendNotification); snapToggle.setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(snapToggle);
-    snapToggle.setTooltip("Snap dropped and nudged parts to the snap grid.");
+    snapToggle.setTooltip("Snap: when on, dropped and nudged parts snap to the snap grid (set its size in the left panel). Click to turn it on or off.");
     bambuToggle.setToggleState(true, juce::dontSendNotification); bambuToggle.setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(bambuToggle);
     bambuToggle.setTooltip("On: also write plates, instances and filament numbers for Bambu Studio. Off: a standard 3MF.");
     filaments.setTextToShowWhenEmpty("PETG - Standard = 1; TPU 95A = 2 external", kDim);
@@ -581,25 +598,25 @@ void CadLayoutWorkspace::buildUi()
     addAndMakeVisible(filaments);
 
     const auto add = [this](juce::TextButton& b, const juce::String& tip, std::function<void()> fn) { styled(b, tip); b.onClick = std::move(fn); addAndMakeVisible(b); };
-    add(arrangeAllButton, "Arrange every part on the plates automatically (A).", [this] { arrangeAll(false); });
-    add(arrangeFreeButton, "Place only parts that are outside the plate or overlapping; the rest stay where they are.", [this] { arrangeAll(true); });
+    add(arrangeAllButton, "Arrange all (A): place every copy automatically on the plates. Each copy keeps its orientation and height.", [this] { arrangeAll(false); });
+    add(arrangeFreeButton, "Arrange free parts: place only the copies that are outside a plate or overlapping; the rest stay where they are.", [this] { arrangeAll(true); });
     add(alignButton, "Align the selected parts on one plate.", [this] { alignMenu(); });
     add(distributeButton, "Give three or more selected parts equal gaps.", [this] { distributeMenu(); });
     add(gridButton, "Lay the selected parts (or the active plate) out in rows and columns.", [this] { if (const auto* p = printer()) edit([this, p](Layout& l, juce::String& e) { return mfg::gridArrange(l, geometry, selectionOrPlate(l), *p, e); }); });
     add(snapNowButton, "Snap the selected parts (or the active plate) to the snap grid.", [this] { edit([this](Layout& l, juce::String& e) { return mfg::snapItems(l, selectionOrPlate(l), e); }); });
-    add(copyButton, "Add a copy of the selected parts (Ctrl+D).", [this] { duplicateSelected(); });
-    add(deleteButton, "Remove the selected copies from the layout (Del).", [this] { deleteSelected(); });
-    add(rotateButton, "Turn the selected parts 90 degrees about Z (R).", [this] { turnSelected(90.0); });
-    add(allPlatesButton, "Frame every plate in the view.", [this] { showAllPlates(); });
-    add(focusButton, "Frame the active plate.", [this] { focusPlate(current.plateIndex(activePlate)); });
-    add(topButton, "Look straight down.", [this] { view.setStandardView("top"); });
+    add(copyButton, "Duplicate (Ctrl+D): add a copy of each selected part with the same orientation and height.", [this] { duplicateSelected(); });
+    add(deleteButton, "Delete (Del): remove the selected copies from the layout. The CAD model is untouched.", [this] { deleteSelected(); });
+    add(rotateButton, "Rotate 90 degrees about Z (R; Shift+R turns the other way). Use the inspector or the rings for X and Y.", [this] { turnSelected(90.0); });
+    add(allPlatesButton, "All plates: frame every plate in the view.", [this] { showAllPlates(); });
+    add(focusButton, "Focus plate (F): frame the active plate.", [this] { focusPlate(current.plateIndex(activePlate)); });
+    add(topButton, "Top view: look straight down on the plates.", [this] { view.setStandardView("top"); });
     add(isoButton, "Isometric view.", [this] { view.setStandardView("isometric"); });
     add(updateButton, "Update from Model: re-read the CAD bodies, follow a source that was edited into a new body, and bring in new finished bodies (unless you chose the sources yourself). Quantities, orientation and positions are kept; a missing source is reported, never dropped silently.", [this] { syncFromDocument(true); });
     add(sourcesButton, "Choose which CAD bodies are manufactured. Finished bodies are told apart from intermediate ones (inputs of other features) and hidden ones.", [this] { chooseSources(); });
     add(flipButton, "Turn the selected parts over (180 degrees about X), for example to print a hollow part open end down. Applies to every copy and never changes the CAD model.", [this] { flipSelectedParts(); });
     add(addPartsButton, "Put back one copy of every part that has none (after deleting copies), and bring in new CAD parts. Set the quantity afterwards.", [this] { restoreParts(); });
-    add(undoButton, "Undo the last change (Ctrl+Z).", [this] { undoRedo(false); });
-    add(redoButton, "Redo (Ctrl+Y or Ctrl+Shift+Z).", [this] { undoRedo(true); });
+    add(undoButton, "Undo (Ctrl+Z): reverse the last layout change. Layout changes share the document history.", [this] { undoRedo(false); });
+    add(redoButton, "Redo (Ctrl+Y or Ctrl+Shift+Z): reapply the change you undid.", [this] { undoRedo(true); });
     add(exportButton, "Write the layout as a Bambu Studio project (3MF).", [this] { chooseExport(); });
     add(profileButton, "Save a custom printer profile based on the selected printer.", [this] { editProfile(); });
     add(addPlateButton, "Add an empty plate.", [this] { edit([this](Layout& l, juce::String&) { activePlate = mfg::addPlate(l); return true; }); });
@@ -610,15 +627,51 @@ void CadLayoutWorkspace::buildUi()
         edit([this, to](Layout& l, juce::String& e) { return mfg::removePlate(l, activePlate, to, e); });
     });
     add(qtyMinus, "One copy fewer.", [this] { applyQuantity(-1); }); add(qtyPlus, "One copy more.", [this] { applyQuantity(1); });
-    add(poseApplyButton, "Apply the typed position and rotation.", [this] { applyPose(); });
-    add(turnLeft, "Turn -90 degrees.", [this] { turnSelected(-90.0); }); add(turnRight, "Turn +90 degrees.", [this] { turnSelected(90.0); });
+    add(applyPositionButton, "Apply the typed X, Y and Z position to the selected copy. Raising a part is not undone by turning it: nothing is pushed back onto the plate unless you use Place on plate.", [this] { applyPose(); });
+    add(revertPoseButton, "Discard what you typed and show the copy's current position and rotation again.", [this] { updateControls(); });
+    add(placePanelButton, "Place on plate (P): lower the selected copies until their lowest point touches the plate surface. Their orientation and X, Y position are kept.", [this] { placeSelectedOnPlate(); });
+    add(applyRotationButton, "Apply the typed rotations (degrees) about X, Y and Z. Compound angles are allowed; the order is X, then Y, then Z, about fixed plate axes.", [this] { applyRotation(); });
+    add(resetRotationButton, "Reset orientation: turn the selection back to 0, 0, 0 (the CAD model's own orientation).", [this] { resetRotation(); });
+    add(flipPanelButton, "Flip over: turn the selection 180 degrees about X, for example to print a hollow part open end down. Applies to every copy of the part.", [this] { flipSelectedParts(); });
+    for (auto* b : { &xMinus, &xPlus, &yMinus, &yPlus }) styled(*b, "");
+    xMinus.onClick = [this] { turnAbout('x', -90.0); }; xPlus.onClick = [this] { turnAbout('x', 90.0); }; yMinus.onClick = [this] { turnAbout('y', -90.0); }; yPlus.onClick = [this] { turnAbout('y', 90.0); };
+    xMinus.setTooltip("Turn 90 degrees the other way about X."); xPlus.setTooltip("Turn 90 degrees about X."); yMinus.setTooltip("Turn 90 degrees the other way about Y."); yPlus.setTooltip("Turn 90 degrees about Y.");
+    for (auto* b : { &xMinus, &xPlus, &yMinus, &yPlus }) addAndMakeVisible(*b);
+    allCopiesToggle.setToggleState(true, juce::dontSendNotification); allCopiesToggle.setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(allCopiesToggle);
+    allCopiesToggle.setTooltip("On: a turn or an angle applies to the part itself, so every copy and every future copy shares it. Off: only the selected copies turn.");
+    add(placeButton, "Place on plate (P): lower the selected copies until their lowest point touches the plate surface, keeping their orientation and X, Y position.", [this] { placeSelectedOnPlate(); });
+    add(resetOrientButton, "Reset orientation: turn the selected copies back to 0, 0, 0.", [this] { resetRotation(); });
+    add(turnLeft, "Turn 90 degrees the other way about Z.", [this] { turnAbout('z', -90.0); }); add(turnRight, "Turn 90 degrees about Z.", [this] { turnAbout('z', 90.0); });
     add(pickColourButton, "Open the colour picker for the selected part's manufacturing colour.", [this] { chooseColour(); });
     add(cadColourButton, "Use the colour of the CAD part again.", [this] { setOverride(std::nullopt); });
 
     // The toolbar. The buttons that stand for its icons keep their behaviour and tooltips but are not shown themselves.
     for (auto* b : { &arrangeAllButton, &arrangeFreeButton, &alignButton, &distributeButton, &gridButton, &snapNowButton, &copyButton, &deleteButton, &rotateButton, &allPlatesButton, &focusButton, &topButton, &isoButton,
-                     &updateButton, &sourcesButton, &flipButton, &addPartsButton, &undoButton, &redoButton, &exportButton, &addPlateButton, &duplicatePlateButton, &removePlateButton })
+                     &updateButton, &sourcesButton, &flipButton, &placeButton, &resetOrientButton, &addPartsButton, &undoButton, &redoButton, &exportButton, &addPlateButton, &duplicatePlateButton, &removePlateButton })
         b->setVisible(false);
+    // The property inspector: a scrolling column; every control is labelled, grouped in sections and aligned on one grid (see layoutInspector).
+    inspector = std::make_unique<InspectorContent>(*this);
+    const auto labelStyle = [](juce::Label& l, const juce::String& text, bool bold) { l.setText(text, juce::dontSendNotification); l.setColour(juce::Label::textColourId, bold ? kDim : kText); l.setFont(juce::Font(bold ? 12.5f : 13.0f, bold ? juce::Font::bold : juce::Font::plain)); l.setMinimumHorizontalScale(0.8f); };
+    for (auto* l : { &secPart, &secPosition, &secOrientation, &colourTitle, &exportTitle }) { l->setColour(juce::Label::textColourId, kAccent); l->setFont(juce::Font(13.0f, juce::Font::bold)); }
+    secPart.setText("PART", juce::dontSendNotification); secPosition.setText("POSITION", juce::dontSendNotification); secOrientation.setText("ORIENTATION", juce::dontSendNotification);
+    colourTitle.setText("APPEARANCE", juce::dontSendNotification); exportTitle.setText("EXPORT PROPERTIES", juce::dontSendNotification);
+    labelStyle(lblName, "Manufacturing name", false); labelStyle(lblSource, "CAD source", false); labelStyle(lblQty, "Quantity", false); labelStyle(qtyUnit, "copies", false);
+    labelStyle(lblX, "X position", false); labelStyle(lblY, "Y position", false); labelStyle(lblZ, "Z (lowest point)", false); labelStyle(unitX, "mm", false); labelStyle(unitY, "mm", false); labelStyle(unitZ, "mm", false);
+    labelStyle(lblRotX, "Rotation about X", false); labelStyle(lblRotY, "Rotation about Y", false); labelStyle(lblRotZ, "Rotation about Z", false); labelStyle(degX, "deg", false); labelStyle(degY, "deg", false); labelStyle(degZ, "deg", false);
+    labelStyle(lblColour, "Display colour", false); labelStyle(lblNamed, "Named colour", false); labelStyle(lblFilaments, "Filament map", false);
+    for (auto* l : { &unitX, &unitY, &unitZ, &degX, &degY, &degZ, &qtyUnit }) l->setColour(juce::Label::textColourId, kDim);
+    for (auto* l : { &sourceNote, &coordNote, &rotationNote, &exportNote }) { l->setColour(juce::Label::textColourId, kDim); l->setFont(juce::Font(12.0f)); l->setJustificationType(juce::Justification::topLeft); l->setMinimumHorizontalScale(1.0f); }
+    sourceNote.setColour(juce::Label::textColourId, kText);
+    coordNote.setText("Plate coordinates: origin at the plate's front-left corner, X to the right, Y to the back, Z up. X and Y give the centre of the part's footprint; Z is its lowest point above the plate.", juce::dontSendNotification);
+    rotationNote.setText("Order: about X, then Y, then Z, on fixed plate axes. With the box ticked, X and Y become the part's own orientation (every copy shares it); Z and position stay per copy.", juce::dontSendNotification);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &secPart, &itemTitle, &lblName, &partNameEdit, &lblSource, &sourceNote, &lblQty, &qtyMinus, &qtyValue, &qtyPlus, &qtyUnit,
+            &secPosition, &coordNote, &lblX, &poseX, &unitX, &lblY, &poseY, &unitY, &lblZ, &poseZ, &unitZ, &applyPositionButton, &placePanelButton, &revertPoseButton,
+            &secOrientation, &rotationNote, &lblRotX, &rotXField, &degX, &xMinus, &xPlus, &lblRotY, &rotYField, &degY, &yMinus, &yPlus, &lblRotZ, &poseRot, &degZ, &turnLeft, &turnRight, &allCopiesToggle,
+            &applyRotationButton, &resetRotationButton, &flipPanelButton,
+            &colourTitle, &lblColour, &colourHex, &pickColourButton, &lblNamed, &namedColours, &cadColourButton,
+            &exportTitle, &bambuToggle, &lblFilaments, &filaments, &exportNote })
+        inspector->addAndMakeVisible(*c);
+    inspectorView.setViewedComponent(inspector.get(), false); inspectorView.setScrollBarsShown(true, false); inspectorView.setScrollBarThickness(10); addAndMakeVisible(inspectorView);
     toolbar = std::make_unique<Toolbar>(*this); addAndMakeVisible(*toolbar);
     toolbar->addGroup();   // plate controls
     toolbar->addCombo(printerBox, 170); toolbar->addCombo(surfaceBox, 160);
@@ -627,14 +680,14 @@ void CadLayoutWorkspace::buildUi()
     toolbar->addGroup();   // arrangement
     toolbar->addCommand("mfgArrangeAll", "Arrange all", arrangeAllButton); toolbar->addCommand("mfgArrangeFree", "Arrange free parts", arrangeFreeButton); toolbar->addCommand("mfgGridArrange", "Grid arrange", gridButton);
     toolbar->addCommand("mfgAlign", "Align", alignButton); toolbar->addCommand("mfgDistribute", "Distribute", distributeButton); toolbar->addCommand("mfgSnapNow", "Snap to grid", snapNowButton);
-    toolbar->addToggle("mfgSnap", "Snap", "snap dropped and nudged parts to the snap grid (set the size in the panel).", [this] { snapToggle.setToggleState(!snapToggle.getToggleState(), juce::dontSendNotification); toolbar->refresh(); }, [this] { return snapToggle.getToggleState(); });
+    toolbar->addToggle("mfgSnap", "Snap (on/off)", "when on, dropped and nudged parts snap to the snap grid (set the size in the left panel). Click to switch.", [this] { snapToggle.setToggleState(!snapToggle.getToggleState(), juce::dontSendNotification); toolbar->refresh(); }, [this] { return snapToggle.getToggleState(); });
     toolbar->addGroup();   // objects
-    toolbar->addCommand("mfgRotate", "Rotate 90", rotateButton); toolbar->addCommand("mfgCopy", "Duplicate", copyButton); toolbar->addCommand("mfgDelete", "Delete", deleteButton);
-    toolbar->addCommand("mfgUndo", "Undo", undoButton); toolbar->addCommand("mfgRedo", "Redo", redoButton);
+    toolbar->addCommand("mfgRotate", "Rotate 90 about Z (R)", rotateButton); toolbar->addCommand("mfgPlace", "Place on plate (P)", placeButton); toolbar->addCommand("mfgResetOrient", "Reset orientation", resetOrientButton); toolbar->addCommand("mfgCopy", "Duplicate (Ctrl+D)", copyButton); toolbar->addCommand("mfgDelete", "Delete (Del)", deleteButton);
+    toolbar->addCommand("mfgUndo", "Undo (Ctrl+Z)", undoButton); toolbar->addCommand("mfgRedo", "Redo (Ctrl+Y)", redoButton);
     toolbar->addGroup();   // view
     toolbar->addCommand("mfgTop", "Top view", topButton); toolbar->addCommand("mfgIso", "Isometric view", isoButton);
-    toolbar->addToggle("mfgGrid", "Plate grid", gridToggle.getTooltip(), [this] { gridToggle.setToggleState(!gridToggle.getToggleState(), juce::dontSendNotification); gridToggle.onClick(); }, [this] { return current.showGrid; });
-    toolbar->addToggle("mfgTab", "Plate tab", cardToggle.getTooltip(), [this] { cardToggle.setToggleState(!cardToggle.getToggleState(), juce::dontSendNotification); cardToggle.onClick(); }, [this] { return current.showCards; });
+    toolbar->addToggle("mfgGrid", "Plate grid (show/hide)", gridToggle.getTooltip(), [this] { gridToggle.setToggleState(!gridToggle.getToggleState(), juce::dontSendNotification); gridToggle.onClick(); }, [this] { return current.showGrid; });
+    toolbar->addToggle("mfgTab", "Plate tab (show/hide)", cardToggle.getTooltip(), [this] { cardToggle.setToggleState(!cardToggle.getToggleState(), juce::dontSendNotification); cardToggle.onClick(); }, [this] { return current.showCards; });
     toolbar->addGroup();   // manufacturing
     toolbar->addCommand("mfgSources", "Sources", sourcesButton); toolbar->addCommand("mfgUpdate", "Update from Model", updateButton); toolbar->addCommand("mfgFlip", "Flip over", flipButton); toolbar->addCommand("mfgAddParts", "Add parts", addPartsButton); toolbar->addCommand("mfgExport", "Export Bambu project", exportButton);
 }
@@ -644,7 +697,7 @@ void CadLayoutWorkspace::resized()
     auto area = getLocalBounds();
     toolbar->setBounds(area.removeFromTop(toolbar->heightFor(area.getWidth())));
     status.setBounds(area.removeFromBottom(40).reduced(8, 2));
-    auto left = area.removeFromLeft(262).reduced(6, 4), right = area.removeFromRight(300).reduced(6, 4);
+    auto left = area.removeFromLeft(262).reduced(6, 4), right = area.removeFromRight(336).reduced(4, 4);
 
     printerNote.setBounds(left.removeFromTop(70)); profileButton.setBounds(left.removeFromTop(24).removeFromLeft(110)); left.removeFromTop(6);
     auto settings = left.removeFromTop(24); spacingLabel.setBounds(settings.removeFromLeft(74)); spacing.setBounds(settings.removeFromLeft(44)); settings.removeFromLeft(8); snapLabel.setBounds(settings.removeFromLeft(54)); snap.setBounds(settings.removeFromLeft(44)); settings.removeFromLeft(6); snapToggle.setBounds(settings);
@@ -658,17 +711,12 @@ void CadLayoutWorkspace::resized()
     plateTitle.setBounds(bottomLeft.removeFromTop(20)); platesList.setBounds(bottomLeft.removeFromTop(78)); bottomLeft.removeFromTop(4);
     plateName.setBounds(bottomLeft.removeFromTop(24)); bottomLeft.removeFromTop(4);
 
-    itemTitle.setBounds(right.removeFromTop(36));
-    auto nm = right.removeFromTop(26); nameLabel.setBounds(nm.removeFromLeft(62)); partNameEdit.setBounds(nm); right.removeFromTop(6);
-    auto q = right.removeFromTop(26); qtyLabel.setBounds(q.removeFromLeft(62)); qtyMinus.setBounds(q.removeFromLeft(28)); q.removeFromLeft(2); qtyValue.setBounds(q.removeFromLeft(54)); q.removeFromLeft(2); qtyPlus.setBounds(q.removeFromLeft(28)); right.removeFromTop(6);
-    auto pose = right.removeFromTop(26); poseX.setBounds(pose.removeFromLeft(62)); pose.removeFromLeft(4); poseY.setBounds(pose.removeFromLeft(62)); pose.removeFromLeft(4); poseRot.setBounds(pose.removeFromLeft(62)); pose.removeFromLeft(6); poseApplyButton.setBounds(pose.removeFromLeft(60)); right.removeFromTop(6);
-    auto turn = right.removeFromTop(26); turnLeft.setBounds(turn.removeFromLeft(60)); turn.removeFromLeft(4); turnRight.setBounds(turn.removeFromLeft(60)); right.removeFromTop(6);
-    auto orient = right.removeFromTop(26); orientX.setBounds(orient.removeFromLeft(100)); orient.removeFromLeft(6); orientY.setBounds(orient.removeFromLeft(100)); right.removeFromTop(12);
-    colourTitle.setBounds(right.removeFromTop(20));
-    auto colour = right.removeFromTop(26); colourSwatch = colour.removeFromLeft(28); colour.removeFromLeft(6); colourHex.setBounds(colour.removeFromLeft(86)); colour.removeFromLeft(6); pickColourButton.setBounds(colour.removeFromLeft(64)); right.removeFromTop(4);
-    auto named = right.removeFromTop(26); namedColours.setBounds(named.removeFromLeft(150)); named.removeFromLeft(6); cadColourButton.setBounds(named.removeFromLeft(100)); right.removeFromTop(4);
-    right.removeFromTop(14);
-    exportTitle.setBounds(right.removeFromTop(20)); bambuToggle.setBounds(right.removeFromTop(24)); right.removeFromTop(4); filaments.setBounds(right.removeFromTop(26));
+    inspectorView.setBounds(right);
+    {
+        const int width = juce::jmax(220, right.getWidth() - inspectorView.getScrollBarThickness());
+        const int needed = layoutInspector(width);
+        inspector->setSize(width, juce::jmax(needed, right.getHeight()));
+    }
 
     strip->setBounds(area.removeFromBottom(32));
     view.setBounds(area);
@@ -701,6 +749,17 @@ juce::String CadLayoutWorkspace::partName(const juce::String& partId) const
     const auto g = geometry.find(partId); return g != geometry.end() ? g->second.name : partId + " (missing)";
 }
 
+const mfg::OrientedPart* CadLayoutWorkspace::orientedFor(const mfg::LayoutItem& item) const
+{
+    const auto g = geometry.find(item.partId); const auto* lp = current.findPart(item.partId);
+    if (g == geometry.end() || lp == nullptr) return nullptr;
+    const auto r = mfg::rotationOf(*lp, item);
+    const auto key = item.partId + "|" + juce::String(r.x, 6) + "|" + juce::String(r.y, 6);
+    auto found = orientCache.find(key);
+    if (found == orientCache.end()) found = orientCache.emplace(key, mfg::orient(g->second, r.x, r.y)).first;
+    return &found->second;
+}
+
 const mfg::OrientedPart* CadLayoutWorkspace::orientedFor(const juce::String& partId) const
 {
     const auto g = geometry.find(partId); const auto* lp = current.findPart(partId);
@@ -714,6 +773,7 @@ const mfg::OrientedPart* CadLayoutWorkspace::orientedFor(const juce::String& par
 juce::Colour CadLayoutWorkspace::displayedColour(const juce::String& drawId) const { return view.baseColourOf(drawId, juce::Colour(0x00000000)); }
 
 juce::Component* CadLayoutWorkspace::overlayComponent() { return overlay.get(); }
+juce::Component& CadLayoutWorkspace::inspectorComponent() { return *inspector; }
 juce::Component& CadLayoutWorkspace::toolbarComponent() { return *toolbar; }
 juce::Component* CadLayoutWorkspace::toolbarIcon(const juce::String& key) { return toolbar != nullptr ? toolbar->icon(key) : nullptr; }
 
@@ -721,8 +781,8 @@ std::array<float, 3> CadLayoutWorkspace::itemCentreWorld(const juce::String& ite
 {
     const auto* item = current.findItem(itemId);
     if (item == nullptr) return {};
-    const auto origin = plateOrigin(current.plateIndex(item->plateId)); const auto* oriented = orientedFor(item->partId);
-    return { (float) (origin.first + item->x), (float) (origin.second + item->y), oriented != nullptr ? (float) (0.5 * (oriented->zMax - oriented->zMin)) : 0.0f };
+    const auto origin = plateOrigin(current.plateIndex(item->plateId)); const auto* oriented = orientedFor(*item);
+    return { (float) (origin.first + item->x), (float) (origin.second + item->y), oriented != nullptr ? (float) (item->z + 0.5 * (oriented->zMax - oriented->zMin)) : (float) item->z };
 }
 
 void CadLayoutWorkspace::showStatus(const juce::String& text, bool error) { status.setText(text, juce::dontSendNotification); status.setColour(juce::Label::textColourId, error ? kError : kText); }
@@ -977,7 +1037,7 @@ void CadLayoutWorkspace::rebuildPose()
     for (const auto& item : current.items)
     {
         const auto g = geometry.find(item.partId); const auto* lp = current.findPart(item.partId); const int plate = current.plateIndex(item.plateId);
-        const auto* oriented = orientedFor(item.partId);
+        const auto* oriented = orientedFor(item);
         if (g == geometry.end() || lp == nullptr || plate < 0 || oriented == nullptr) continue;
         const auto origin = plateOrigin(plate);
         double dx = origin.first, dy = origin.second;
@@ -1116,15 +1176,138 @@ void CadLayoutWorkspace::updateGizmo()
     if (!selected.isEmpty())
         if (const auto* item = current.findItem(selected[0]))
         {
-            const int plate = current.plateIndex(item->plateId); const auto* oriented = orientedFor(item->partId);
+            const int plate = current.plateIndex(item->plateId); const auto* oriented = orientedFor(*item);
             if (plate >= 0 && oriented != nullptr)
             {
                 const auto origin = plateOrigin(plate);
-                m.active = true; m.planar = true; m.drawId = item->id; m.label = partName(item->partId);
-                m.pivot = { (float) (origin.first + item->x), (float) (origin.second + item->y), (float) (0.5 * (oriented->zMax - oriented->zMin)) };
+                m.active = true; m.planar = false; m.drawId = item->id; m.label = partName(item->partId);   // arrows move along X, Y, Z; rings turn about X, Y, Z
+                m.pivot = { (float) (origin.first + item->x), (float) (origin.second + item->y), (float) (item->z + 0.5 * (oriented->zMax - oriented->zMin)) };
             }
         }
     view.setManipulator(m);
+}
+
+//==============================================================================
+// Property inspector layout: one grid (6 px margins, a 126 px label column, 26 px rows, 6 px gaps), sections separated by a title and a thin rule.
+int CadLayoutWorkspace::layoutInspector(int width)
+{
+    auto& page = *inspector; page.rules.clear(); page.swatch = {};
+    constexpr int margin = 6, labelWidth = 126, rowHeight = 26, gap = 6;
+    const int fieldX = margin + labelWidth + gap, fieldRight = width - margin, contentWidth = width - 2 * margin;
+    int y = 4;
+    const auto section = [&](juce::Label& title) { y += 8; title.setBounds(margin, y, contentWidth, 18); y += 20; page.rules.push_back({ margin, y, contentWidth, 1 }); y += 7; };
+    const auto labelled = [&](juce::Label& label, juce::Component& field, int fieldWidth) { label.setBounds(margin, y, labelWidth, rowHeight); field.setBounds(fieldX, y, fieldWidth, rowHeight); };
+    const auto note = [&](juce::Label& label, int lines) { label.setBounds(margin, y, contentWidth, 15 * lines + 2); y += 15 * lines + 8; };
+    // --- PART
+    y = 0; section(secPart);
+    itemTitle.setBounds(margin, y, contentWidth, 34); y += 40;
+    labelled(lblName, partNameEdit, fieldRight - fieldX); y += rowHeight + gap;
+    lblSource.setBounds(margin, y, labelWidth, rowHeight); sourceNote.setBounds(fieldX, y, fieldRight - fieldX, 32); y += 38;
+    lblQty.setBounds(margin, y, labelWidth, rowHeight); qtyMinus.setBounds(fieldX, y, 28, rowHeight); qtyValue.setBounds(fieldX + 30, y, 54, rowHeight); qtyPlus.setBounds(fieldX + 86, y, 28, rowHeight); qtyUnit.setBounds(fieldX + 120, y, 60, rowHeight); y += rowHeight + gap;
+    // --- POSITION
+    section(secPosition);
+    note(coordNote, 4);
+    for (auto row : { std::make_tuple(&lblX, &poseX, &unitX), std::make_tuple(&lblY, &poseY, &unitY), std::make_tuple(&lblZ, &poseZ, &unitZ) })
+    { labelled(*std::get<0>(row), *std::get<1>(row), 96); std::get<2>(row)->setBounds(fieldX + 100, y, 36, rowHeight); y += rowHeight + gap; }
+    {
+        const int w = (contentWidth - 2 * gap) / 3;
+        applyPositionButton.setBounds(margin, y, w + 12, 28); placePanelButton.setBounds(margin + w + 12 + gap, y, w + 12, 28); revertPoseButton.setBounds(margin + 2 * (w + 12 + gap), y, contentWidth - 2 * (w + 12 + gap), 28); y += 34;
+    }
+    // --- ORIENTATION
+    section(secOrientation);
+    note(rotationNote, 4);
+    {
+        const auto axisRow = [&](juce::Label& label, juce::TextEditor& field, juce::Label& unit, juce::TextButton* minus, juce::TextButton* plus)
+        {
+            labelled(label, field, 56); unit.setBounds(fieldX + 60, y, 28, rowHeight);
+            if (minus != nullptr) { minus->setBounds(fieldX + 90, y, 40, rowHeight); plus->setBounds(fieldX + 134, y, 40, rowHeight); }
+            y += rowHeight + gap;
+        };
+        axisRow(lblRotX, rotXField, degX, &xMinus, &xPlus); axisRow(lblRotY, rotYField, degY, &yMinus, &yPlus); axisRow(lblRotZ, poseRot, degZ, &turnLeft, &turnRight);
+    }
+    allCopiesToggle.setBounds(margin, y, contentWidth, 24); y += 30;
+    {
+        const int w = (contentWidth - 2 * gap) / 3;
+        applyRotationButton.setBounds(margin, y, w, 28); resetRotationButton.setBounds(margin + w + gap, y, w + 14, 28); flipPanelButton.setBounds(margin + 2 * w + 14 + 2 * gap, y, contentWidth - 2 * w - 14 - 2 * gap, 28); y += 34;
+    }
+    // --- APPEARANCE
+    section(colourTitle);
+    lblColour.setBounds(margin, y, labelWidth, rowHeight); page.swatch = { fieldX, y, 28, rowHeight }; colourHex.setBounds(fieldX + 34, y, 84, rowHeight); pickColourButton.setBounds(fieldX + 124, y, fieldRight - fieldX - 124, rowHeight); y += rowHeight + gap;
+    lblNamed.setBounds(margin, y, labelWidth, rowHeight); namedColours.setBounds(fieldX, y, fieldRight - fieldX - 90, rowHeight); cadColourButton.setBounds(fieldRight - 84, y, 84, rowHeight); y += rowHeight + gap;
+    // --- EXPORT PROPERTIES
+    section(exportTitle);
+    bambuToggle.setBounds(margin, y, contentWidth, 24); y += 30;
+    labelled(lblFilaments, filaments, fieldRight - fieldX); y += rowHeight + gap;
+    note(exportNote, 4);
+    return y + 6;
+}
+
+juce::String CadLayoutWorkspace::sourceDescription(const juce::String& partId) const
+{
+    const auto g = geometry.find(partId);
+    juce::String text = g != geometry.end() ? g->second.name : juce::String("(missing)");
+    text += "  [" + partId + "]";
+    for (const auto& s : sourceStatesCache) if ((s.resolvedId == partId || s.id == partId) && s.state != "ok") text += "\n" + s.message;
+    return text;
+}
+
+juce::StringArray CadLayoutWorkspace::rotationTargets() const
+{
+    if (!selected.isEmpty()) return selected;
+    juce::StringArray ids; const auto parts = activeParts();
+    for (const auto& i : current.items) if (parts.contains(i.partId)) ids.add(i.id);
+    return ids;
+}
+
+void CadLayoutWorkspace::applyRotation()
+{
+    const auto ids = rotationTargets(); if (ids.isEmpty()) return;
+    const bool hasX = rotXField.getText().trim().isNotEmpty(), hasY = rotYField.getText().trim().isNotEmpty(), hasZ = poseRot.getText().trim().isNotEmpty();
+    const double x = rotXField.getText().getDoubleValue(), y = rotYField.getText().getDoubleValue(), z = poseRot.getText().getDoubleValue();
+    const bool all = allCopiesToggle.getToggleState();
+    orientCache.clear();
+    if (edit([&](Layout& l, juce::String& e)
+    {
+        for (const auto& id : ids)
+        {
+            const auto* item = l.findItem(id); if (item == nullptr) continue;
+            auto r = mfg::rotationOf(*l.findPart(item->partId), *item);
+            if (hasX) r.x = x;
+            if (hasY) r.y = y;
+            if (hasZ) r.z = z;
+            if (!mfg::setItemRotation(l, juce::StringArray(id), r, all, e)) return false;
+        }
+        return true;
+    })) showStatus("Orientation set (about X, then Y, then Z). The CAD model is unchanged; a raised part stays where it is - use Place on plate to lower it.");
+}
+
+void CadLayoutWorkspace::turnAbout(char axis, double degrees)
+{
+    const auto ids = rotationTargets(); if (ids.isEmpty()) { showStatus("Select a part in the list or the scene to turn it.", true); return; }
+    orientCache.clear();
+    edit([&](Layout& l, juce::String& e) { return mfg::turnItems(l, ids, axis, degrees, allCopiesToggle.getToggleState() && axis != 'z', e); });
+}
+
+void CadLayoutWorkspace::resetRotation()
+{
+    const auto ids = rotationTargets(); if (ids.isEmpty()) { showStatus("Select a part in the list or the scene to reset its orientation.", true); return; }
+    orientCache.clear();
+    if (edit([&](Layout& l, juce::String& e) { return mfg::resetOrientation(l, ids, allCopiesToggle.getToggleState(), e); })) showStatus("Orientation reset to 0, 0, 0.");
+}
+
+void CadLayoutWorkspace::placeSelectedOnPlate()
+{
+    const auto ids = rotationTargets(); if (ids.isEmpty()) { showStatus("Select a part in the list or the scene to place it on the plate.", true); return; }
+    int moved = 0;
+    if (edit([&](Layout& l, juce::String&) { moved = mfg::placeOnPlate(l, ids); return true; }))
+        showStatus(moved > 0 ? juce::String(moved) + (moved == 1 ? " copy" : " copies") + " placed on the plate: the lowest point now touches the surface. Orientation and X, Y position are kept." : "Already resting on the plate.");
+}
+
+void CadLayoutWorkspace::liftSelected(double deltaMm)
+{
+    if (selected.isEmpty()) return;
+    const auto ids = selected;
+    edit([&](Layout& l, juce::String&) { for (const auto& id : ids) if (auto* i = l.findItem(id)) i->z += deltaMm; return true; });
 }
 
 void CadLayoutWorkspace::updateControls()
@@ -1162,8 +1345,25 @@ void CadLayoutWorkspace::updateControls()
     partNameEdit.setText(lp != nullptr && active.size() == 1 ? lp->name : juce::String(), juce::dontSendNotification);
     partNameEdit.setTextToShowWhenEmpty(lp != nullptr && active.size() == 1 ? "CAD name: " + partName(partId) : juce::String("Manufacturing name"), kDim);
     const auto* item = selected.size() == 1 ? current.findItem(selected[0]) : nullptr;
-    poseX.setText(item != nullptr ? mfg::formatNumber(item->x, current) : juce::String(), juce::dontSendNotification); poseY.setText(item != nullptr ? mfg::formatNumber(item->y, current) : juce::String(), juce::dontSendNotification); poseRot.setText(item != nullptr ? juce::String(item->rotZ, 1) : juce::String(), juce::dontSendNotification);
-    orientX.setSelectedId(lp != nullptr ? lp->orientX / 90 + 1 : 1, juce::dontSendNotification); orientY.setSelectedId(lp != nullptr ? lp->orientY / 90 + 1 : 1, juce::dontSendNotification);
+    const auto degrees = [](double v) { auto s = juce::String(v, 3).trimCharactersAtEnd("0").trimCharactersAtEnd("."); return s == "-0" || s.isEmpty() ? juce::String("0") : s; };
+    const auto lengthText = [&](double mm) { return mfg::formatNumber(mm, current); };
+    poseX.setText(item != nullptr ? lengthText(item->x) : juce::String(), juce::dontSendNotification); poseY.setText(item != nullptr ? lengthText(item->y) : juce::String(), juce::dontSendNotification); poseZ.setText(item != nullptr ? lengthText(item->z) : juce::String(), juce::dontSendNotification);
+    {
+        const auto unit = mfg::unitSuffix(current); unitX.setText(unit, juce::dontSendNotification); unitY.setText(unit, juce::dontSendNotification); unitZ.setText(unit, juce::dontSendNotification);
+        secPosition.setText("POSITION  (" + juce::String(mfg::isInches(current) ? "inches" : "millimetres") + ")", juce::dontSendNotification);
+        if (item != nullptr && lp != nullptr)
+        {
+            const auto r = mfg::rotationOf(*lp, *item);
+            rotXField.setText(degrees(r.x), juce::dontSendNotification); rotYField.setText(degrees(r.y), juce::dontSendNotification); poseRot.setText(degrees(r.z), juce::dontSendNotification);
+        }
+        else if (lp != nullptr && active.size() == 1 && selected.isEmpty()) { rotXField.setText(degrees(lp->orientX), juce::dontSendNotification); rotYField.setText(degrees(lp->orientY), juce::dontSendNotification); poseRot.setText(juce::String(), juce::dontSendNotification); }
+        else { rotXField.setText(juce::String(), juce::dontSendNotification); rotYField.setText(juce::String(), juce::dontSendNotification); poseRot.setText(juce::String(), juce::dontSendNotification); }
+        sourceNote.setText(lp != nullptr && active.size() == 1 ? sourceDescription(partId) : (active.size() > 1 ? juce::String(active.size()) + " parts selected" : juce::String("Nothing selected")), juce::dontSendNotification);
+        juce::String material = "not set"; if (const auto g = geometry.find(partId); g != geometry.end() && g->second.materialName.isNotEmpty()) material = g->second.materialName;
+        juce::String printerText = "none"; if (const auto* pr = printer()) printerText = pr->manufacturer + " " + pr->model + ", " + mfg::formatNumber(pr->bedWidthMm, current) + " x " + mfg::formatNumber(pr->bedDepthMm, current) + " x " + mfg::formatNumber(pr->maxHeightMm, current) + " " + mfg::unitSuffix(current) + (pr->exportAdapter.isNotEmpty() ? ", Bambu Studio project export" : ", standard 3MF export");
+        exportNote.setText("Material (CAD, separate from colour): " + (lp != nullptr ? material : juce::String("-")) + "\nPrinter profile: " + printerText + "\nPlacement and orientation are exported as the part's build transform.", juce::dontSendNotification);
+        inspector->repaint();
+    }
     colourHex.setText(lp != nullptr ? mfg::colourToHex(effectiveColour(partId).getARGB()) : juce::String(), juce::dontSendNotification);
     namedColours.setSelectedId(1000, juce::dontSendNotification);
     const bool has = lp != nullptr;
@@ -1171,11 +1371,11 @@ void CadLayoutWorkspace::updateControls()
     qtyValue.setEnabled(has);
     addPartsButton.setEnabled(true);
     undoButton.setEnabled(true); redoButton.setEnabled(true);
-    for (juce::Component* c : { (juce::Component*) &flipButton, (juce::Component*) &qtyMinus, (juce::Component*) &qtyPlus, (juce::Component*) &orientX, (juce::Component*) &orientY, (juce::Component*) &colourHex, (juce::Component*) &namedColours, (juce::Component*) &pickColourButton, (juce::Component*) &cadColourButton })
+    for (juce::Component* c : { (juce::Component*) &flipButton, (juce::Component*) &flipPanelButton, (juce::Component*) &applyRotationButton, (juce::Component*) &resetRotationButton, (juce::Component*) &rotXField, (juce::Component*) &rotYField, (juce::Component*) &poseRot, (juce::Component*) &xMinus, (juce::Component*) &xPlus, (juce::Component*) &yMinus, (juce::Component*) &yPlus, (juce::Component*) &allCopiesToggle, (juce::Component*) &placePanelButton, (juce::Component*) &placeButton, (juce::Component*) &resetOrientButton, (juce::Component*) &qtyMinus, (juce::Component*) &qtyPlus, (juce::Component*) &colourHex, (juce::Component*) &namedColours, (juce::Component*) &pickColourButton, (juce::Component*) &cadColourButton })
         c->setEnabled(has);
     for (juce::Component* c : { (juce::Component*) &copyButton, (juce::Component*) &deleteButton, (juce::Component*) &rotateButton, (juce::Component*) &turnLeft, (juce::Component*) &turnRight })
         c->setEnabled(!selected.isEmpty());
-    for (juce::Component* c : { (juce::Component*) &poseX, (juce::Component*) &poseY, (juce::Component*) &poseRot, (juce::Component*) &poseApplyButton }) c->setEnabled(item != nullptr);
+    for (juce::Component* c : { (juce::Component*) &poseX, (juce::Component*) &poseY, (juce::Component*) &poseZ, (juce::Component*) &applyPositionButton, (juce::Component*) &revertPoseButton }) c->setEnabled(item != nullptr);
     partsList.updateContent(); platesList.updateContent(); partsList.repaint(); platesList.repaint();
     juce::SparseSet<int> rows; for (size_t i = 0; i < current.parts.size(); ++i) if (active.contains(current.parts[i].partId)) rows.addRange({ (int) i, (int) i + 1 });
     partsList.setSelectedRows(rows, juce::dontSendNotification);
@@ -1281,16 +1481,28 @@ bool CadLayoutWorkspace::manipulated(const Viewport3D::Manipulation& m)
 {
     if (selected.isEmpty()) return false;
     const auto ids = selected;
-    if (m.rotate && m.axis == 2)
+    if (m.rotate)
     {
         const double degrees = juce::radiansToDegrees(m.amount);
-        edit([&](Layout& l, juce::String&) { for (const auto& id : ids) if (auto* i = l.findItem(id)) i->rotZ = std::fmod(i->rotZ + degrees + 360.0, 360.0); return true; });
+        orientCache.clear();
+        if (m.axis == 2) { edit([&](Layout& l, juce::String&) { for (const auto& id : ids) if (auto* i = l.findItem(id)) i->rotZ = std::fmod(i->rotZ + degrees + 360.0, 360.0); return true; }); return true; }
+        // About X or Y: composed with the copy's whole current orientation, so the gizmo and the numbers are the same transformation.
+        edit([&](Layout& l, juce::String& e) { return mfg::turnItems(l, ids, m.axis == 0 ? 'x' : 'y', degrees, false, e); });
         return true;
     }
-    if (!m.rotate && (m.axis == 0 || m.axis == 1))
+    if (m.axis >= 0 && m.axis <= 2)
     {
         const double amount = m.amount;
-        edit([&](Layout& l, juce::String&) { for (const auto& id : ids) if (auto* i = l.findItem(id)) { (m.axis == 0 ? i->x : i->y) += amount; if (snapToggle.getToggleState() && l.snapMm > 0.0) (m.axis == 0 ? i->x : i->y) = std::round((m.axis == 0 ? i->x : i->y) / l.snapMm) * l.snapMm; } return true; });
+        edit([&](Layout& l, juce::String&)
+        {
+            for (const auto& id : ids)
+                if (auto* i = l.findItem(id))
+                {
+                    double& value = m.axis == 0 ? i->x : m.axis == 1 ? i->y : i->z; value += amount;
+                    if (snapToggle.getToggleState() && l.snapMm > 0.0) value = std::round(value / l.snapMm) * l.snapMm;
+                }
+            return true;
+        });
         return true;
     }
     return false;
@@ -1352,6 +1564,9 @@ bool CadLayoutWorkspace::handleKey(const juce::KeyPress& key)
     if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown()) return false;
     if (code == 'R' || code == 'r') { turnSelected(mods.isShiftDown() ? -90.0 : 90.0); return true; }
     if (code == 'A' || code == 'a') { arrangeAll(false); return true; }
+    if (code == 'P' || code == 'p') { placeSelectedOnPlate(); return true; }
+    if (code == juce::KeyPress::pageUpKey) { liftSelected(juce::jmax(0.5, current.snapMm) * (mods.isShiftDown() ? 10.0 : 1.0)); return true; }
+    if (code == juce::KeyPress::pageDownKey) { liftSelected(-juce::jmax(0.5, current.snapMm) * (mods.isShiftDown() ? 10.0 : 1.0)); return true; }
     if (code == 'F' || code == 'f') { focusPlate(current.plateIndex(activePlate)); return true; }
     if (code == juce::KeyPress::escapeKey) { selected.clear(); pickedParts.clear(); updateColours(); updateControls(); updateGizmo(); return true; }
     const double step = (mods.isShiftDown() ? 10.0 : 1.0) * juce::jmax(0.5, current.snapMm);
@@ -1451,13 +1666,13 @@ juce::StringArray CadLayoutWorkspace::selectionOrPlate(const Layout& l) const
 
 void CadLayoutWorkspace::applyPose()
 {
-    if (selected.size() != 1) return;
+    if (selected.size() != 1) { showStatus("Select one copy to type its position.", true); return; }
     const auto id = selected[0]; const auto* now = current.findItem(id); if (now == nullptr) return;
     // Typed in the display unit and stored in millimetres; a field still showing the rounded stored value keeps the exact value.
-    const double x = poseX.getText().trim() == mfg::formatNumber(now->x, current) ? now->x : mfg::fromDisplay(poseX.getText().getDoubleValue(), current);
-    const double y = poseY.getText().trim() == mfg::formatNumber(now->y, current) ? now->y : mfg::fromDisplay(poseY.getText().getDoubleValue(), current);
-    const double r = poseRot.getText().getDoubleValue();
-    edit([&](Layout& l, juce::String& e) { return mfg::setPose(l, id, x, y, r, e); });
+    const auto value = [&](const juce::TextEditor& field, double stored) { return field.getText().trim() == mfg::formatNumber(stored, current) ? stored : mfg::fromDisplay(field.getText().getDoubleValue(), current); };
+    const double x = value(poseX, now->x), y = value(poseY, now->y), z = value(poseZ, now->z), r = now->rotZ;
+    if (edit([&](Layout& l, juce::String& e) { return mfg::setPose(l, id, x, y, z, r, e); }))
+        if (z < -1e-6) showStatus("The lowest point is below the plate surface: the copy is flagged. Use Place on plate to bring it up.", true);
 }
 
 // The +/- buttons step every selected component type by one; each keeps its own count.
@@ -1624,13 +1839,14 @@ bool CadLayoutWorkspace::applySourceSelection(const std::vector<juce::String>& i
 
 void CadLayoutWorkspace::flipSelectedParts()
 {
-    const auto types = activeParts();
-    if (types.isEmpty()) { showStatus("Select a part in the list or the scene to flip it.", true); return; }
+    const auto ids = rotationTargets();
+    if (ids.isEmpty()) { showStatus("Select a part in the list or the scene to flip it.", true); return; }
     orientCache.clear();
-    if (edit([&](Layout& l, juce::String& e) { for (const auto& id : types) if (const auto* lp = l.findPart(id)) if (!mfg::setOrientation(l, id, (lp->orientX + 180) % 360, lp->orientY, e)) return false; return true; }))
+    if (edit([&](Layout& l, juce::String& e) { return mfg::turnItems(l, ids, 'x', 180.0, true, e); }))
     {
-        int copies = 0; for (const auto& id : types) copies += current.quantity(id);
-        showStatus("Turned over: " + juce::String(types.size()) + (types.size() == 1 ? " part" : " parts") + ", " + juce::String(copies) + (copies == 1 ? " copy" : " copies") + ". Quantity changes keep this orientation; the CAD model is unchanged.");
+        std::set<juce::String> parts; int copies = 0; for (const auto& id : ids) if (const auto* i = current.findItem(id)) parts.insert(i->partId);
+        for (const auto& id : parts) copies += current.quantity(id);
+        showStatus("Turned over: " + juce::String((int) parts.size()) + (parts.size() == 1 ? " part" : " parts") + ", " + juce::String(copies) + (copies == 1 ? " copy" : " copies") + ". Quantity changes keep this orientation; the CAD model is unchanged.");
     }
 }
 
@@ -1667,12 +1883,48 @@ juce::var CadLayoutWorkspace::command(const juce::var& args)
         else
         {
             orientCache.clear();
-            const bool ok = action == "flip" ? edit([&](Layout& l, juce::String& e) { const auto* lp = l.findPart(part); return mfg::setOrientation(l, part, (lp->orientX + 180) % 360, lp->orientY, e); })
-                                             : edit([&](Layout& l, juce::String& e) { return mfg::setOrientation(l, part, (int) args.getProperty("orientX", 0), (int) args.getProperty("orientY", 0), e); });
+            const bool ok = action == "flip" ? edit([&](Layout& l, juce::String& e) { const auto* lp = l.findPart(part); return mfg::setOrientation(l, part, lp->orientX + 180.0, lp->orientY, e); })
+                                             : edit([&](Layout& l, juce::String& e) { return mfg::setOrientation(l, part, (double) args.getProperty("orientX", 0), (double) args.getProperty("orientY", 0), e); });
             if (!ok) fail(statusText());
         }
     }
+    else if (action == "set_pose" || action == "set_rotation" || action == "turn" || action == "place_on_plate" || action == "reset_orientation")
+    {
+        juce::StringArray ids;
+        if (const auto* list = args["items"].getArray()) for (const auto& v : *list) ids.add(v.toString());
+        else if (args.hasProperty("item")) ids.add(partOf("item"));
+        for (const auto& id : ids) if (current.findItem(id) == nullptr) { fail("There is no item " + id + "."); return result; }
+        if (ids.isEmpty()) { fail("item or items is required."); return result; }
+        orientCache.clear();
+        const bool allCopies = (bool) args.getProperty("allCopies", false);
+        bool ok = true;
+        if (action == "set_pose")
+            ok = edit([&](Layout& l, juce::String& e)
+            {
+                const auto* i = l.findItem(ids[0]);
+                return mfg::setPose(l, ids[0], args.hasProperty("x") ? (double) args["x"] : i->x, args.hasProperty("y") ? (double) args["y"] : i->y, args.hasProperty("z") ? (double) args["z"] : i->z, args.hasProperty("rotZ") ? (double) args["rotZ"] : i->rotZ, e);
+            });
+        else if (action == "set_rotation")
+            ok = edit([&](Layout& l, juce::String& e)
+            {
+                const auto* i = l.findItem(ids[0]); auto r = mfg::rotationOf(*l.findPart(i->partId), *i);
+                if (args.hasProperty("x")) r.x = (double) args["x"];
+                if (args.hasProperty("y")) r.y = (double) args["y"];
+                if (args.hasProperty("z")) r.z = (double) args["z"];
+                return mfg::setItemRotation(l, ids, r, allCopies, e);
+            });
+        else if (action == "turn")
+        {
+            const auto axis = partOf("axis").toLowerCase();
+            if (axis.length() != 1 || !juce::String("xyz").containsChar(axis[0])) fail("axis must be x, y or z.");
+            else ok = edit([&](Layout& l, juce::String& e) { return mfg::turnItems(l, ids, (char) axis[0], (double) args.getProperty("degrees", 90), allCopies, e); });
+        }
+        else if (action == "place_on_plate") ok = edit([&](Layout& l, juce::String&) { mfg::placeOnPlate(l, ids); return true; });
+        else ok = edit([&](Layout& l, juce::String& e) { return mfg::resetOrientation(l, ids, allCopies, e); });
+        if (!ok) fail(statusText());
+    }
     else if (action == "arrange") arrangeAll(false);
+    else if (action == "select_item") { juce::StringArray ids; if (const auto* list = args["items"].getArray()) for (const auto& v : *list) ids.add(v.toString()); else ids.add(partOf("item")); selectItems(ids); }
     else if (action == "select_part") { const auto part = partOf("part"); for (size_t i = 0; i < current.parts.size(); ++i) if (current.parts[i].partId == part) { partsList.selectRow((int) i); } }
     else if (action == "capture")
     {
@@ -1725,11 +1977,12 @@ juce::var CadLayoutWorkspace::command(const juce::var& args)
     for (const auto& item : current.items)
     {
         auto* o = new juce::DynamicObject(); o->setProperty("id", item.id); o->setProperty("part", item.partId); o->setProperty("plate", item.plateId);
-        o->setProperty("x", item.x); o->setProperty("y", item.y); o->setProperty("rotZ", item.rotZ);
+        o->setProperty("x", item.x); o->setProperty("y", item.y); o->setProperty("z", item.z); o->setProperty("rotZ", item.rotZ);
+        if (const auto* lpr = current.findPart(item.partId)) { const auto r = mfg::rotationOf(*lpr, item); o->setProperty("rotX", r.x); o->setProperty("rotY", r.y); o->setProperty("rotation", r.z); }
         if (const auto found = issues.find(item.id); found != issues.end() && found->second != 0) o->setProperty("issues", mfg::describeIssues(found->second));
         if (const auto* lp = current.findPart(item.partId); lp != nullptr && geometry.count(item.partId) != 0)
         {
-            const auto oriented = mfg::orient(geometry.at(item.partId), lp->orientX, lp->orientY);
+            const auto oriented = mfg::orientItem(geometry.at(item.partId), *lp, item);
             o->setProperty("printHeightMm", oriented.zMax - oriented.zMin);
         }
         items.add(juce::var(o));
@@ -1749,13 +2002,7 @@ void CadLayoutWorkspace::undoRedo(bool redo)
     showStatus(redo ? "Redone." : "Undone.");
 }
 
-void CadLayoutWorkspace::applyOrientation()
-{
-    const auto types = activeParts(); if (types.isEmpty()) return;
-    const int ox = (orientX.getSelectedId() - 1) * 90, oy = (orientY.getSelectedId() - 1) * 90;
-    orientCache.clear();
-    edit([&](Layout& l, juce::String& e) { for (const auto& id : types) if (!mfg::setOrientation(l, id, ox, oy, e)) return false; return true; });
-}
+void CadLayoutWorkspace::applyOrientation() { applyRotation(); }
 
 void CadLayoutWorkspace::applyColourText()
 {

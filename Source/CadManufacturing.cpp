@@ -2,7 +2,10 @@
 #include "CadDocument.h"
 #include "CadExport.h"
 
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <Bnd_Box.hxx>
+#include <Standard_Failure.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
@@ -26,7 +29,7 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kEps = 1.0e-6;
 
-juce::String keyOf(const juce::String& partId, int ox, int oy) { return partId + "|" + juce::String(ox) + "|" + juce::String(oy); }
+juce::String keyOf(const juce::String& partId, double ox, double oy) { return partId + "|" + juce::String(ox, 6) + "|" + juce::String(oy, 6); }
 
 struct NamedColour { const char* name; juce::uint32 argb; };
 // Manufacturing-oriented names that are not CSS colours; anything else is looked up as a CSS/JUCE colour name.
@@ -243,7 +246,11 @@ juce::var toJson(const ManufacturingData& data)
     for (const auto& i : l.items)
     {
         auto* o = new juce::DynamicObject(); o->setProperty("id", i.id); o->setProperty("partId", i.partId); o->setProperty("plateId", i.plateId);
-        o->setProperty("x", i.x); o->setProperty("y", i.y); o->setProperty("rotZ", i.rotZ); items.add(juce::var(o));
+        o->setProperty("x", i.x); o->setProperty("y", i.y); o->setProperty("rotZ", i.rotZ);
+        if (i.rotX != 0.0) o->setProperty("rotX", i.rotX);
+        if (i.rotY != 0.0) o->setProperty("rotY", i.rotY);
+        if (i.z != 0.0) o->setProperty("z", i.z);
+        items.add(juce::var(o));
     }
     layout->setProperty("plates", plates); layout->setProperty("parts", parts); layout->setProperty("items", items);
     root->setProperty("layout", juce::var(layout));
@@ -286,13 +293,15 @@ bool fromJson(const juce::var& json, ManufacturingData& data, juce::String& erro
     if (const auto* list = l["parts"].getArray())
         for (const auto& v : *list)
         {
-            LayoutPart p; p.partId = v["partId"].toString(); p.orientX = v["orientX"]; p.orientY = v["orientY"];
+            LayoutPart p; p.partId = v["partId"].toString(); p.orientX = (double) v["orientX"]; p.orientY = (double) v["orientY"];
             if (v.hasProperty("name")) p.name = v["name"].toString();
             if (v.hasProperty("colour")) { juce::uint32 argb = 0; if (!colourFromText(v["colour"].toString(), argb)) { error = "Invalid colour override for " + p.partId; return false; } p.colourOverride = argb; }
             out.parts.push_back(p);
         }
     if (const auto* list = l["items"].getArray())
-        for (const auto& v : *list) out.items.push_back({ v["id"].toString(), v["partId"].toString(), v["plateId"].toString(), v["x"], v["y"], v["rotZ"] });
+        for (const auto& v : *list)
+            out.items.push_back({ v["id"].toString(), v["partId"].toString(), v["plateId"].toString(), v["x"], v["y"], v["rotZ"],
+                                  v.hasProperty("rotX") ? (double) v["rotX"] : 0.0, v.hasProperty("rotY") ? (double) v["rotY"] : 0.0, v.hasProperty("z") ? (double) v["z"] : 0.0 });
     std::set<juce::String> plateIds, itemIds, partIds;
     for (const auto& p : out.plates) if (p.id.isEmpty() || !plateIds.insert(p.id).second) { error = "Duplicate or empty plate id in the layout."; return false; }
     for (const auto& p : out.parts) if (p.partId.isEmpty() || !partIds.insert(p.partId).second) { error = "Duplicate or empty part id in the layout."; return false; }
@@ -300,7 +309,7 @@ bool fromJson(const juce::var& json, ManufacturingData& data, juce::String& erro
     {
         if (i.id.isEmpty() || !itemIds.insert(i.id).second) { error = "Duplicate or empty item id in the layout."; return false; }
         if (plateIds.count(i.plateId) == 0 || partIds.count(i.partId) == 0) { error = "Layout item " + i.id + " refers to a missing plate or part."; return false; }
-        if (!std::isfinite(i.x) || !std::isfinite(i.y) || !std::isfinite(i.rotZ)) { error = "Layout item " + i.id + " has a non-finite pose."; return false; }
+        if (!std::isfinite(i.x) || !std::isfinite(i.y) || !std::isfinite(i.rotZ) || !std::isfinite(i.rotX) || !std::isfinite(i.rotY) || !std::isfinite(i.z)) { error = "Layout item " + i.id + " has a non-finite pose."; return false; }
     }
     return true;
 }
@@ -369,16 +378,16 @@ std::vector<Pt> convexHull(std::vector<Pt> pts)
     return hull;   // counter-clockwise
 }
 
-gp_Trsf rotation(char axis, int degrees)
+gp_Trsf rotation(char axis, double degrees)
 {
     gp_Trsf t;
-    if (degrees % 360 == 0) return t;
+    if (std::abs(std::fmod(degrees, 360.0)) < 1e-12) return t;
     const gp_Dir d = axis == 'x' ? gp_Dir(1, 0, 0) : axis == 'y' ? gp_Dir(0, 1, 0) : gp_Dir(0, 0, 1);
     t.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), d), degrees * kPi / 180.0);
     return t;
 }
 
-gp_Trsf orientTrsf(int ox, int oy)
+gp_Trsf orientTrsf(double ox, double oy)
 {
     gp_Trsf t = rotation('y', oy);
     t.Multiply(rotation('x', ox));   // X first, then Y
@@ -615,14 +624,54 @@ SourceChange applySources(Layout& layout, const std::vector<juce::String>& ids, 
     return change;
 }
 
-OrientedPart orient(const PartGeometry& part, int ox, int oy)
+gp_Trsf rotationTrsf(const Rotation& r)
+{
+    gp_Trsf t = rotation('z', r.z);
+    t.Multiply(orientTrsf(r.x, r.y));   // X first, then Y, then Z
+    return t;
+}
+
+Rotation decomposeRotation(const gp_Trsf& trsf)
+{
+    // R = Rz(c) Ry(b) Rx(a):  m31 = -sin b, m32 = cos b sin a, m33 = cos b cos a, m21 = sin c cos b, m11 = cos c cos b.
+    const auto m = trsf.VectorialPart();
+    Rotation out;
+    const double sinB = juce::jlimit(-1.0, 1.0, -m.Value(3, 1)), b = std::asin(sinB);
+    if (std::abs(std::cos(b)) > 1e-9) { out.x = std::atan2(m.Value(3, 2), m.Value(3, 3)); out.z = std::atan2(m.Value(2, 1), m.Value(1, 1)); }
+    else { out.x = std::atan2(-m.Value(2, 3), m.Value(2, 2)); out.z = 0.0; }   // looking straight up or down: the turns about X and Z are the same axis
+    out.y = b;
+    const auto degrees = [](double radians) { double d = radians * 180.0 / kPi; if (std::abs(d) < 1e-9) d = 0.0; return d; };
+    out.x = degrees(out.x); out.y = degrees(out.y); out.z = degrees(out.z);
+    return out;
+}
+
+Rotation rotationOf(const LayoutPart& part, const LayoutItem& item) { return { part.orientX + item.rotX, part.orientY + item.rotY, item.rotZ }; }
+
+OrientedPart orient(const PartGeometry& part, double ox, double oy)
 {
     const gp_Trsf t = orientTrsf(ox, oy);
     OrientedPart out; out.zMin = 1e300; out.zMax = -1e300;
     std::vector<Pt> pts; pts.reserve(part.points.size());
     for (const auto& p : part.points) { const auto q = p.Transformed(t); pts.push_back({ q.X(), q.Y() }); out.zMin = std::min(out.zMin, q.Z()); out.zMax = std::max(out.zMax, q.Z()); }
     out.hull = convexHull(std::move(pts));
+    // The lowest and highest points from the exact solid, not the display mesh, so a tilted curved part touches the plate where it really does.
+    if (!part.shape.IsNull())
+    {
+        try
+        {
+            const auto turnedShape = BRepBuilderAPI_Transform(part.shape, t, Standard_True).Shape();
+            Bnd_Box box; BRepBndLib::AddOptimal(turnedShape, box, Standard_False, Standard_False);
+            if (!box.IsVoid()) { double x0, y0, z0, x1, y1, z1; box.Get(x0, y0, z0, x1, y1, z1); out.zMin = z0; out.zMax = z1; }
+        }
+        catch (const Standard_Failure&) {}
+    }
     return out;
+}
+
+OrientedPart orientItem(const PartGeometry& part, const LayoutPart& lp, const LayoutItem& item)
+{
+    const auto r = rotationOf(lp, item);
+    return orient(part, r.x, r.y);
 }
 
 std::vector<Pt> footprint(const OrientedPart& part, const LayoutItem& item)
@@ -635,17 +684,15 @@ std::vector<Pt> footprint(const OrientedPart& part, const LayoutItem& item)
 
 gp_Trsf itemTransform(const PartGeometry& part, const LayoutPart& lp, const LayoutItem& item)
 {
-    return itemTransform(orient(part, lp.orientX, lp.orientY), lp, item);
+    return itemTransform(orientItem(part, lp, item), lp, item);
 }
 
 gp_Trsf itemTransform(const OrientedPart& oriented, const LayoutPart& lp, const LayoutItem& item)
 {
     const auto turnedHull = turned(oriented.hull, item.rotZ);
     const auto c = centreOf(boundsOf(turnedHull));
-    gp_Trsf move; move.SetTranslation(gp_Vec(item.x - c.x, item.y - c.y, -oriented.zMin));
-    gp_Trsf t;
-    if (std::abs(item.rotZ) > 1e-12) t.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), item.rotZ * kPi / 180.0);
-    t.Multiply(orientTrsf(lp.orientX, lp.orientY));
+    gp_Trsf move; move.SetTranslation(gp_Vec(item.x - c.x, item.y - c.y, item.z - oriented.zMin));   // lowest point z above the plate
+    gp_Trsf t = rotationTrsf(rotationOf(lp, item));
     move.Multiply(t);
     return move;
 }
@@ -658,6 +705,7 @@ juce::String describeIssues(int issues)
     if (issues & collides) words.add("overlaps another part");
     if (issues & inRestrictedArea) words.add("in a restricted area");
     if (issues & sourceMissing) words.add("its CAD part no longer exists");
+    if (issues & belowPlate) words.add("below the plate surface");
     return words.joinIntoString(", ");
 }
 
@@ -666,16 +714,21 @@ std::map<juce::String, int> evaluate(const Layout& layout, const Geometry& geome
     std::map<juce::String, int> issues;
     std::map<juce::String, OrientedPart> cache;
     std::map<juce::String, std::vector<Pt>> shapes;
+    std::map<juce::String, std::pair<double, double>> heights;   // each copy's lowest and highest point above the plate
     for (const auto& item : layout.items)
     {
         int flags = 0;
         const auto found = geometry.find(item.partId); const auto* lp = layout.findPart(item.partId);
         if (found == geometry.end() || lp == nullptr) { issues[item.id] = sourceMissing; continue; }
-        const auto key = keyOf(item.partId, lp->orientX, lp->orientY);
+        const auto rotation = rotationOf(*lp, item);
+        const auto key = keyOf(item.partId, rotation.x, rotation.y);
         auto cached = cache.find(key);
-        if (cached == cache.end()) cached = cache.emplace(key, orient(found->second, lp->orientX, lp->orientY)).first;
+        if (cached == cache.end()) cached = cache.emplace(key, orient(found->second, rotation.x, rotation.y)).first;
         const auto& oriented = cached->second;
-        if (oriented.zMax - oriented.zMin > printer.maxHeightMm + 1e-6) flags |= tooTall;
+        const double height = oriented.zMax - oriented.zMin;
+        heights[item.id] = { item.z, item.z + height };
+        if (item.z + height > printer.maxHeightMm + 1e-6) flags |= tooTall;     // a raised part is checked against the printer's height too
+        if (item.z < -1e-6) flags |= belowPlate;                                // the lowest point is under the plate surface
         auto poly = footprint(oriented, item);
         const auto box = boundsOf(poly);
         if (box.x0 < -1e-6 || box.y0 < -1e-6 || box.x1 > printer.bedWidthMm + 1e-6 || box.y1 > printer.bedDepthMm + 1e-6) flags |= outsideBed;
@@ -688,6 +741,8 @@ std::map<juce::String, int> evaluate(const Layout& layout, const Geometry& geome
         {
             const auto& a = layout.items[i]; const auto& b = layout.items[j];
             if (a.plateId != b.plateId || shapes.count(a.id) == 0 || shapes.count(b.id) == 0) continue;
+            const auto ha = heights[a.id], hb = heights[b.id];
+            if (ha.second <= hb.first + 1e-6 || hb.second <= ha.first + 1e-6) continue;   // one is entirely above the other: no contact in height
             const auto boxA = boundsOf(shapes[a.id]), boxB = boundsOf(shapes[b.id]);
             if (boxA.x1 <= boxB.x0 || boxB.x1 <= boxA.x0 || boxA.y1 <= boxB.y0 || boxB.y1 <= boxA.y0) continue;
             if (!separated(shapes[a.id], shapes[b.id], 0.0)) { issues[a.id] |= collides; issues[b.id] |= collides; }
@@ -807,7 +862,7 @@ bool setPose(Layout& layout, const juce::String& itemId, double x, double y, dou
     auto* item = layout.findItem(itemId);
     if (item == nullptr) { error = "Unknown layout item " + itemId; return false; }
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(rotZ)) { error = "Position and rotation must be finite numbers."; return false; }
-    item->x = x; item->y = y; item->rotZ = std::fmod(rotZ, 360.0);
+    item->x = x; item->y = y; item->rotZ = std::fmod(rotZ, 360.0);   // z is not part of this call and stays
     return true;
 }
 
@@ -828,13 +883,85 @@ int restoreParts(Layout& layout, const juce::String& plateId)
     return restored;
 }
 
-bool setOrientation(Layout& layout, const juce::String& partId, int ox, int oy, juce::String& error)
+namespace
+{
+double wrap(double degrees)
+{
+    double d = std::fmod(degrees, 360.0); if (d > 180.0) d -= 360.0; if (d <= -180.0) d += 360.0;
+    return std::abs(d) < 1e-9 ? 0.0 : d;
+}
+}
+
+bool setOrientation(Layout& layout, const juce::String& partId, double ox, double oy, juce::String& error)
 {
     auto* part = layout.findPart(partId);
     if (part == nullptr) { error = "Unknown layout part " + partId; return false; }
-    if (ox % 90 != 0 || oy % 90 != 0) { error = "Orientation must be a multiple of 90 degrees."; return false; }
-    part->orientX = ((ox % 360) + 360) % 360; part->orientY = ((oy % 360) + 360) % 360;
+    if (!std::isfinite(ox) || !std::isfinite(oy)) { error = "Orientation must be finite numbers of degrees."; return false; }
+    part->orientX = wrap(ox); part->orientY = wrap(oy);
     return true;
+}
+
+bool setPose(Layout& layout, const juce::String& itemId, double x, double y, double z, double rotZ, juce::String& error)
+{
+    auto* item = layout.findItem(itemId);
+    if (item == nullptr) { error = "Unknown layout item " + itemId; return false; }
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(rotZ)) { error = "Position and rotation must be finite numbers."; return false; }
+    item->x = x; item->y = y; item->z = z; item->rotZ = wrap(rotZ);
+    return true;
+}
+
+bool setItemRotation(Layout& layout, const juce::StringArray& itemIds, const Rotation& rotation, bool allCopies, juce::String& error)
+{
+    if (!std::isfinite(rotation.x) || !std::isfinite(rotation.y) || !std::isfinite(rotation.z)) { error = "Rotation must be finite numbers of degrees."; return false; }
+    std::set<juce::String> parts;
+    for (const auto& id : itemIds)
+    {
+        auto* item = layout.findItem(id); if (item == nullptr) { error = "Unknown layout item " + id; return false; }
+        parts.insert(item->partId);
+        if (!allCopies)
+        {
+            const auto* lp = layout.findPart(item->partId);
+            item->rotX = wrap(rotation.x - lp->orientX); item->rotY = wrap(rotation.y - lp->orientY); item->rotZ = wrap(rotation.z);
+        }
+    }
+    if (allCopies)
+        for (const auto& partId : parts)
+        {
+            auto* lp = layout.findPart(partId); lp->orientX = wrap(rotation.x); lp->orientY = wrap(rotation.y);
+            for (auto& item : layout.items) if (item.partId == partId) { item.rotX = 0.0; item.rotY = 0.0; item.rotZ = wrap(rotation.z); }
+        }
+    return true;
+}
+
+bool turnItems(Layout& layout, const juce::StringArray& itemIds, char axis, double degrees, bool allCopies, juce::String& error)
+{
+    if (!std::isfinite(degrees)) { error = "The turn must be a finite number of degrees."; return false; }
+    // The lead copy defines the turn; with allCopies the result becomes every copy's orientation.
+    Rotation target; bool first = true;
+    for (const auto& id : itemIds)
+    {
+        const auto* item = layout.findItem(id); if (item == nullptr) { error = "Unknown layout item " + id; return false; }
+        const auto* lp = layout.findPart(item->partId);
+        gp_Trsf turn = rotation(axis, degrees); turn.Multiply(rotationTrsf(rotationOf(*lp, *item)));   // about the fixed plate axis, after the current orientation
+        const auto result = decomposeRotation(turn);
+        if (allCopies) { if (first) { target = result; first = false; } continue; }
+        auto* mutableItem = layout.findItem(id);
+        mutableItem->rotX = wrap(result.x - lp->orientX); mutableItem->rotY = wrap(result.y - lp->orientY); mutableItem->rotZ = wrap(result.z);
+    }
+    if (allCopies && !first) return setItemRotation(layout, itemIds, target, true, error);
+    return true;
+}
+
+bool resetOrientation(Layout& layout, const juce::StringArray& itemIds, bool allCopies, juce::String& error)
+{
+    return setItemRotation(layout, itemIds, Rotation {}, allCopies, error);
+}
+
+int placeOnPlate(Layout& layout, const juce::StringArray& itemIds)
+{
+    int moved = 0;
+    for (const auto& id : itemIds) if (auto* item = layout.findItem(id)) { if (std::abs(item->z) > 1e-9) ++moved; item->z = 0.0; }
+    return moved;
 }
 
 Layout createFromParts(const Geometry& geometry, const PrinterProfile& printer)
@@ -928,9 +1055,10 @@ ArrangeResult arrange(Layout& layout, const Geometry& geometry, const PrinterPro
     {
         const auto g = geometry.find(item.partId); const auto* lp = layout.findPart(item.partId);
         if (g == geometry.end() || lp == nullptr) return nullptr;
-        const auto key = keyOf(item.partId, lp->orientX, lp->orientY);
+        const auto rotation = rotationOf(*lp, item);
+        const auto key = keyOf(item.partId, rotation.x, rotation.y);
         auto found = cache.find(key);
-        if (found == cache.end()) found = cache.emplace(key, orient(g->second, lp->orientX, lp->orientY)).first;
+        if (found == cache.end()) found = cache.emplace(key, orient(g->second, rotation.x, rotation.y)).first;
         return &found->second;
     };
 
@@ -1006,7 +1134,7 @@ bool selectionBoxes(const Layout& layout, const Geometry& geometry, const juce::
         else if (item->plateId != plate) { error = "Selected parts must be on the same plate."; return false; }
         const auto g = geometry.find(item->partId); const auto* lp = layout.findPart(item->partId);
         if (g == geometry.end() || lp == nullptr) { error = "A selected part's CAD source no longer exists."; return false; }
-        items.push_back(item); boxes.push_back(boundsOf(footprint(orient(g->second, lp->orientX, lp->orientY), *item)));
+        items.push_back(item); boxes.push_back(boundsOf(footprint(orientItem(g->second, *lp, *item), *item)));
     }
     return true;
 }

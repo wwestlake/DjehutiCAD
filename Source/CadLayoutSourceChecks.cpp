@@ -9,6 +9,9 @@
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Trsf.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 
 #include <cmath>
 
@@ -152,6 +155,123 @@ bool runCadLayoutSourceCheck(juce::var& report)
         CadLayoutWorkspace second(reopened); second.setSize(1400, 900);
         const auto again = second.command(obj({ { "action", "update" } }));
         check(again["parts"].size() == 1 && (bool) again["sourcesChosen"] && again["parts"][0]["id"].toString() == openHousing && (int) again["parts"][0]["orientX"] == 180 && (int) again["parts"][0]["quantity"] == 2, "source selections, quantity and orientation survive saving and reopening", juce::JSON::toString(again["parts"], true).substring(0, 300));
+    }
+
+    // ---- Full 3-D placement: arbitrary and compound rotations, raised parts, Place on Plate, validation, history, persistence, export ----
+    {
+        auto poseService = std::make_shared<CadCommandService>(); juce::String pe; juce::String slab;
+        poseService->createBox(40, 20, 10, slab, pe); poseService->rename(slab, "Slab", pe);
+        CadLayoutWorkspace pose(poseService); pose.setSize(1400, 900);
+        const auto lay = [&](std::initializer_list<std::pair<juce::Identifier, juce::var>> fields) { return pose.command(obj(fields)); };
+        const auto itemOf = [&](const juce::var& s, int index) { return s["items"][index]; };
+        const auto num = [&](const juce::var& s, int index, const char* key) { return (double) itemOf(s, index)[key]; };
+        const auto dump = [&](const juce::var& s) { return juce::JSON::toString(s["items"], true).substring(0, 400); };
+        auto ps = lay({ { "action", "update" } });
+        const juce::String item = itemOf(ps, 0)["id"].toString();
+        check(ps["items"].size() == 1 && close(num(ps, 0, "z"), 0.0), "a new copy rests on the plate (z = 0)", dump(ps));
+
+        // independent reference: the box rotated Rz(15).Ry(45).Rx(30) about fixed axes, measured with OCCT directly
+        const auto heightOf = [&](double rx, double ry, double rz)
+        {
+            gp_Trsf tx, ty, tz; tx.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(1, 0, 0)), rx * M_PI / 180.0); ty.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(0, 1, 0)), ry * M_PI / 180.0); tz.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(0, 0, 1)), rz * M_PI / 180.0);
+            TopoDS_Shape b = BRepPrimAPI_MakeBox(40, 20, 10).Shape(); b = BRepBuilderAPI_Transform(b, (tz * ty * tx), true).Shape();
+            Bnd_Box box; BRepBndLib::AddOptimal(b, box, false, false); double x0, y0, z0, x1, y1, z1; box.Get(x0, y0, z0, x1, y1, z1); return z1 - z0;
+        };
+        lay({ { "action", "set_pose" }, { "item", item }, { "x", 100 }, { "y", 100 }, { "z", 0 } });
+        ps = lay({ { "action", "set_rotation" }, { "item", item }, { "x", 30 }, { "y", 45 }, { "z", 15 } });
+        check((bool) ps["ok"] && close(num(ps, 0, "rotX"), 30) && close(num(ps, 0, "rotY"), 45) && close(num(ps, 0, "rotation"), 15), "a compound rotation of 30, 45 and 15 degrees is stored and read back exactly", ps["error"].toString() + dump(ps));
+        check(close(num(ps, 0, "printHeightMm"), heightOf(30, 45, 15), 0.02), "its height equals an independent OCCT measurement of Rz.Ry.Rx applied to the box", juce::String(num(ps, 0, "printHeightMm")) + " vs " + juce::String(heightOf(30, 45, 15)));
+        check(itemOf(ps, 0)["issues"].toString().isEmpty(), "a tilted part is not an invalid placement", itemOf(ps, 0)["issues"].toString());
+
+        // turning step by step composes the same rotation
+        lay({ { "action", "reset_orientation" }, { "item", item } });
+        ps = lay({ { "action", "state" } });
+        check(close(num(ps, 0, "rotX"), 0) && close(num(ps, 0, "rotY"), 0) && close(num(ps, 0, "rotation"), 0), "Reset Orientation returns to 0, 0, 0", dump(ps));
+        lay({ { "action", "turn" }, { "item", item }, { "axis", "x" }, { "degrees", 30 } }); lay({ { "action", "turn" }, { "item", item }, { "axis", "y" }, { "degrees", 45 } });
+        ps = lay({ { "action", "turn" }, { "item", item }, { "axis", "z" }, { "degrees", 15 } });
+        check(close(num(ps, 0, "rotX"), 30) && close(num(ps, 0, "rotY"), 45) && close(num(ps, 0, "rotation"), 15), "turning about X, then Y, then Z gives the same angles as typing them (gizmo and numbers agree)", dump(ps));
+        ps = lay({ { "action", "turn" }, { "item", item }, { "axis", "x" }, { "degrees", 90 } });
+        check((bool) ps["ok"] && std::isfinite(num(ps, 0, "rotX")) && std::isfinite(num(ps, 0, "rotY")) && std::isfinite(num(ps, 0, "rotation")), "a further 90 degree turn about a fixed axis stays well defined", dump(ps));
+        lay({ { "action", "set_rotation" }, { "item", item }, { "x", 30 }, { "y", 45 }, { "z", 15 } });
+
+        // raising is kept: rotating does not push the part back onto the plate
+        ps = lay({ { "action", "set_pose" }, { "item", item }, { "x", 60 }, { "y", 50 }, { "z", 25 } });
+        const double x0 = num(ps, 0, "x"), y0 = num(ps, 0, "y");
+        check(close(num(ps, 0, "z"), 25) && itemOf(ps, 0)["issues"].toString().isEmpty(), "a part can be raised above the plate and is valid", dump(ps));
+        ps = lay({ { "action", "set_rotation" }, { "item", item }, { "x", 10 }, { "y", 20 }, { "z", 40 } });
+        check(close(num(ps, 0, "z"), 25) && close(num(ps, 0, "x"), x0) && close(num(ps, 0, "y"), y0), "rotating keeps the raised height and the position", dump(ps));
+        lay({ { "action", "set_rotation" }, { "item", item }, { "x", 30 }, { "y", 45 }, { "z", 15 } });
+
+        // Place on Plate
+        ps = lay({ { "action", "place_on_plate" }, { "item", item } });
+        check(close(num(ps, 0, "z"), 0) && close(num(ps, 0, "rotX"), 30) && close(num(ps, 0, "rotY"), 45) && close(num(ps, 0, "rotation"), 15) && close(num(ps, 0, "x"), x0) && close(num(ps, 0, "y"), y0), "Place on Plate lowers the part to the surface and keeps its orientation and X, Y", dump(ps));
+        {   // the lowest point of the transformed geometry touches z = 0
+            mfg::Geometry geometry; juce::String ge; mfg::extractParts(poseService->document(), geometry, ge);
+            const auto& layout = poseService->document().manufacturingData().layout; const auto* it = layout.findItem(item);
+            if (it != nullptr && geometry.count(it->partId) != 0)
+            {
+                const auto shape = BRepBuilderAPI_Transform(geometry.at(it->partId).shape, mfg::itemTransform(geometry.at(it->partId), *layout.findPart(it->partId), *it), true).Shape();
+                Bnd_Box box; BRepBndLib::AddOptimal(shape, box, false, false); double a, b, c, d, f, g; box.Get(a, b, c, d, f, g);
+                check(close(c, 0.0, 0.01), "the placed solid's lowest point is exactly on the plate", juce::String(c));
+            }
+            else check(false, "the placed solid can be measured");
+        }
+
+        // validation: below the plate, too tall, out of bounds
+        ps = lay({ { "action", "set_pose" }, { "item", item }, { "z", -5 } });
+        check(itemOf(ps, 0)["issues"].toString().containsIgnoreCase("below"), "a part pushed below the plate surface is flagged", itemOf(ps, 0)["issues"].toString());
+        ps = lay({ { "action", "set_pose" }, { "item", item }, { "z", 4000 } });
+        check(itemOf(ps, 0)["issues"].toString().containsIgnoreCase("tall") || itemOf(ps, 0)["issues"].toString().containsIgnoreCase("height"), "a part above the printer's height is flagged", itemOf(ps, 0)["issues"].toString());
+        ps = lay({ { "action", "set_pose" }, { "item", item }, { "z", 0 }, { "x", 5000 } });
+        check(itemOf(ps, 0)["issues"].toString().containsIgnoreCase("bed") || itemOf(ps, 0)["issues"].toString().containsIgnoreCase("outside"), "a part beyond the printable X, Y area is flagged", itemOf(ps, 0)["issues"].toString());
+        lay({ { "action", "set_pose" }, { "item", item }, { "x", 60 }, { "y", 50 }, { "z", 0 } });
+
+        // history
+        poseService->undo(pe); pose.syncNow(); ps = lay({ { "action", "state" } });
+        check(close(num(ps, 0, "z"), 0) && close(num(ps, 0, "x"), 5000), "undo reverses the last pose change", dump(ps));
+        poseService->redo(pe); pose.syncNow(); ps = lay({ { "action", "state" } });
+        check(close(num(ps, 0, "x"), 60), "redo reapplies it", dump(ps));
+
+        // replicas keep independent placements, but the shared part orientation applies to all
+        ps = lay({ { "action", "set_quantity" }, { "part", slab }, { "quantity", 3 } });
+        const juce::String second = itemOf(ps, 1)["id"].toString();
+        lay({ { "action", "set_pose" }, { "item", second }, { "z", 12 } });
+        ps = lay({ { "action", "set_rotation" }, { "item", item }, { "x", 90 }, { "y", 0 }, { "z", 0 }, { "allCopies", true } });
+        bool sameOrientation = ps["items"].size() == 3; for (int i = 0; i < ps["items"].size(); ++i) sameOrientation = sameOrientation && close(num(ps, i, "rotX"), 90);
+        check(sameOrientation && close(num(ps, 1, "z"), 12) && close(num(ps, 0, "z"), 0), "replicas share the part's orientation yet keep their own heights", dump(ps));
+        lay({ { "action", "set_rotation" }, { "item", second }, { "x", 90 }, { "y", 33 }, { "z", 0 } });
+        ps = lay({ { "action", "state" } });
+        check(close(num(ps, 1, "rotY"), 33) && close(num(ps, 0, "rotY"), 0), "one copy can be tilted on its own without changing the others", dump(ps));
+
+        // export carries the exact placement
+        {
+            mfg::Geometry geometry; juce::String ge; mfg::extractParts(poseService->document(), geometry, ge);
+            const auto& layout = poseService->document().manufacturingData().layout;
+            const auto printer = *mfg::PrinterCatalog().find(layout.printerId);
+            mfg::ExportOptions options; options.output = folder.getChildFile("pose.3mf"); CadExportPlan plan; juce::String xe;
+            check(mfg::planLayoutExport(poseService->document(), layout, geometry, printer, options, plan, xe) && plan.parts.size() == 3, "the layout plans an export", xe);
+            bool exact = plan.parts.size() == 3;
+            for (size_t i = 0; exact && i < plan.parts.size(); ++i)
+            {
+                const auto* it = layout.findItem(plan.parts[i].id); const auto want = mfg::itemTransform(geometry.at(it->partId), *layout.findPart(it->partId), *it);
+                for (int r = 1; r <= 3; ++r) for (int c = 1; c <= 4; ++c) exact = exact && close(plan.parts[i].placement.Value(r, c), want.Value(r, c), 1e-9);
+                exact = exact && close(plan.parts[i].min[2], it->z, 0.05);
+            }
+            check(exact, "the exported transform of every copy is its layout transform, and its lowest point is at its height");
+        }
+
+        // save and reopen
+        {
+            const auto file = folder.getChildFile("pose-check.djo"); file.deleteFile();
+            check(poseService->save(file, pe), "the pose document saves", pe);
+            auto reopened = std::make_shared<CadCommandService>(); check(reopened->load(file, pe), "and reopens", pe);
+            CadLayoutWorkspace again(reopened); again.setSize(1400, 900);
+            const auto rs = again.command(obj({ { "action", "update" } }));
+            check(rs["items"].size() == 3 && close(num(rs, 1, "z"), 12) && close(num(rs, 1, "rotY"), 33) && close(num(rs, 0, "rotX"), 90), "heights and compound angles survive reopening", dump(rs));
+        }
+
+        // the CAD model itself never changed
+        check(poseService->document().find(slab) != nullptr && poseService->document().find(slab)->name == "Slab", "the CAD source is untouched by any placement");
     }
 
     report = obj({ { "ok", failed == 0 }, { "passed", rows.size() - failed }, { "failed", failed }, { "checks", rows } });

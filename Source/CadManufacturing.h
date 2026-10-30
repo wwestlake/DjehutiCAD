@@ -81,11 +81,19 @@ struct LayoutPlate { juce::String id, name, surfaceId; };   // surfaceId: a buil
 struct LayoutPart
 {
     juce::String partId;
-    int orientX = 0, orientY = 0;                // degrees, multiples of 90: how the part lies before it is turned about Z
+    double orientX = 0.0, orientY = 0.0;         // degrees: the part's own orientation, shared by its copies (about X first, then Y, before the turn about Z)
     std::optional<juce::uint32> colourOverride;  // manufacturing colour; empty inherits the CAD appearance colour
     juce::String name;                           // manufacturing name; empty shows the CAD part's name. Never renames the CAD feature
 };
-struct LayoutItem { juce::String id, partId, plateId; double x = 0.0, y = 0.0, rotZ = 0.0; };   // x, y: centre of the footprint on the plate
+// One copy of a part on a plate. Full 3-D placement, in plate coordinates (origin at the plate's front-left corner, X right, Y back, Z up):
+//   x, y   centre of the footprint (the part's projection on the plate), mm
+//   z      height of the part's lowest point above the plate surface, mm; 0 = resting on the plate, above 0 = raised for a supported print
+//   rotZ   turn about Z, degrees
+//   rotX, rotY   this copy's own turn about X and Y, degrees, added to the part's orientX and orientY
+// Orientation is the rotation Rz(rotZ) . Ry(orientY + rotY) . Rx(orientX + rotX), about the fixed plate axes through the part's origin; the part is
+// then moved so that its footprint centre is at (x, y) and its lowest point is z above the plate. Nothing here ever touches the CAD model.
+struct LayoutItem { juce::String id, partId, plateId; double x = 0.0, y = 0.0, rotZ = 0.0, rotX = 0.0, rotY = 0.0, z = 0.0; };
+struct Rotation { double x = 0.0, y = 0.0, z = 0.0; };   // degrees about X, Y and Z, in the order X, Y, Z about fixed axes
 
 struct Layout
 {
@@ -184,7 +192,13 @@ SourceChange applySources(Layout& layout, const std::vector<juce::String>& ids, 
 
 // A part turned by its orientation (before the free turn about Z): convex hull of its footprint and its Z extent.
 struct OrientedPart { std::vector<Pt> hull; double zMin = 0.0, zMax = 0.0; };
-OrientedPart orient(const PartGeometry& part, int orientX, int orientY);
+OrientedPart orient(const PartGeometry& part, double orientX, double orientY);
+// The orientation of one copy: the part's orientation plus the copy's own turns, and its free turn about Z.
+Rotation rotationOf(const LayoutPart& part, const LayoutItem& item);
+OrientedPart orientItem(const PartGeometry& part, const LayoutPart& layoutPart, const LayoutItem& item);
+// Rz(z) . Ry(y) . Rx(x) about the origin, and the angles of a rotation back in that form (y in -90..90, the others in -180..180).
+gp_Trsf rotationTrsf(const Rotation& rotation);
+Rotation decomposeRotation(const gp_Trsf& rotation);
 // Placement of one item: orientation, turn about Z, and translation so the footprint centre sits at (x, y) and the part rests on the plate.
 gp_Trsf itemTransform(const PartGeometry& part, const LayoutPart& layoutPart, const LayoutItem& item);
 gp_Trsf itemTransform(const OrientedPart& oriented, const LayoutPart& layoutPart, const LayoutItem& item);   // with a cached orientation
@@ -193,7 +207,7 @@ std::vector<Pt> footprint(const OrientedPart& part, const LayoutItem& item);
 Rect boundsOf(const std::vector<Pt>& polygon);
 double hullArea(const std::vector<Pt>& polygon);
 
-enum Issue { outsideBed = 1, tooTall = 2, collides = 4, inRestrictedArea = 8, sourceMissing = 16 };
+enum Issue { outsideBed = 1, tooTall = 2, collides = 4, inRestrictedArea = 8, sourceMissing = 16, belowPlate = 32 };
 // Per item: bitmask of Issue. The footprint is the convex hull of the part's projection, not its bounding box.
 std::map<juce::String, int> evaluate(const Layout& layout, const Geometry& geometry, const PrinterProfile& printer);
 juce::String describeIssues(int issues);
@@ -212,7 +226,16 @@ bool setQuantity(Layout& layout, const juce::String& partId, int quantity, const
 bool setPose(Layout& layout, const juce::String& itemId, double x, double y, double rotZ, juce::String& error);
 bool setPartName(Layout& layout, const juce::String& partId, const juce::String& name, juce::String& error);   // empty restores the CAD name
 int restoreParts(Layout& layout, const juce::String& plateId);   // one copy of every part that has none; returns how many parts came back
-bool setOrientation(Layout& layout, const juce::String& partId, int orientX, int orientY, juce::String& error);
+bool setOrientation(Layout& layout, const juce::String& partId, double orientX, double orientY, juce::String& error);   // the part's shared orientation, any angle
+bool setPose(Layout& layout, const juce::String& itemId, double x, double y, double z, double rotZ, juce::String& error);   // plate coordinates, see LayoutItem
+// Sets the full orientation of the copies (X, Y, Z in the documented order). allCopies: every copy of their parts takes it as the part's orientation, so
+// replicas need no manual turning; otherwise only these copies are turned (their own offsets). Positions are kept.
+bool setItemRotation(Layout& layout, const juce::StringArray& itemIds, const Rotation& rotation, bool allCopies, juce::String& error);
+// Turns the copies about a fixed plate axis ('x', 'y' or 'z') by degrees, composed with their current orientation (compound rotations).
+bool turnItems(Layout& layout, const juce::StringArray& itemIds, char axis, double degrees, bool allCopies, juce::String& error);
+bool resetOrientation(Layout& layout, const juce::StringArray& itemIds, bool allCopies, juce::String& error);
+// Place on Plate: the copies' lowest points touch the plate surface (z = 0); orientation and x, y are kept. Returns how many moved.
+int placeOnPlate(Layout& layout, const juce::StringArray& itemIds);
 
 struct ArrangeResult { int placed = 0, unplaced = 0, platesUsed = 0; juce::StringArray notes; };
 // Automatic arrangement on the printer's printable region: bottom-left placement of convex-hull footprints with rotation
