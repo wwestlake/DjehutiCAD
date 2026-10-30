@@ -4,6 +4,7 @@
 
 #include "CadDocument.h"
 #include "CadManufacturing.h"
+#include "CadTooltipWindow.h"
 #include "Viewport3D.h"
 
 #include <map>
@@ -146,6 +147,7 @@ private:
     int layoutInspector(int width);
     juce::StringArray rotationTargets() const;   // the selected copies, else every copy of the parts picked in the list
     void applyRotation();
+    void commitFilamentMap();
     void turnAbout(char axis, double degrees);
     void resetRotation();
     void placeSelectedOnPlate();
@@ -170,6 +172,8 @@ private:
     void editProfile();
     void chooseExport();
     void runExport(const juce::File& file, const std::map<juce::String, djehuti::cad::CadFilamentSlot>& map);
+    // The filament numbers an export uses: what the user typed, plus (for materials they left out) the next free number in the order the materials first appear in the layout.
+    std::map<juce::String, djehuti::cad::CadFilamentSlot> effectiveFilamentMap(const std::map<juce::String, djehuti::cad::CadFilamentSlot>& typed) const;
     void turnSelected(double degrees);
     void nudgeSelected(double dx, double dy);
     juce::StringArray selectionOrPlate(const Layout& l) const;
@@ -203,6 +207,10 @@ private:
     std::unique_ptr<Overlay> overlay;
     std::unique_ptr<PlateStrip> strip;
     std::unique_ptr<Toolbar> toolbar;
+    // Hover tips for everything in this workspace (the toolbar, the inspector, the panels): the tip windows of the other workspaces only answer for their own
+    // components, so without this one no control here ever showed a tooltip.
+    CadTooltipWindow tooltipWindow { *this };
+    juce::var tooltipReport(const juce::String& key, const juce::String& imagePath);
     std::vector<djehuti::cad::mfg::SourceState> sourceStatesCache;     // each layout part checked against the model at the last sync
     std::vector<djehuti::cad::mfg::SourceProblem> problemsCache;       // sources that could not be loaded
     juce::String extractedKey;                                          // which bodies the current geometry was extracted for

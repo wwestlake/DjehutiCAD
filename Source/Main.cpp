@@ -1100,9 +1100,9 @@ bool runCadLayoutCheck(juce::var& report)
         record(result.ok, "Bambu project export of the layout", result.error);
         const auto file = options.output;
         // Plates, instances and filaments in the Bambu metadata.
-        std::map<juce::String, int> objectIds; std::map<int, int> extruderByObject; std::vector<std::vector<std::pair<int, int>>> platesInstances;
+        std::map<juce::String, std::set<int>> objectIds; std::map<int, int> extruderByObject; std::vector<std::vector<std::pair<int, int>>> platesInstances;
         if (const auto model = std::unique_ptr<juce::XmlElement>(juce::XmlDocument::parse(entryText(file, "3D/3dmodel.model"))))
-            if (const auto* resources = model->getChildByName("resources")) for (auto* o : resources->getChildWithTagNameIterator("object")) objectIds[o->getStringAttribute("name")] = o->getIntAttribute("id");
+            if (const auto* resources = model->getChildByName("resources")) for (auto* o : resources->getChildWithTagNameIterator("object")) objectIds[o->getStringAttribute("name")].insert(o->getIntAttribute("id"));
         std::map<int, int> countByObject; int plateCount = 0; bool names = true;
         if (const auto config = std::unique_ptr<juce::XmlElement>(juce::XmlDocument::parse(entryText(file, "Metadata/model_settings.config"))))
         {
@@ -1121,18 +1121,21 @@ bool runCadLayoutCheck(juce::var& report)
                 }
             }
         }
-        const int housingId = objectIds.count("Towel holder housing") != 0 ? objectIds["Towel holder housing"] : -1, insertId = objectIds.count("Flexible insert") != 0 ? objectIds["Flexible insert"] : -1;
-        record(objectIds.size() == 2 && housingId > 0 && insertId > 0, "copies share one mesh object per part: two objects for 22 copies", juce::String((int) objectIds.size()) + " objects");
-        record(extruderByObject[housingId] == 1 && extruderByObject[insertId] == 2, "explicit mapping: housing filament 1 (PETG), insert filament 2 (TPU 95A)");
+        const std::set<int> housingIds = objectIds.count("Towel holder housing") != 0 ? objectIds["Towel holder housing"] : std::set<int>(), insertIds = objectIds.count("Flexible insert") != 0 ? objectIds["Flexible insert"] : std::set<int>();
+        record(housingIds.size() == 14 && insertIds.size() == 8 && objectIds.size() == 2, "every copy is its own mesh object: 14 housings and 8 inserts for 22 copies", juce::String((int) housingIds.size()) + " + " + juce::String((int) insertIds.size()) + " objects");
+        bool extrudersOk = !housingIds.empty() && !insertIds.empty();
+        for (const auto id : housingIds) extrudersOk = extrudersOk && extruderByObject[id] == 1;
+        for (const auto id : insertIds) extrudersOk = extrudersOk && extruderByObject[id] == 2;
+        record(extrudersOk, "explicit mapping on every copy: housing filament 1 (PETG), insert filament 2 (TPU 95A)");
         bool plateMatch = plateCount == (int) layout.plates.size();
         for (size_t k = 0; k < layout.plates.size() && k < platesInstances.size(); ++k)
         {
             int expectedHousing = 0, expectedInsert = 0, gotHousing = 0, gotInsert = 0;
             for (const auto& i : layout.items) if (i.plateId == layout.plates[k].id) (i.partId == housing ? expectedHousing : expectedInsert)++;
-            std::set<std::pair<int, int>> unique; for (const auto& pair : platesInstances[k]) { unique.insert(pair); (pair.first == housingId ? gotHousing : gotInsert)++; }
+            std::set<std::pair<int, int>> unique; for (const auto& pair : platesInstances[k]) { unique.insert(pair); (housingIds.count(pair.first) != 0 ? gotHousing : gotInsert)++; }
             plateMatch = plateMatch && expectedHousing == gotHousing && expectedInsert == gotInsert && unique.size() == platesInstances[k].size();
         }
-        record(plateMatch && countByObject[housingId] == 14 && countByObject[insertId] == 8, "plates, part-to-plate assignments and quantities (instances) are in the project metadata", juce::String(plateCount) + " plates");
+        record(plateMatch && [&] { int h = 0, i = 0; for (const auto id : housingIds) h += countByObject[id]; for (const auto id : insertIds) i += countByObject[id]; return h == 14 && i == 8; }(), "plates, part-to-plate assignments and quantities are in the project metadata", juce::String(plateCount) + " plates");
         // Positions: every build transform is the item's pose plus its plate's place on the slicer's plate grid.
         const auto transforms = transformStrings(file); bool positionsOk = (int) transforms.size() == 22; juce::String firstMismatch;
         for (size_t n = 0; n < layout.items.size() && n < (size_t) transforms.size(); ++n)
@@ -1174,7 +1177,7 @@ bool runCadLayoutCheck(juce::var& report)
                     sizeByObject[juce::String(object->GetName())] = { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] };
                 }
             }
-            record(items == 22 && objectIdsSeen.size() == 2 && materialByObject["Towel holder housing"] == "PETG - Standard" && materialByObject["Flexible insert"] == "TPU 95A", "a standards 3MF reader recovers 22 build items, two objects and PETG / TPU 95A on the right objects");
+            record(items == 22 && objectIdsSeen.size() == 22 && materialByObject["Towel holder housing"] == "PETG - Standard" && materialByObject["Flexible insert"] == "TPU 95A", "a standards 3MF reader recovers 22 build items, each its own object, and PETG / TPU 95A on the right objects");
             double lo[3] { 1e9, 1e9, 1e9 }, hi[3] { -1e9, -1e9, -1e9 }; for (const auto& p : geometry[housing].points) { const double v[3] { p.X(), p.Y(), p.Z() }; for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], v[k]); hi[k] = std::max(hi[k], v[k]); } }
             const auto& hs = sizeByObject["Towel holder housing"]; const auto& is = sizeByObject["Flexible insert"];
             record(approx(hs[0], hi[0] - lo[0], 0.05) && approx(hs[1], hi[1] - lo[1], 0.05) && approx(hs[2], hi[2] - lo[2], 0.05) && approx(is[0], 50, 0.05) && approx(is[1], 30, 0.05) && approx(is[2], 12, 0.05), "exported geometry has the CAD dimensions (housing 80 x 60 x 25, insert 50 x 30 x 12)");

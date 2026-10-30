@@ -757,11 +757,12 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             std::vector<SlicerObject> slicerObjects;
             std::vector<SlicerInstance> slicerInstances;
             std::map<Lib3MF_uint32, int> instanceCount;
-            std::set<juce::String> unmappedMaterials;
-            // Manufacturing layout: copies of one part share one mesh object (instances), and each plate sits on the slicer's virtual
-            // plate grid (columns = ceil(sqrt(plates)), spacing 1.2 x the bed size, rows toward -Y), as in Bambu Studio's own projects.
+            std::set<juce::String> unmappedMaterials, unmaterialled;
+            // Manufacturing layout: every copy of a part is its own mesh object, with its own name and filament number, and each plate sits on the slicer's
+            // virtual plate grid (columns = ceil(sqrt(plates)), spacing 1.2 x the bed size, rows toward -Y), as in Bambu Studio's own projects.
+            // Copies are deliberately not instances of one shared object: Bambu Studio splits instances into independent objects when it opens the file and
+            // keeps an object's settings (its filament) on the first of them only, so every other copy would lose its material.
             const bool layoutMode = plan.settings.layout.has_value();
-            std::map<juce::String, Lib3MF::PMeshObject> sharedObjects;
             const auto plateOffset = [&](int plate) -> std::pair<double, double>
             {
                 const auto& l = *plan.settings.layout;
@@ -772,10 +773,6 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             for (const auto& part : plan.parts)
             {
                 Lib3MF::PMeshObject object;
-                bool created = true;
-                if (layoutMode)
-                    if (const auto shared = sharedObjects.find(part.sourceId); shared != sharedObjects.end()) { object = shared->second; created = false; }
-                if (created)
                 {
                     // Vertices in the source body's coordinates; the build item transform carries the placement once.
                     const auto& mesh = meshes[part.sourceId];
@@ -788,7 +785,6 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
                     object->SetPartNumber((layoutMode ? part.sourceId : part.id).toStdString());
                     object->SetGeometry(vertices, triangles);
                     if (!object->IsManifoldAndOriented()) return fail(part.name + ": lib3mf reports the mesh is not manifold and oriented.");
-                    if (layoutMode) sharedObjects[part.sourceId] = object;
                     // One basematerials entry per (material name, colour). The name is the CAD material identity; displaycolor is the intended
                     // appearance, or the neutral placeholder grey (required by the specification) when no colour was chosen.
                     const auto mapped = plan.settings.filamentMap.find(part.materialName);
@@ -806,6 +802,7 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
                         if (part.materialName.isNotEmpty() && slot == 0) unmappedMaterials.insert(part.materialName);
                     }
                     if (slot > 0) anyMapped = true;
+                    if (part.materialName.isEmpty()) unmaterialled.insert(part.name);
                     if (slot > 0 || layoutMode) slicerObjects.push_back({ object->GetResourceID(), part.name, slot });
                 }
                 Lib3MF::sTransform transform {};
@@ -871,6 +868,8 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
                 }
                 for (const auto& name : unmappedMaterials)
                     if (!slicerObjects.empty()) result.warnings.add("Material " + name + " has no filament slot; its objects keep the slicer's default filament.");
+                for (const auto& name : unmaterialled)
+                    result.warnings.add(name + " has no material in the CAD model (and none to inherit from the body it was made from), so no filament number was written for it: assign it a material, or choose its filament in Bambu Studio.");
             }
             model->QueryWriter("3mf")->WriteToFile(temporaries[0].getFullPathName().toStdString());
         }

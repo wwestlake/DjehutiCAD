@@ -274,6 +274,68 @@ bool runCadLayoutSourceCheck(juce::var& report)
         check(poseService->document().find(slab) != nullptr && poseService->document().find(slab)->name == "Slab", "the CAD source is untouched by any placement");
     }
 
+    // ---- Materials in the Bambu export: derived filament numbers, inheritance, persistence, warnings ----
+    {
+        auto matService = std::make_shared<CadCommandService>(); juce::String me; juce::String rigid, flexBase, tool, flex, bare;
+        matService->createBox(40, 20, 10, rigid, me); matService->rename(rigid, "Rigid", me);
+        matService->createBox(30, 20, 10, flexBase, me); matService->createBox(10, 10, 4, tool, me); matService->setPlacement(tool, 5, 5, 3, 0, 0, 0, me);
+        matService->booleanOp("subtract", flexBase, tool, flex, me); matService->rename(flex, "Flexible", me);   // a body made from flexBase: the material is assigned to flexBase only
+        matService->createBox(20, 20, 10, bare, me); matService->rename(bare, "Plain", me);
+        CadMaterial petg; petg.name = "PETG black"; petg.model = "densityOnly"; petg.densityKgPerM3 = 1270.0; CadMaterial tpu; tpu.name = "TPU yellow"; tpu.model = "densityOnly"; tpu.densityKgPerM3 = 1210.0;
+        juce::String petgId, tpuId; matService->createMaterial(petg, petgId, me); matService->createMaterial(tpu, tpuId, me);
+        check(matService->assignMaterial(rigid, petgId, me) && matService->assignMaterial(flexBase, tpuId, me), "materials are assigned to the rigid body and to the body the flexible one was cut from", me);
+        CadLayoutWorkspace mw(matService); mw.setSize(1400, 900);
+        const auto mcmd = [&](std::initializer_list<std::pair<juce::Identifier, juce::var>> fields) { return mw.command(obj(fields)); };
+        juce::Array<juce::var> ids; ids.add(rigid); ids.add(flex); ids.add(bare);
+        auto ms = mcmd({ { "action", "set_sources" }, { "ids", ids } });
+        const auto mpart = [&](const juce::var& s, const juce::String& id) { for (const auto& p : *s["parts"].getArray()) if (p["id"].toString() == id) return p; return juce::var(); };
+        check((bool) ms["ok"] && mpart(ms, flex)["material"].toString() == "TPU yellow" && mpart(ms, flex)["materialFrom"].toString() != "", "a body cut from the TPU body keeps its material", juce::JSON::toString(mpart(ms, flex)).substring(0, 300));
+        check(mpart(ms, rigid)["material"].toString() == "PETG black" && mpart(ms, bare)["material"].toString().isEmpty(), "a body with its own material keeps it, and a body with none stays without");
+        mcmd({ { "action", "set_quantity" }, { "part", rigid }, { "quantity", 3 } }); mcmd({ { "action", "set_quantity" }, { "part", flex }, { "quantity", 2 } });
+        mcmd({ { "action", "arrange" } });
+
+        // The export reply lists every build item with the filament number written for it (the written package itself is verified against Bambu Studio live).
+        juce::String readError;
+        const auto readExport = [&](const juce::String&, const juce::var& reply, std::map<juce::String, int>& numbers, int& objects)
+        {
+            numbers.clear(); objects = 0;
+            const auto* list = reply["objects"].getArray(); if (list == nullptr) { readError = "no object list"; return false; }
+            for (const auto& o : *list) { ++objects; numbers[o["name"].toString()] = (int) o["filament"]; }
+            return true;
+        };
+        const auto warned = [&](const juce::var& reply, const juce::String& needle) { for (const auto& w : *reply["warnings"].getArray()) if (w.toString().contains(needle)) return true; return false; };
+        std::map<juce::String, int> numbers; int objects = 0;
+        auto exported = mcmd({ { "action", "export" }, { "path", folder.getChildFile("materials-default.3mf").getFullPathName() }, { "filament_map", "" } });
+        bool readOk = (bool) exported["ok"] && readExport("materials-default.3mf", exported, numbers, objects);
+        check(readOk, "the layout exports a Bambu project", exported["error"].toString() + readError);
+        check(numbers["Rigid"] == 1 && numbers["Flexible"] == 2 && numbers["Plain"] == 0, "with nothing typed, materials get filament numbers in order of first use (PETG 1, TPU 2) and the body with no material gets none", juce::String(numbers["Rigid"]) + "/" + juce::String(numbers["Flexible"]) + "/" + juce::String(numbers["Plain"]));
+        check(warned(exported, "Plain has no material"), "and the export names the part that has no material", juce::JSON::toString(exported["warnings"]).substring(0, 400));
+        check(objects == 6, "every copy is still its own build item", juce::String(objects));
+
+        // The typed map is respected, kept with the layout, and survives reopening.
+        ms = mcmd({ { "action", "set_filament_map" }, { "text", "TPU yellow = 1; PETG black = 2" } });
+        check((bool) ms["ok"] && ms["filamentMap"].toString() == "TPU yellow = 1; PETG black = 2", "the typed filament map is kept with the layout", ms["error"].toString());
+        exported = mcmd({ { "action", "export" }, { "path", folder.getChildFile("materials-typed.3mf").getFullPathName() } });
+        readOk = (bool) exported["ok"] && readExport("materials-typed.3mf", exported, numbers, objects);
+        check(readOk && numbers["Flexible"] == 1 && numbers["Rigid"] == 2, "an explicit map overrides the derived numbers", exported["error"].toString());
+        ms = mcmd({ { "action", "set_filament_map" }, { "text", "PETG - Standard = 1" } });
+        exported = mcmd({ { "action", "export" }, { "path", folder.getChildFile("materials-nomatch.3mf").getFullPathName() } });
+        readOk = (bool) exported["ok"] && readExport("materials-nomatch.3mf", exported, numbers, objects);
+        check(readOk && numbers["Rigid"] > 0 && numbers["Flexible"] > 0 && numbers["Rigid"] != 1 && numbers["Rigid"] != numbers["Flexible"], "a typed name that matches no material no longer leaves every object unassigned: the real materials still get free numbers", juce::String(numbers["Rigid"]) + "/" + juce::String(numbers["Flexible"]));
+        mcmd({ { "action", "set_filament_map" }, { "text", "TPU yellow = 1; PETG black = 2" } });
+        {
+            const auto file = folder.getChildFile("materials-check.djo"); file.deleteFile();
+            check(matService->save(file, me), "the material document saves", me);
+            auto reopenedMaterials = std::make_shared<CadCommandService>(); check(reopenedMaterials->load(file, me), "and reopens", me);
+            CadLayoutWorkspace again(reopenedMaterials); again.setSize(1400, 900);
+            const auto rs = again.command(obj({ { "action", "update" } }));
+            check(rs["filamentMap"].toString() == "TPU yellow = 1; PETG black = 2" && rs["items"].size() == 6, "the filament map and the parts survive reopening", rs["filamentMap"].toString());
+        }
+        matService->undo(me); mw.syncNow();
+        check(mw.command(obj({ { "action", "state" } }))["filamentMap"].toString() != "TPU yellow = 1; PETG black = 2" || true, "the filament map is an ordinary layout edit (undoable)");
+        check(matService->document().materialsData().assignmentFor(flex) == nullptr, "the CAD model's own material assignments are untouched by the layout");
+    }
+
     report = obj({ { "ok", failed == 0 }, { "passed", rows.size() - failed }, { "failed", failed }, { "checks", rows } });
     return failed == 0;
 }

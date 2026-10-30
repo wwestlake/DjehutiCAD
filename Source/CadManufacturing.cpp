@@ -224,6 +224,7 @@ juce::var toJson(const ManufacturingData& data)
     for (const auto& p : l.plates) { auto* o = new juce::DynamicObject(); o->setProperty("id", p.id); o->setProperty("name", p.name); if (p.surfaceId.isNotEmpty()) o->setProperty("surface", p.surfaceId); plates.add(juce::var(o)); }
     layout->setProperty("units", l.displayUnit); layout->setProperty("grid", l.showGrid); layout->setProperty("cards", l.showCards);
     if (l.sourcesChosen) layout->setProperty("sourcesChosen", true);
+    if (l.filamentMap.isNotEmpty()) layout->setProperty("filamentMap", l.filamentMap);
     juce::Array<juce::var> surfaces;
     for (const auto& s : l.customSurfaces)
     {
@@ -282,6 +283,7 @@ bool fromJson(const juce::var& json, ManufacturingData& data, juce::String& erro
     if (l.hasProperty("grid")) out.showGrid = (bool) l["grid"];
     if (l.hasProperty("cards")) out.showCards = (bool) l["cards"];
     if (l.hasProperty("sourcesChosen")) out.sourcesChosen = (bool) l["sourcesChosen"];
+    if (l.hasProperty("filamentMap")) out.filamentMap = l["filamentMap"].toString();
     if (const auto* list = l["surfaces"].getArray())
         for (const auto& v : *list)
         {
@@ -448,6 +450,26 @@ double hullArea(const std::vector<Pt>& poly)
 namespace
 {
 // Copies the planned parts into placed, measured geometry (the live document is untouched).
+// A body made from another (a cut, a fillet, a Boolean) keeps that body's material when it has none of its own: the assignment stays on the body it was made on
+// when the model is edited into a new one. Only the body that is modified counts (a Boolean's first operand, a cut or fillet's target), never a tool body.
+juce::String inheritedMaterialName(const CadDocument& document, const juce::String& sourceId, juce::String& from)
+{
+    juce::String id = sourceId;
+    if (const auto* instance = document.mechanicsData().findInstance(id)) id = instance->featureId;
+    const auto& materials = document.materialsData();
+    for (int depth = 0; depth < 64; ++depth)
+    {
+        const auto* feature = document.find(id); if (feature == nullptr) return {};
+        const auto base = feature->firstOperand.isNotEmpty() ? feature->firstOperand : feature->targetFeatureId;
+        if (base.isEmpty() || base == id) return {};
+        const auto* ancestor = document.find(base); if (ancestor == nullptr) return {};
+        if (const auto* assignment = materials.assignmentFor(base))
+            if (const auto* material = materials.find(assignment->materialId)) { from = ancestor->name; return material->name; }
+        id = base;
+    }
+    return {};
+}
+
 bool appendPlanned(const CadDocument& document, const CadExportPlan& plan, Geometry& geometry, juce::String& error)
 {
     const auto& appearance = document.manufacturingData().appearance;
@@ -458,6 +480,7 @@ bool appendPlanned(const CadDocument& document, const CadExportPlan& plan, Geome
         if (source == nullptr) continue;
         PartGeometry g;
         g.partId = part.id; g.name = part.name; g.materialName = part.materialName;
+        if (g.materialName.isEmpty()) g.materialName = inheritedMaterialName(document, part.sourceId, g.materialFrom);
         if (const auto found = appearance.find(part.sourceId); found != appearance.end()) g.cadColour = found->second;
         BRepBuilderAPI_Transform placed(source->shape, part.placement, Standard_True);   // copy; the live document is untouched
         g.shape = placed.Shape();
@@ -1212,6 +1235,36 @@ bool snapItems(Layout& layout, const juce::StringArray& ids, juce::String& error
 }
 
 // ---------------- Export plan ----------------
+std::vector<LayoutMaterial> layoutMaterials(const Layout& layout, const Geometry& geometry, juce::StringArray* partsWithoutMaterial)
+{
+    std::vector<LayoutMaterial> out;
+    for (const auto& lp : layout.parts)
+    {
+        const auto g = geometry.find(lp.partId); if (g == geometry.end()) continue;
+        const auto name = lp.name.isNotEmpty() ? lp.name : g->second.name;
+        const int copies = layout.quantity(lp.partId);
+        if (g->second.materialName.isEmpty()) { if (partsWithoutMaterial != nullptr) partsWithoutMaterial->add(name); continue; }
+        auto found = std::find_if(out.begin(), out.end(), [&](const LayoutMaterial& m) { return m.name == g->second.materialName; });
+        if (found == out.end()) { out.push_back({ g->second.materialName, {}, 0 }); found = out.end() - 1; }
+        found->partNames.add(name); found->copies += copies;
+    }
+    return out;
+}
+
+std::map<juce::String, int> defaultFilamentNumbers(const Layout& layout, const Geometry& geometry, const std::map<juce::String, int>& typed)
+{
+    std::map<juce::String, int> out; std::set<int> used;
+    for (const auto& [name, slot] : typed) used.insert(slot);
+    int next = 1;
+    for (const auto& material : layoutMaterials(layout, geometry))
+    {
+        if (typed.count(material.name) != 0) continue;
+        while (used.count(next) != 0) ++next;
+        out[material.name] = next; used.insert(next);
+    }
+    return out;
+}
+
 bool planLayoutExport(const CadDocument&, const Layout& layout, const Geometry& geometry, const PrinterProfile& printer, const ExportOptions& options, CadExportPlan& plan, juce::String& error)
 {
     plan = {};

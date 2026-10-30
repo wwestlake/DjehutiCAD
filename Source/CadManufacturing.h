@@ -108,6 +108,7 @@ struct Layout
     std::vector<BuildSurface> customSurfaces;   // user-defined surfaces, saved with the project
     juce::String displayUnit = "mm";            // "mm" or "in" (the keys the export units use); positions are always stored in millimetres
     bool showGrid = true, showCards = true;     // viewport aids; never part of the exported geometry
+    juce::String filamentMap;                   // the user's "material = filament number" text for the export, kept with the layout (see exporting::parseFilamentMap)
     bool empty() const { return plates.empty() && parts.empty() && items.empty() && printerId.isEmpty(); }
     const BuildSurface* findCustomSurface(const juce::String& id) const;
     const LayoutPart* findPart(const juce::String& partId) const;
@@ -153,12 +154,21 @@ bool colourFromText(const juce::String& text, juce::uint32& argb);   // "#RRGGBB
 struct PartGeometry
 {
     juce::String partId, name, materialName;
+    juce::String materialFrom;   // the CAD body the material was taken from when the part itself has none (the body it was made from); empty when assigned directly
     std::optional<juce::uint32> cadColour;
     TopoDS_Shape shape;
     std::vector<gp_Pnt> points;
 };
 using Geometry = std::map<juce::String, PartGeometry>;
 bool extractParts(const CadDocument& document, Geometry& geometry, juce::String& error);
+
+// The materials the layout's parts are made of, in the order they first appear in the layout, with the parts that use each and how many copies there are.
+// Parts without any material are returned separately (they cannot be given a filament number).
+struct LayoutMaterial { juce::String name; juce::StringArray partNames; int copies = 0; };
+std::vector<LayoutMaterial> layoutMaterials(const Layout& layout, const Geometry& geometry, juce::StringArray* partsWithoutMaterial = nullptr);
+// Filament numbers for the materials the user has not numbered: the lowest free number, in the order the materials first appear (a material is never guessed
+// to be a particular filament; the numbers are the positions in the slicer's filament list and are shown to the user).
+std::map<juce::String, int> defaultFilamentNumbers(const Layout& layout, const Geometry& geometry, const std::map<juce::String, int>& typed);
 
 // ---- Source parts: which CAD bodies are manufactured ----
 // Every solid body (or assembly instance) of the model that could be a part, told apart as the user sees them:

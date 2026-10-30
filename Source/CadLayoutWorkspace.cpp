@@ -235,16 +235,25 @@ class CadLayoutWorkspace::Toolbar final : public juce::Component
 public:
     explicit Toolbar(CadLayoutWorkspace& o) : owner(o) {}
     void addGroup() { groups.emplace_back(); }
+    // "Name (shortcut): what it does". A description that already begins with the name (most of them do) is used as it is.
+    static juce::String tipFor(const juce::String& label, const juce::String& description)
+    {
+        const auto words = [](const juce::String& s) { juce::StringArray w; w.addTokens(s.replaceCharacters("():,", "    "), " ", ""); w.removeEmptyStrings(); return w; };
+        const auto a = words(label), b = words(description);
+        const int common = juce::jmin(2, juce::jmin(a.size(), b.size()));
+        bool same = common > 0; for (int i = 0; i < common; ++i) same = same && a[i].equalsIgnoreCase(b[i]);
+        return same ? description : label + ": " + description;
+    }
     void addCommand(const juce::String& key, const juce::String& label, juce::TextButton& source)
     {
-        auto item = makeIcon(key, label + ": " + source.getTooltip());
+        auto item = makeIcon(key, tipFor(label, source.getTooltip()));
         item.source = &source; auto* icon = item.icon.get();
         icon->onClick = [&source] { if (source.isEnabled() && source.onClick) source.onClick(); };
         add(std::move(item));
     }
     void addToggle(const juce::String& key, const juce::String& label, const juce::String& tip, std::function<void()> click, std::function<bool()> active)
     {
-        auto item = makeIcon(key, label + ": " + tip);
+        auto item = makeIcon(key, tipFor(label, tip));
         item.active = std::move(active); item.icon->onClick = std::move(click);
         add(std::move(item));
     }
@@ -277,6 +286,7 @@ public:
         for (auto& group : groups) for (auto& item : group.items)
             if (item.icon != nullptr) { item.icon->setEnabled(item.source == nullptr || item.source->isEnabled()); item.icon->setToggleState(item.active != nullptr && item.active(), juce::dontSendNotification); }
     }
+    juce::StringArray keys() const { juce::StringArray k; for (const auto& g : groups) for (const auto& i : g.items) if (i.icon != nullptr) k.add(i.icon->getName()); return k; }
     juce::Component* icon(const juce::String& key)
     {
         for (auto& group : groups) for (auto& item : group.items) if (item.icon != nullptr && item.icon->getName() == key) return item.icon.get();
@@ -594,7 +604,8 @@ void CadLayoutWorkspace::buildUi()
     bambuToggle.setToggleState(true, juce::dontSendNotification); bambuToggle.setColour(juce::ToggleButton::textColourId, kText); addAndMakeVisible(bambuToggle);
     bambuToggle.setTooltip("On: also write plates, instances and filament numbers for Bambu Studio. Off: a standard 3MF.");
     filaments.setTextToShowWhenEmpty("PETG - Standard = 1; TPU 95A = 2 external", kDim);
-    filaments.setTooltip("Your explicit mapping of CAD materials to filament numbers in the slicer project; nothing is guessed from AMS slots. Add \"external\" for an external spool.");
+    filaments.setTooltip("Which filament number each CAD material prints with: the position of that filament in your slicer project's filament list. Leave a material out and it takes the next free number, in the order shown below. Nothing is guessed from AMS slots. Add \"external\" after a number for an external spool. Press Return to keep the map with the layout.");
+    filaments.onReturnKey = [this] { commitFilamentMap(); }; filaments.onFocusLost = [this] { commitFilamentMap(); };
     addAndMakeVisible(filaments);
 
     const auto add = [this](juce::TextButton& b, const juce::String& tip, std::function<void()> fn) { styled(b, tip); b.onClick = std::move(fn); addAndMakeVisible(b); };
@@ -610,7 +621,7 @@ void CadLayoutWorkspace::buildUi()
     add(allPlatesButton, "All plates: frame every plate in the view.", [this] { showAllPlates(); });
     add(focusButton, "Focus plate (F): frame the active plate.", [this] { focusPlate(current.plateIndex(activePlate)); });
     add(topButton, "Top view: look straight down on the plates.", [this] { view.setStandardView("top"); });
-    add(isoButton, "Isometric view.", [this] { view.setStandardView("isometric"); });
+    add(isoButton, "Isometric view: look at the plates from an angle, from the front-left and above.", [this] { view.setStandardView("isometric"); });
     add(updateButton, "Update from Model: re-read the CAD bodies, follow a source that was edited into a new body, and bring in new finished bodies (unless you chose the sources yourself). Quantities, orientation and positions are kept; a missing source is reported, never dropped silently.", [this] { syncFromDocument(true); });
     add(sourcesButton, "Choose which CAD bodies are manufactured. Finished bodies are told apart from intermediate ones (inputs of other features) and hidden ones.", [this] { chooseSources(); });
     add(flipButton, "Turn the selected parts over (180 degrees about X), for example to print a hollow part open end down. Applies to every copy and never changes the CAD model.", [this] { flipSelectedParts(); });
@@ -1238,7 +1249,7 @@ int CadLayoutWorkspace::layoutInspector(int width)
     section(exportTitle);
     bambuToggle.setBounds(margin, y, contentWidth, 24); y += 30;
     labelled(lblFilaments, filaments, fieldRight - fieldX); y += rowHeight + gap;
-    note(exportNote, 4);
+    note(exportNote, 10);
     return y + 6;
 }
 
@@ -1257,6 +1268,15 @@ juce::StringArray CadLayoutWorkspace::rotationTargets() const
     juce::StringArray ids; const auto parts = activeParts();
     for (const auto& i : current.items) if (parts.contains(i.partId)) ids.add(i.id);
     return ids;
+}
+
+void CadLayoutWorkspace::commitFilamentMap()
+{
+    const auto text = filaments.getText().trim();
+    if (text == current.filamentMap) return;
+    juce::String error; std::map<juce::String, CadFilamentSlot> map;
+    if (!exporting::parseFilamentMap(text, map, error)) { showStatus(error, true); return; }
+    edit([&](Layout& l, juce::String&) { l.filamentMap = text; return true; });
 }
 
 void CadLayoutWorkspace::applyRotation()
@@ -1361,7 +1381,19 @@ void CadLayoutWorkspace::updateControls()
         sourceNote.setText(lp != nullptr && active.size() == 1 ? sourceDescription(partId) : (active.size() > 1 ? juce::String(active.size()) + " parts selected" : juce::String("Nothing selected")), juce::dontSendNotification);
         juce::String material = "not set"; if (const auto g = geometry.find(partId); g != geometry.end() && g->second.materialName.isNotEmpty()) material = g->second.materialName;
         juce::String printerText = "none"; if (const auto* pr = printer()) printerText = pr->manufacturer + " " + pr->model + ", " + mfg::formatNumber(pr->bedWidthMm, current) + " x " + mfg::formatNumber(pr->bedDepthMm, current) + " x " + mfg::formatNumber(pr->maxHeightMm, current) + " " + mfg::unitSuffix(current) + (pr->exportAdapter.isNotEmpty() ? ", Bambu Studio project export" : ", standard 3MF export");
-        exportNote.setText("Material (CAD, separate from colour): " + (lp != nullptr ? material : juce::String("-")) + "\nPrinter profile: " + printerText + "\nPlacement and orientation are exported as the part's build transform.", juce::dontSendNotification);
+        juce::String numbering; juce::StringArray without; std::map<juce::String, CadFilamentSlot> typed; juce::String typedError; exporting::parseFilamentMap(current.filamentMap, typed, typedError);
+        const auto effective = effectiveFilamentMap(typed); const auto uses = mfg::layoutMaterials(current, geometry, &without); juce::StringArray known;
+        for (const auto& use : uses)
+        {
+            known.add(use.name); const auto slot = effective.find(use.name);
+            numbering += "Filament " + (slot != effective.end() ? juce::String(slot->second.slot) : juce::String("?")) + " = " + use.name + " (" + use.partNames.joinIntoString(", ") + ", " + juce::String(use.copies) + (use.copies == 1 ? " copy" : " copies") + (typed.count(use.name) != 0 ? "" : ", numbered for you") + ")\n";
+        }
+        for (const auto& [name, slot] : typed) if (!known.contains(name)) numbering += "'" + name + "' matches no material in this layout.\n";
+        if (!without.isEmpty()) numbering += "No material: " + without.joinIntoString(", ") + " (assign one in the CAD model; no filament number is written).\n";
+        filaments.setTextToShowWhenEmpty(uses.empty() ? juce::String("No part has a material yet") : [&] { juce::StringArray example; int n = 1; for (const auto& use : uses) example.add(use.name + " = " + juce::String(n++)); return example.joinIntoString("; "); }(), kDim);
+        if (!filaments.hasKeyboardFocus(true) && filaments.getText() != current.filamentMap) filaments.setText(current.filamentMap, juce::dontSendNotification);
+        const auto from = geometry.find(partId) != geometry.end() ? geometry.at(partId).materialFrom : juce::String();
+        exportNote.setText(numbering + "Material of the selected part: " + (lp != nullptr ? material : juce::String("-")) + (from.isNotEmpty() ? " (from " + from + ", the body it was made from)" : juce::String()) + "\nPrinter profile: " + printerText + "\nPlacement and orientation are exported as each part's build transform.", juce::dontSendNotification);
         inspector->repaint();
     }
     colourHex.setText(lp != nullptr ? mfg::colourToHex(effectiveColour(partId).getARGB()) : juce::String(), juce::dontSendNotification);
@@ -1850,6 +1882,33 @@ void CadLayoutWorkspace::flipSelectedParts()
     }
 }
 
+// The tooltip of toolbar controls, asked the way the hover timer asks (through this workspace's tip window, which only answers for what it covers).
+// With a key, the tip is also put on screen next to the control and, given a path, saved as an image of the tip window.
+juce::var CadLayoutWorkspace::tooltipReport(const juce::String& key, const juce::String& imagePath)
+{
+    auto* list = new juce::DynamicObject(); juce::var result(list);
+    if (toolbar == nullptr) return result;
+    if (key.isEmpty())
+    {
+        for (const auto& k : toolbar->keys()) if (auto* icon = toolbar->icon(k)) list->setProperty(juce::Identifier(k), tooltipWindow.tipForAutomation(*icon));
+        return result;
+    }
+    auto* icon = toolbar->icon(key); const auto tip = icon != nullptr ? tooltipWindow.tipForAutomation(*icon) : juce::String();
+    list->setProperty("key", key); list->setProperty("tip", tip); list->setProperty("shown", tip.isNotEmpty());
+    if (icon != nullptr && tip.isNotEmpty())
+    {
+        tooltipWindow.displayTip(icon->getScreenBounds().getBottomLeft() + juce::Point<int>(0, 6), tip);
+        if (imagePath.isNotEmpty() && tooltipWindow.getWidth() > 0)
+        {
+            const auto image = tooltipWindow.createComponentSnapshot(tooltipWindow.getLocalBounds()); const auto out = juce::File(imagePath);
+            out.deleteFile(); if (auto stream = out.createOutputStream()) juce::PNGImageFormat().writeImageToStream(image, *stream);
+            list->setProperty("onScreen", tooltipWindow.isVisible());
+        }
+        if (imagePath.isNotEmpty()) tooltipWindow.hideTip();
+    }
+    return result;
+}
+
 juce::var CadLayoutWorkspace::command(const juce::var& args)
 {
     auto reply = new juce::DynamicObject(); juce::var result(reply); juce::String error;
@@ -1924,6 +1983,48 @@ juce::var CadLayoutWorkspace::command(const juce::var& args)
         if (!ok) fail(statusText());
     }
     else if (action == "arrange") arrangeAll(false);
+    else if (action == "tooltip")
+    {
+        const auto key = partOf("key"); const auto path = partOf("path");
+        reply->setProperty("tooltips", tooltipReport(key, path));
+        if (key.isNotEmpty() && reply->getProperty("tooltips")["shown"] == juce::var(false)) fail("No toolbar control called " + key + " shows a tooltip.");
+    }
+    else if (action == "export")
+    {
+        // The same export as the toolbar's, run synchronously (for automation and checks): path, bambu (default true), filament_map (text as in the panel).
+        const auto* p = printer(); const auto path = partOf("path");
+        std::map<juce::String, CadFilamentSlot> map;
+        const auto mapText = args.hasProperty("filament_map") ? partOf("filament_map") : filaments.getText();
+        if (p == nullptr || path.isEmpty()) { fail(p == nullptr ? "Choose a printer first." : "path is required."); return result; }
+        if (!exporting::parseFilamentMap(mapText, map, error)) { fail(error); return result; }
+        mfg::ExportOptions options; options.output = juce::File(path); options.overwrite = true; options.bambuCompatibility = args.hasProperty("bambu") ? (bool) args["bambu"] : bambuToggle.getToggleState();
+        for (const auto& [name, slot] : effectiveFilamentMap(map)) { options.filamentSlotByMaterial[name] = slot.slot; options.externalByMaterial[name] = slot.external; }
+        CadExportPlan plan;
+        if (!mfg::planLayoutExport(document(), current, geometry, *p, options, plan, error)) { fail(error); return result; }
+        const auto exported = exporting::run(plan);
+        if (!exported.ok) fail(exported.error);
+        else
+        {
+            juce::Array<juce::var> files, warnings; for (const auto& f : exported.files) files.add(f); for (const auto& w : exported.warnings) warnings.add(w);
+            reply->setProperty("files", files); reply->setProperty("warnings", warnings);
+            auto* slots = new juce::DynamicObject(); for (const auto& [name, slot] : options.filamentSlotByMaterial) slots->setProperty(juce::Identifier(name), slot);
+            reply->setProperty("filamentSlots", juce::var(slots));
+            juce::Array<juce::var> objects;   // every build item with the material and the filament number written for it
+            for (const auto& part : plan.parts)
+            {
+                auto* o = new juce::DynamicObject(); const auto slot = options.filamentSlotByMaterial.find(part.materialName);
+                o->setProperty("name", part.name); o->setProperty("material", part.materialName); o->setProperty("filament", slot != options.filamentSlotByMaterial.end() ? slot->second : 0);
+                objects.add(juce::var(o));
+            }
+            reply->setProperty("objects", objects);
+        }
+    }
+    else if (action == "set_filament_map")
+    {
+        filaments.setText(partOf("text"), juce::dontSendNotification); commitFilamentMap();
+        std::map<juce::String, CadFilamentSlot> typed; if (!exporting::parseFilamentMap(partOf("text"), typed, error)) fail(error);
+    }
+    else if (action == "inspector_scroll") { const int y = partOf("position") == "end" ? inspector->getHeight() : (int) args.getProperty("y", 0); inspectorView.setViewPosition(0, y); }
     else if (action == "select_item") { juce::StringArray ids; if (const auto* list = args["items"].getArray()) for (const auto& v : *list) ids.add(v.toString()); else ids.add(partOf("item")); selectItems(ids); }
     else if (action == "select_part") { const auto part = partOf("part"); for (size_t i = 0; i < current.parts.size(); ++i) if (current.parts[i].partId == part) { partsList.selectRow((int) i); } }
     else if (action == "capture")
@@ -1953,7 +2054,7 @@ juce::var CadLayoutWorkspace::command(const juce::var& args)
 
     // State.
     if (!reply->hasProperty("ok")) reply->setProperty("ok", true);
-    reply->setProperty("status", statusText()); reply->setProperty("sourcesChosen", current.sourcesChosen);
+    reply->setProperty("status", statusText()); reply->setProperty("sourcesChosen", current.sourcesChosen); reply->setProperty("filamentMap", current.filamentMap);
     juce::Array<juce::var> sources;
     std::set<juce::String> inLayout; for (const auto& p : current.parts) inLayout.insert(p.partId);
     for (const auto& info : mfg::listSources(document()))
@@ -1969,6 +2070,7 @@ juce::var CadLayoutWorkspace::command(const juce::var& args)
         o->setProperty("orientX", lp.orientX); o->setProperty("orientY", lp.orientY); o->setProperty("inGeometry", geometry.count(lp.partId) != 0);
         juce::String state = "ok", message; for (const auto& s : sourceStatesCache) if (s.resolvedId == lp.partId || s.id == lp.partId) { state = s.state; message = s.message; }
         o->setProperty("sourceState", state); if (message.isNotEmpty()) o->setProperty("message", message);
+        if (const auto found = geometry.find(lp.partId); found != geometry.end()) { o->setProperty("material", found->second.materialName); if (found->second.materialFrom.isNotEmpty()) o->setProperty("materialFrom", found->second.materialFrom); }
         if (const auto found = geometry.find(lp.partId); found != geometry.end()) { Bnd_Box box; BRepBndLib::AddOptimal(found->second.shape, box, false, false); double x0, y0, z0, x1, y1, z1; box.Get(x0, y0, z0, x1, y1, z1); juce::Array<juce::var> size { x1 - x0, y1 - y0, z1 - z0 }; o->setProperty("cadSizeMm", size); }
         parts.add(juce::var(o));
     }
@@ -2139,11 +2241,18 @@ void CadLayoutWorkspace::chooseExport()
     });
 }
 
+std::map<juce::String, CadFilamentSlot> CadLayoutWorkspace::effectiveFilamentMap(const std::map<juce::String, CadFilamentSlot>& typed) const
+{
+    auto map = typed; std::map<juce::String, int> numbers; for (const auto& [name, slot] : typed) numbers[name] = slot.slot;
+    for (const auto& [name, number] : mfg::defaultFilamentNumbers(current, geometry, numbers)) { CadFilamentSlot slot; slot.slot = number; map[name] = slot; }
+    return map;
+}
+
 void CadLayoutWorkspace::runExport(const juce::File& file, const std::map<juce::String, CadFilamentSlot>& map)
 {
     const auto* p = printer(); if (p == nullptr) return;
     mfg::ExportOptions options; options.output = file; options.overwrite = true; options.bambuCompatibility = bambuToggle.getToggleState();
-    for (const auto& [name, slot] : map) { options.filamentSlotByMaterial[name] = slot.slot; options.externalByMaterial[name] = slot.external; }
+    for (const auto& [name, slot] : effectiveFilamentMap(map)) { options.filamentSlotByMaterial[name] = slot.slot; options.externalByMaterial[name] = slot.external; }
     auto plan = std::make_shared<CadExportPlan>(); juce::String error;
     if (!mfg::planLayoutExport(document(), current, geometry, *p, options, *plan, error)) { showStatus(error, true); return; }
     showStatus("Exporting...", false); exportButton.setEnabled(false);
