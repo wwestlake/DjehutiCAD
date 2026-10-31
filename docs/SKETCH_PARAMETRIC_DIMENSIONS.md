@@ -115,3 +115,30 @@ regeneration of an extruded solid, transactional failure, undo/redo, save/reopen
 * Symmetric/diameter-through-point dimensions, dimension of a spline's length or an ellipse's axes, arc length dimensions.
 * Spreadsheet-style parameter tables, import/export, groups and unit-aware plain `mm/s` style compound units.
 * Carried forward from Orders 2 and 3: advanced curve constraints (point on spline, G2), persistent references, viewport plane manipulation, spline editing, solver scalability.
+
+## Parametric 3D features (Order 5)
+
+Feature properties are driven by the same expressions and parameters as sketch dimensions. `CadFeatureExpression { feature, property, expression }` entries live in
+`CadDocument::featureExpressions`, are stored in the parameters container (OCAF tag 13, `featureExpressions`; undo/redo and save/reopen come with it) and are
+evaluated by `applyParameters`, inside the same `mutate` transaction, after the sketches have been re-solved. The feature keeps its evaluated number, so documents
+with plain numeric features load and behave exactly as before; the expression is the authority only for the properties that have one.
+
+| feature | properties | rule |
+| --- | --- | --- |
+| extrude, cut | `depth` | length > 0, at most 1,000,000 mm |
+| revolve | `angle` | the Revolve validator's range (0 < angle <= 360 deg) |
+| hole | `diameter` `depth` `headDiameter` `headDepth` `countersinkAngle` `u` `v` | `readHoleParameters` validation (style rules included) |
+| linearPattern | `count1` `count2` `spacing1` `spacing2` | counts whole, 1..256, 2..256 positions; spacing > 0 |
+| circularPattern | `count` `angle` | count whole, 2..256; 0 < angle <= 360 deg |
+
+* A count must evaluate to a dimensionless whole number; `2.5`, `n / 2 = 1.5` and `3 mm` are rejected, never rounded. Write a dimensionless parameter as `3 ea`
+  (a bare parameter value reads as millimetres).
+* `setFeatureExpression(feature, property, expression)` (empty releases the property), `featurePropertyList(feature)`, agent actions `feature_list` / `feature_set` on
+  `cad_parameters`, and the **Parameters** section of the feature inspector (formula or value per property, evaluated result, *Apply parameters*; only edited fields are applied).
+* Parameter rename rewrites feature expressions; deleting a parameter used by a feature is refused and names it; `usedBy` lists `feature / property`.
+* The older numeric edit paths (`setDimensions`, `holeCommand`, `replicationCommand` update, `updateRevolve`) release the expression of a property whose number they actually change.
+* A failed regeneration names the feature (`Name (id): cause`) and restores everything.
+* Check: `djehuti_cad --cad-feature-parameters-check`.
+
+Not parameterized: box/cylinder/fillet/chamfer sizes, mirror (no numeric property), through-all hole depth (ignored), revolve axis, hole position through the sketch system
+(holes are positioned by face U/V, which accept expressions but are not sketch dimensions), sweep/loft/gear/other modeling features.

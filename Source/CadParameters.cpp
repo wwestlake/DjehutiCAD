@@ -189,16 +189,17 @@ bool CadDocument::applyParameters(juce::String& error)
             if (!solveSketch(sketch, why)) { error = "Sketch " + sketch.id + " cannot satisfy the new dimensions: " + why; return false; }
         }
     }
-    return true;
+    return applyFeatureExpressions(values, error);
 }
 
 namespace
 {
-juce::StringArray dependentsOf(const juce::String& name, const std::vector<CadParameter>& parameters, const std::vector<CadSketch>& sketches)
+juce::StringArray dependentsOf(const juce::String& name, const std::vector<CadParameter>& parameters, const std::vector<CadSketch>& sketches, const std::vector<CadFeatureExpression>& featureExpressions)
 {
     juce::StringArray out;
     for (const auto& p : parameters) if (p.name != name && expr::references(p.expression).contains(name)) out.add("parameter " + p.name);
     for (const auto& s : sketches) for (const auto& c : s.constraints) if (c.expression.isNotEmpty() && expr::references(c.expression).contains(name)) out.add(s.id + " / " + c.id);
+    for (const auto& f : featureExpressions) if (expr::references(f.expression).contains(name)) out.add(f.feature + " / " + f.property);
     return out;
 }
 }
@@ -240,6 +241,7 @@ bool CadDocument::renameParameter(const juce::String& name, const juce::String& 
         if (!found) { e = "Unknown parameter: " + name; return false; }
         for (auto& p : parameters) { if (p.name == name) p.name = newName; p.expression = expr::renameReference(p.expression, name, newName); }
         for (auto& s : sketches) for (auto& c : s.constraints) if (c.expression.isNotEmpty()) c.expression = expr::renameReference(c.expression, name, newName);
+        for (auto& f : featureExpressions) f.expression = expr::renameReference(f.expression, name, newName);
         return applyParameters(e);
     }, error);
 }
@@ -250,7 +252,7 @@ bool CadDocument::deleteParameter(const juce::String& name, juce::String& error)
     {
         const auto it = std::find_if(parameters.begin(), parameters.end(), [&](const auto& p) { return p.name == name; });
         if (it == parameters.end()) { e = "Unknown parameter: " + name; return false; }
-        const auto users = dependentsOf(name, parameters, sketches);
+        const auto users = dependentsOf(name, parameters, sketches, featureExpressions);
         if (!users.isEmpty()) { e = "Parameter '" + name + "' is still used by " + users.joinIntoString(", ") + ". Change or remove those first."; return false; }
         parameters.erase(it);
         return applyParameters(e);
@@ -284,7 +286,7 @@ juce::var CadDocument::parameterReport() const
             o->setProperty("value", v.quantity.value); o->setProperty("kind", kindName(v.quantity));
             o->setProperty("text", expr::formatQuantity(v.quantity, display.lengthUnit, display.angleUnit, display.lengthDecimals, display.angleDecimals));
         }
-        juce::Array<juce::var> users; for (const auto& u : dependentsOf(p.name, parameters, sketches)) users.add(u);
+        juce::Array<juce::var> users; for (const auto& u : dependentsOf(p.name, parameters, sketches, featureExpressions)) users.add(u);
         o->setProperty("usedBy", juce::var(users)); list.add(juce::var(o));
     }
     juce::Array<juce::var> orderList; for (const auto& n : order) orderList.add(n);
@@ -326,6 +328,12 @@ juce::String CadDocument::serializeParameters() const
     juce::Array<juce::var> list;
     for (const auto& p : parameters) { auto* o = new juce::DynamicObject(); o->setProperty("name", p.name); o->setProperty("expression", p.expression); o->setProperty("description", p.description); list.add(juce::var(o)); }
     root->setProperty("parameters", juce::var(list));
+    if (!featureExpressions.empty())
+    {
+        juce::Array<juce::var> fe;
+        for (const auto& f : featureExpressions) { auto* o = new juce::DynamicObject(); o->setProperty("feature", f.feature); o->setProperty("property", f.property); o->setProperty("expression", f.expression); fe.add(juce::var(o)); }
+        root->setProperty("featureExpressions", juce::var(fe));
+    }
     auto* d = new juce::DynamicObject(); d->setProperty("lengthUnit", display.lengthUnit); d->setProperty("angleUnit", display.angleUnit); d->setProperty("lengthDecimals", display.lengthDecimals); d->setProperty("angleDecimals", display.angleDecimals);
     root->setProperty("display", juce::var(d));
     return juce::JSON::toString(juce::var(root), false, 17);
@@ -333,7 +341,7 @@ juce::String CadDocument::serializeParameters() const
 
 bool CadDocument::deserializeParameters(const juce::var& data, juce::String& error)
 {
-    parameters.clear(); display = {};
+    parameters.clear(); featureExpressions.clear(); display = {};
     auto* root = data.getDynamicObject(); if (root == nullptr) return true;   // documents from before Order 4 have no parameters
     if (auto* list = root->getProperty("parameters").getArray())
         for (const auto& v : *list)
@@ -343,6 +351,12 @@ bool CadDocument::deserializeParameters(const juce::var& data, juce::String& err
             if (!expr::isValidParameterName(p.name, error)) { parameters.clear(); return false; }
             for (const auto& other : parameters) if (other.name == p.name) { error = "The document defines the parameter '" + p.name + "' twice."; parameters.clear(); return false; }
             parameters.push_back(p);
+        }
+    if (auto* list = root->getProperty("featureExpressions").getArray())
+        for (const auto& v : *list)
+        {
+            auto* o = v.getDynamicObject(); if (o == nullptr) continue;
+            featureExpressions.push_back({ o->getProperty("feature").toString(), o->getProperty("property").toString(), o->getProperty("expression").toString() });
         }
     if (auto* d = root->getProperty("display").getDynamicObject())
     {
@@ -543,5 +557,156 @@ juce::String CadDocument::suggestDimension(const juce::String& sketchId, const j
         if (isPoint(*sketch, tokens[0]) && isPoint(*sketch, tokens[1])) return "pdistance";
     }
     return {};
+}
+
+// ---- Feature expressions (Order 5) -----------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+enum class PropKind { length, angle, count };
+struct PropDef { const char* type; const char* name; const char* label; PropKind kind; };
+constexpr PropDef kPropDefs[] = {
+    { "extrude", "depth", "Depth", PropKind::length }, { "cut", "depth", "Depth", PropKind::length },
+    { "revolve", "angle", "Angle", PropKind::angle },
+    { "hole", "diameter", "Diameter", PropKind::length }, { "hole", "depth", "Depth", PropKind::length },
+    { "hole", "headDiameter", "Head diameter", PropKind::length }, { "hole", "headDepth", "Head depth", PropKind::length },
+    { "hole", "countersinkAngle", "Countersink angle", PropKind::angle }, { "hole", "u", "Position U", PropKind::length }, { "hole", "v", "Position V", PropKind::length },
+    { "linearPattern", "count1", "Count 1", PropKind::count }, { "linearPattern", "count2", "Count 2", PropKind::count },
+    { "linearPattern", "spacing1", "Spacing 1", PropKind::length }, { "linearPattern", "spacing2", "Spacing 2", PropKind::length },
+    { "circularPattern", "count", "Count", PropKind::count }, { "circularPattern", "angle", "Total angle", PropKind::angle } };
+
+const PropDef* propDef(const juce::String& type, const juce::String& name)
+{
+    for (const auto& d : kPropDefs) if (type == d.type && name == d.name) return &d;
+    return nullptr;
+}
+
+double featureValue(const CadFeature& f, const juce::String& p)
+{
+    if (f.type == "extrude" || f.type == "cut") return f.depth;
+    if (f.type == "revolve") return f.revolve.angleDegrees;
+    if (f.type == "hole")
+        return p == "diameter" ? f.hole.diameter : p == "depth" ? f.hole.depth : p == "headDiameter" ? f.hole.headDiameter : p == "headDepth" ? f.hole.headDepth
+             : p == "countersinkAngle" ? f.hole.countersinkAngleDegrees : p == "u" ? f.hole.u : f.hole.v;
+    return (double) f.replication.getProperty(p == "angle" ? juce::String("angleDegrees") : p, juce::var());
+}
+
+// Replication definitions are shared var objects that the transaction backup also points at, so a value is written into a copy.
+void setFeatureValue(CadFeature& f, const juce::String& p, double v, PropKind kind)
+{
+    if (f.type == "extrude" || f.type == "cut") { f.depth = v; f.height = v; return; }
+    if (f.type == "revolve") { f.revolve.angleDegrees = v; return; }
+    if (f.type == "hole")
+    {
+        double& slot = p == "diameter" ? f.hole.diameter : p == "depth" ? f.hole.depth : p == "headDiameter" ? f.hole.headDiameter : p == "headDepth" ? f.hole.headDepth
+                     : p == "countersinkAngle" ? f.hole.countersinkAngleDegrees : p == "u" ? f.hole.u : f.hole.v;
+        slot = v; return;
+    }
+    auto copy = juce::JSON::parse(juce::JSON::toString(f.replication, false, 17));
+    if (auto* o = copy.getDynamicObject())
+    {
+        const auto key = p == "angle" ? juce::String("angleDegrees") : p;
+        if (kind == PropKind::count) o->setProperty(key, (int) std::llround(v)); else o->setProperty(key, v);
+    }
+    f.replication = copy;
+}
+
+bool validFeature(const CadFeature& f, juce::String& why)
+{
+    if (f.type == "extrude" || f.type == "cut")
+    {
+        if (!std::isfinite(f.depth) || f.depth <= 0.0) { why = "the depth must be finite and greater than zero."; return false; }
+        if (f.depth > 1.0e6) { why = "the depth is beyond the operational limit of 1,000,000 mm."; return false; }
+        return true;
+    }
+    if (f.type == "revolve") { CadRevolveParameters tmp; return readRevolveParameters(revolveParametersToJson(f.revolve), tmp, why); }
+    if (f.type == "hole") { CadHoleParameters tmp; return readHoleParameters(holeParametersToJson(f.hole), tmp, why); }
+    return validateReplication(f.type, f.replication, why);
+}
+}
+
+bool CadDocument::applyFeatureExpressions(const std::map<juce::String, ParameterValue>& values, juce::String& error)
+{
+    std::erase_if(featureExpressions, [&](const auto& fe) { return find(fe.feature) == nullptr; });   // the feature was deleted
+    for (const auto& fe : featureExpressions)
+    {
+        auto feature = std::find_if(items.begin(), items.end(), [&](const auto& f) { return f.id == fe.feature; });
+        const auto* def = propDef(feature->type, fe.property);
+        const auto label = "Feature " + feature->name + " (" + feature->id + ") " + fe.property + " = " + fe.expression + ": ";
+        if (def == nullptr) { error = label + "this feature has no such parameterized property."; return false; }
+        const auto lookup = [&](const juce::String& name, expr::Quantity& out, juce::String& why) -> bool
+        {
+            const auto found = values.find(name);
+            if (found == values.end()) { why = "Unknown parameter '" + name + "'."; return false; }
+            if (!found->second.ok) { why = "Parameter '" + name + "' is invalid: " + found->second.error; return false; }
+            out = found->second.quantity; return true;
+        };
+        const auto r = expr::evaluate(fe.expression, lookup);
+        if (!r.ok) { error = label + r.error; return false; }
+        double v = 0.0; juce::String why;
+        if (def->kind == PropKind::length) { if (!expr::asLengthMm(r.quantity, v, why)) { error = label + why; return false; } }
+        else if (def->kind == PropKind::angle) { if (!expr::asAngleDegrees(r.quantity, v, why)) { error = label + why; return false; } }
+        else
+        {
+            if (!r.quantity.isNumber()) { error = label + "Invalid units: a plain number is needed for a count, but the expression gives a " + expr::describe(r.quantity) + "."; return false; }
+            v = r.quantity.value;
+            if (!std::isfinite(v) || std::abs(v - std::round(v)) > 1.0e-9) { error = label + "a count must be a whole number, but the expression gives " + juce::String(v, 6) + " (no rounding is applied)."; return false; }
+            v = std::round(v);
+        }
+        if (!std::isfinite(v)) { error = label + "the result is not a finite number."; return false; }
+        setFeatureValue(*feature, fe.property, v, def->kind);
+        if (!validFeature(*feature, why)) { error = label + why; return false; }
+    }
+    return true;
+}
+
+void CadDocument::releaseEditedFeatureExpressions(const CadFeature& before)
+{
+    if (featureExpressions.empty()) return;
+    const auto* now = find(before.id); if (now == nullptr) return;
+    std::erase_if(featureExpressions, [&](const auto& fe)
+    {
+        if (fe.feature != before.id || propDef(now->type, fe.property) == nullptr) return false;
+        return std::abs(featureValue(*now, fe.property) - featureValue(before, fe.property)) > 1.0e-12;
+    });
+}
+
+bool CadDocument::setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error)
+{
+    return mutate([&](juce::String& e)
+    {
+        const auto* feature = find(featureId);
+        if (feature == nullptr || feature->type == "sketch") { e = "Unknown feature: " + featureId; return false; }
+        const auto* def = propDef(feature->type, property);
+        if (def == nullptr) { e = feature->name + " has no parameterizable property '" + property + "'."; return false; }
+        std::erase_if(featureExpressions, [&](const auto& fe) { return fe.feature == featureId && fe.property == property; });
+        if (expression.trim().isNotEmpty())
+        {
+            const auto text = def->kind == PropKind::count ? expression.trim() : expr::canonicalEntry(expression, def->kind == PropKind::angle, display.lengthUnit, display.angleUnit);
+            featureExpressions.push_back({ featureId, property, text });
+        }
+        return applyParameters(e);   // an empty expression just releases the property; it keeps its current number
+    }, error);
+}
+
+juce::var CadDocument::featurePropertyList(const juce::String& featureId, juce::String& error) const
+{
+    const auto* feature = find(featureId);
+    if (feature == nullptr || feature->type == "sketch") { error = "Unknown feature: " + featureId; return {}; }
+    juce::Array<juce::var> list;
+    for (const auto& d : kPropDefs)
+    {
+        if (feature->type != d.type) continue;
+        auto* o = new juce::DynamicObject(); const double v = featureValue(*feature, d.name);
+        o->setProperty("property", d.name); o->setProperty("label", d.label);
+        o->setProperty("kind", d.kind == PropKind::length ? "length" : d.kind == PropKind::angle ? "angle" : "count");
+        o->setProperty("value", v);
+        o->setProperty("text", d.kind == PropKind::length ? expr::formatLength(v, display.lengthUnit, display.lengthDecimals)
+                             : d.kind == PropKind::angle ? expr::formatAngle(v, display.angleUnit, display.angleDecimals) : juce::String((int) std::llround(v)));
+        juce::String text;
+        for (const auto& fe : featureExpressions) if (fe.feature == featureId && fe.property == d.name) text = fe.expression;
+        o->setProperty("expression", text); list.add(juce::var(o));
+    }
+    return juce::var(list);
 }
 }

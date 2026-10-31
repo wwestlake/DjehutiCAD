@@ -12,7 +12,8 @@ const UnitDef kUnits[] = {
     { "um", 0.001, 1, 0 }, { "mm", 1.0, 1, 0 }, { "cm", 10.0, 1, 0 }, { "m", 1000.0, 1, 0 }, { "in", 25.4, 1, 0 }, { "inch", 25.4, 1, 0 }, { "inches", 25.4, 1, 0 },
     { "ft", 304.8, 1, 0 }, { "mil", 0.0254, 1, 0 }, { "thou", 0.0254, 1, 0 },
     { "deg", kPi / 180.0, 0, 1 }, { "degree", kPi / 180.0, 0, 1 }, { "degrees", kPi / 180.0, 0, 1 },
-    { "rad", 1.0, 0, 1 }, { "radian", 1.0, 0, 1 }, { "radians", 1.0, 0, 1 } };
+    { "rad", 1.0, 0, 1 }, { "radian", 1.0, 0, 1 }, { "radians", 1.0, 0, 1 },
+    { "ea", 1.0, 0, 0 } };   // a plain number written explicitly (a count): "3 ea" is dimensionless, where a bare parameter value would read as millimetres
 const char* const kFunctions[] = { "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "abs", "min", "max", "round", "floor", "ceil", "pow", "exp", "ln", "log", "log10", "hypot", "sign" };
 
 const UnitDef* findUnit(const juce::String& name) { for (const auto& u : kUnits) if (name == u.name) return &u; return nullptr; }

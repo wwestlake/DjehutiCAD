@@ -120,6 +120,9 @@ private:
     // Order 4: dimensions (the Dimension tool in the panel) and the document-level parameter editor.
     void addDimensionSection();
     void addParameterSection();
+    void addFeatureExpressionSection(const juce::String& featureId);
+    void applyFeatureExpressionFields(const juce::String& featureId);
+    std::map<juce::String, juce::String> featureExpressionInitial;   // the text each parameter field started with, so Apply only touches edited fields
     bool dimensionTokens(juce::String& type, juce::String& first, juce::String& second, juce::String& problem) const;
     void placeDimension(bool reference);
     void toggleSelectedDimensionMode();

@@ -153,7 +153,8 @@ bool CadDocument::updateRevolve(const juce::String& id, const juce::String& sket
         const auto* sketch = findSketch(sketchId);
         if (sketch == nullptr) { e = "Revolve requires an existing closed sketch profile."; return false; }
         CadSketch selected;if(!profileSubset(*sketch,p,selected,e)||!validateSketch(selected,e))return false;
-        feature->sketchId = sketchId; feature->firstOperand = sketchId; feature->revolve = p;
+        const CadFeature before = *feature;
+        feature->sketchId = sketchId; feature->firstOperand = sketchId; feature->revolve = p; releaseEditedFeatureExpressions(before);
         feature->secondOperand=p.axisType=="sketchLine"?p.axisSketch:juce::String();
         for (auto& source : items) if (source.id == sketchId) source.visible = false;
         return true;

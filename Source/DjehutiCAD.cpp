@@ -104,7 +104,9 @@ std::string DjehutiCAD::runFaceCommand(const juce::Component::SafePointer<Djehut
                 if (parsed.hasProperty("angleDecimals")) settings.angleDecimals = (int) parsed.getProperty("angleDecimals", 2);
                 ok = safe->cadService->setDisplaySettings(settings, error);
             }
-            else error = "action is list, add, set, rename, delete, evaluate or display.";
+            else if (action == "feature_list") { const auto list = safe->cadService->featurePropertyList(parsed.getProperty("feature", "").toString(), error); ok = error.isEmpty(); if (ok) reply->setProperty("properties", list); }
+            else if (action == "feature_set") ok = safe->cadService->setFeatureExpression(parsed.getProperty("feature", "").toString(), parsed.getProperty("property", "").toString(), expression, error);
+            else error = "action is list, add, set, rename, delete, evaluate, display, feature_list or feature_set.";
             if (ok && action != "list" && action != "evaluate") reply->setProperty("report", safe->cadService->parameterReport());
         }
         else if (name == "cad_sketch_dimensions")

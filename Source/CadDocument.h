@@ -149,6 +149,14 @@ struct CadParameter
     juce::String name, expression, description;
 };
 
+// A feature property driven by an expression (Order 5): the feature keeps its evaluated numeric value, the expression is the authority.
+// property names: extrude/cut "depth"; revolve "angle"; hole "diameter" "depth" "headDiameter" "headDepth" "countersinkAngle" "u" "v";
+// linearPattern "count1" "count2" "spacing1" "spacing2"; circularPattern "count" "angle".
+struct CadFeatureExpression
+{
+    juce::String feature, property, expression;
+};
+
 // How quantities are shown. Never affects stored geometry (always millimetres) or the meaning of any expression.
 struct CadDisplaySettings
 {
@@ -349,6 +357,9 @@ public:
     bool sketchDimensionList(const juce::String& sketchId, juce::var& list, juce::String& error) const;
     // Which dimension kind a pick suggests: "length", "radius", "angle", "pdistance", "linedistance", or empty. `entities` are constraint tokens.
     juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const;
+    // Feature properties driven by expressions (Order 5). An empty expression releases the property; featurePropertyList lists what a feature offers.
+    bool setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error);
+    juce::var featurePropertyList(const juce::String& featureId, juce::String& error) const;
     // Degrees of freedom and constraint state of a sketch: { state: fullyConstrained | underConstrained | redundant | conflicting, degreesOfFreedom, redundant: [...], conflicts: [...], summary }.
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const;
     // Interactive editing; each call is one undoable command.
@@ -547,6 +558,9 @@ private:
     bool evaluateParameters(const std::vector<CadParameter>& list, std::map<juce::String, ParameterValue>& values, juce::StringArray& order) const;
     // Re-evaluates every dimension expression with the current parameters and re-solves the sketches whose values changed. Used inside mutate().
     bool applyParameters(juce::String& error);
+    bool applyFeatureExpressions(const std::map<juce::String, ParameterValue>& values, juce::String& error);
+    // Numeric edits through the older feature commands replace the number, so the expression of any property they changed is released (inside mutate).
+    void releaseEditedFeatureExpressions(const CadFeature& before);
     bool evaluateDimension(const CadSketchConstraint& c, const std::map<juce::String, ParameterValue>& values, double& value, juce::String& error) const;
     bool deserializeSketches(const juce::String& json, juce::String& error);
     bool restoreMechanicsFromOCAF(juce::String& error);
@@ -613,6 +627,7 @@ private:
     mfg::ManufacturingData manufacturing;
     std::uint64_t manufacturingSerial = 0;
     std::vector<CadParameter> parameters;
+    std::vector<CadFeatureExpression> featureExpressions;
     juce::String forcedSketch;   // applyParameters re-solves this sketch even when no expression value changed
     CadDisplaySettings display;
     CadSheetStocks sheetStocks;
@@ -691,6 +706,8 @@ public:
     bool setDimensionLabel(const juce::String& sketchId, const juce::String& dimensionId, double offsetU, double offsetV, juce::String& error) { return model.setDimensionLabel(sketchId, dimensionId, offsetU, offsetV, error); }
     bool sketchDimensionList(const juce::String& sketchId, juce::var& list, juce::String& error) const { return model.sketchDimensionList(sketchId, list, error); }
     juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const { return model.suggestDimension(sketchId, tokens); }
+    bool setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error) { return model.setFeatureExpression(featureId, property, expression, error); }
+    juce::var featurePropertyList(const juce::String& featureId, juce::String& error) const { return model.featurePropertyList(featureId, error); }
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const { return model.sketchSolveStatus(sketchId, status, error); }
     bool addSketchPoint(const juce::String& s, double x, double y, juce::String& id, juce::String& error) { return model.addSketchPoint(s, x, y, id, error); }
     bool addSketchArc(const juce::String& s, double cx, double cy, double x1, double y1, double x2, double y2, juce::String& id, juce::String& error) { return model.addSketchArc(s, cx, cy, x1, y1, x2, y2, id, error); }

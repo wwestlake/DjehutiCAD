@@ -186,7 +186,7 @@ juce::var CadDocument::holeCommand(const juce::var& args)
         const bool ok=mutate([&](juce::String&)
         {
             if(action=="create"){CadFeature f;f.id=newId("hole",nextNumber++);f.name="Hole "+juce::String(nextNumber-1);f.type="hole";items.push_back(f);created=f.id;}
-            for(auto& f:items)if(f.id==created){f.targetFeatureId=target;f.firstOperand=target;f.hole=p;}
+            for(auto& f:items)if(f.id==created){const CadFeature before=f;f.targetFeatureId=target;f.firstOperand=target;f.hole=p;releaseEditedFeatureExpressions(before);}
             for(auto& f:items)if(f.id==target)f.visible=false;return true;
         },error);
         if(!ok)return fail("modeling_failed",error);id=created;feature=find(id);

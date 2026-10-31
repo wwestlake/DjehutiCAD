@@ -3136,6 +3136,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                     });
                 }, "Reopen Fillet to add, remove or change edges.");
             }
+            addFeatureExpressionSection(f->id);
             const juce::String placement = f->type == "box" ? "Corner " : f->type == "cylinder" ? "Base centre " : "Offset ";
             form->addHeader("Placement (world)");
             form->addNumber("x", placement + "X", f->x, "mm", "World X position.");
@@ -4585,6 +4586,45 @@ void CadWorkspacePanel::parameterAction(const juce::String& action)
         }
         selectedParameter = name; finished("Parameter " + name + " updated; everything that uses it was recalculated."); return;
     }
+}
+
+// Feature parameters (Order 5): each parameterizable property of the selected feature shows its formula (or its current value), the evaluated result and
+// accepts a number, a formula or a named parameter. Only fields that were edited are applied.
+void CadWorkspacePanel::addFeatureExpressionSection(const juce::String& featureId)
+{
+    juce::String err; const auto list = service->featurePropertyList(featureId, err);
+    const auto* props = list.getArray(); if (form == nullptr || props == nullptr || props->isEmpty()) return;
+    featureExpressionInitial.clear();
+    form->addHeader("Parameters");
+    form->addNote({}, "Type a number, a formula such as plateThickness / 2, or a parameter name. Units: mm cm m in ft deg rad. Clear a field to turn it back into a plain number.", 2);
+    for (const auto& p : *props)
+    {
+        const auto key = "fx_" + p["property"].toString(); const auto expression = p["expression"].toString();
+        const auto shown = expression.isNotEmpty() ? expression : p["text"].toString();
+        featureExpressionInitial[key] = shown;
+        form->addText(key, p["label"].toString() + (expression.isNotEmpty() ? "  = " + p["text"].toString() + "  (fx)" : juce::String()), shown, "A number, or a formula using named parameters; counts must come out whole.");
+    }
+    form->addButton("fxApply", "Apply parameters", [this, featureId] { applyFeatureExpressionFields(featureId); }, "Apply the edited fields; the feature and everything that depends on it is rebuilt. An invalid formula changes nothing.");
+}
+
+void CadWorkspacePanel::applyFeatureExpressionFields(const juce::String& featureId)
+{
+    if (form == nullptr) return;
+    juce::String err; const auto list = service->featurePropertyList(featureId, err); const auto* props = list.getArray(); if (props == nullptr) { showError(err); return; }
+    int applied = 0;
+    for (const auto& p : *props)
+    {
+        const auto key = "fx_" + p["property"].toString(); const auto text = form->text(key).trim();
+        const auto before = featureExpressionInitial.find(key);
+        if (before == featureExpressionInitial.end() || text == before->second) continue;
+        const bool numericShown = p["expression"].toString().isEmpty();
+        // a field that was showing the plain value and is cleared simply stays a number
+        if (text.isEmpty() && numericShown) continue;
+        if (!service->setFeatureExpression(featureId, p["property"].toString(), text, err)) { showError(p["label"].toString() + ": " + err); refreshFromDocument(true); rebuildTaskPanel(false); return; }
+        ++applied;
+    }
+    refreshFromDocument(true); rebuildTaskPanel(false);
+    setMessage(applied == 0 ? juce::String("No parameter fields were changed.") : "Applied " + juce::String(applied) + " parameter field(s); dependent geometry was rebuilt.", 0);
 }
 
 void CadWorkspacePanel::addParameterSection()
