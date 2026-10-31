@@ -77,6 +77,7 @@ std::string DjehutiCAD::runFaceCommand(const juce::Component::SafePointer<Djehut
         juce::String error, value;
         bool ok = false;
         if (name == "cad_list_faces") { ok = safe->cadService->listFacesJson(feature, value, error); if (ok) reply->setProperty("faces", juce::JSON::parse(value)); }
+        else if (name == "cad_sketch_status") { juce::var status; ok = safe->cadService->sketchSolveStatus(parsed.getProperty("sketch", "").toString(), status, error); if (ok) reply->setProperty("status", status); }
         else { ok = safe->cadService->createFaceSketch(feature, parsed.getProperty("face", "").toString(), value, error); if (ok) reply->setProperty("id", value); }
         reply->setProperty("ok", ok);
         if (!ok) reply->setProperty("error", error);
@@ -200,7 +201,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
         if (name == "cad_export") return runExportCommand(safeThis, arguments);
         if (name == "cad_layout") { if (safeThis->layoutWorkspace == nullptr) return std::string(R"({"ok":false,"error":"Manufacturing Layout is not available."})"); return juce::JSON::toString(safeThis->layoutWorkspace->command(parsedArgs), false, 17).toStdString(); }
         if (name == "cad_mesh") return juce::JSON::toString(safeThis->cadService->meshCommand(parsedArgs), false, 17).toStdString();
-        if (name == "cad_list_faces" || name == "cad_create_face_sketch") return runFaceCommand(safeThis, name, arguments);
+        if (name == "cad_list_faces" || name == "cad_create_face_sketch" || name == "cad_sketch_status") return runFaceCommand(safeThis, name, arguments);
         if (name == "cad_component" || name == "cad_fixture" || name == "cad_catalog" || name == "cad_stock" || name.rfind("cad_material_", 0) == 0 || name.rfind("cad_analysis_", 0) == 0) return runEngineeringCommand(safeThis, name, arguments);
         if (const auto ik = ikCommandForTool(name); ik.isNotEmpty()) return runIkCommand(safeThis, ik, arguments);
         if (name == "cad_motion_status")

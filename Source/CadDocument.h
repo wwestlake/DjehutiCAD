@@ -138,6 +138,8 @@ struct CadSketchMirror
 };
 struct CadSketch
 {
+    // 1: before the simultaneous constraint solver (Fixed meant "first point at the origin"); 2: Fixed holds the geometry where it is. Absent in a stored sketch = 1.
+    int schema = 2;
     juce::String id, plane = "XY";    // "XY", "XZ", "YZ", or "FACE" for a sketch attached to a model face
     double offset = 0.0;
     // Face attachment: the planar face named by its construction token on supportFeature (see CadFaceOrigins).
@@ -251,6 +253,8 @@ public:
     bool setSketchEntityDimension(const juce::String& sketchId, const juce::String& entityId, double value, juce::String& error);
     bool setSketchEntityPosition(const juce::String& sketchId, const juce::String& entityId, double x, double y, juce::String& error);
     bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error);
+    // Degrees of freedom and constraint state of a sketch: { state: fullyConstrained | underConstrained | redundant | conflicting, degreesOfFreedom, redundant: [...], conflicts: [...], summary }.
+    bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const;
     // Interactive editing; each call is one undoable command.
     // Position and dimension of an entity together (the entity panel's Apply).
     bool editSketchEntity(const juce::String& sketchId, const juce::String& entityId, bool move, double x, double y, bool resize, double value, juce::String& error);
@@ -451,6 +455,8 @@ private:
     void registerSketchSymmetry(CadSketch&,const juce::StringArray&);
     bool updateSketchMirrors(CadSketch&,juce::String&) const;
     bool solveSketch(CadSketch& sketch, juce::String& error) const;
+    // The sketches as they were when the edit in progress began (set by mutate), so the solver can tell what the edit moved.
+    const std::vector<CadSketch>* sketchBaseline = nullptr;
     bool validateSketch(const CadSketch& sketch, juce::String& error) const;
     bool sketchProfiles(const CadSketch& sketch, const CadSketchFrame& frame, std::vector<TopoDS_Face>& faces, juce::String& error, std::vector<std::pair<TopoDS_Shape, juce::String>>* edgeEntities = nullptr) const;
     TopoDS_Shape extrudeSketch(const CadSketch& sketch, const CadSketchFrame& frame, double depth, bool reverse, juce::String& error, CadFaceOrigins* origins = nullptr, const juce::String& owner = {}) const;
@@ -552,6 +558,7 @@ public:
     bool setSketchEntityDimension(const juce::String& sketchId, const juce::String& entityId, double value, juce::String& error) { return model.setSketchEntityDimension(sketchId, entityId, value, error); }
     bool setSketchEntityPosition(const juce::String& sketchId, const juce::String& entityId, double x, double y, juce::String& error) { return model.setSketchEntityPosition(sketchId, entityId, x, y, error); }
     bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error) { return model.addSketchConstraint(sketchId, type, firstEntity, secondEntity, value, constraintId, error); }
+    bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const { return model.sketchSolveStatus(sketchId, status, error); }
     bool editSketchEntity(const juce::String& sketchId, const juce::String& entityId, bool move, double x, double y, bool resize, double value, juce::String& error) { return model.editSketchEntity(sketchId, entityId, move, x, y, resize, value, error); }
     bool setSketchLineGeometry(const juce::String& sketchId, const juce::String& entityId, double x1, double y1, double x2, double y2, juce::String& error) { return model.setSketchLineGeometry(sketchId, entityId, x1, y1, x2, y2, error); }
     bool moveSketchPoint(const juce::String& sketchId, const juce::String& pointRef, double x, double y, juce::String& error) { return model.moveSketchPoint(sketchId, pointRef, x, y, error); }

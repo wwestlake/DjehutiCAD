@@ -3179,6 +3179,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                     if(auto* editor=dynamic_cast<juce::TextEditor*>(form->control(key))) editor->onTextChange=[this]{syncLineProperties(true);};
             }
             form->addHeader("Constraint");
+            { juce::var solverStatus; juce::String solverError; if (service->sketchSolveStatus(editingSketchId, solverStatus, solverError)) form->addNote("solverStatus", "Sketch: " + solverStatus["summary"].toString(), 3); }
             const auto types = juce::StringArray::fromTokens(applicableConstraintTypes(), ",", {});
             auto& typeBox = form->addChoice("constraintType", "Type", types, 0, "Constraint to add to the selected entity.");
             form->addNumber("constraintValue", "Value", 0.0, "mm", "Value for the dimensional constraint.");

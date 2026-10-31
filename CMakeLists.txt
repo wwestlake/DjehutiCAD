@@ -153,6 +153,8 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadSketchReferences.cpp
     Source/CadSketchSymmetry.cpp
     Source/CadSketchEditing.cpp
+    Source/CadSketchSolver.cpp
+    Source/CadSketchSolverChecks.cpp
     Source/CadExport.h
     Source/CadExport.cpp
     Source/CadExportMesh.h
