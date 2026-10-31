@@ -97,7 +97,7 @@ bool runCadSketchOrder2Check(juce::var& report)
     }
 
     juce::String poly, polySketch; service->createSketch("XY", 0, polySketch, e);
-    check(service->addSketchPolygon(polySketch, 0, 0, 6, 10, 0, poly, e) && sketchOf(polySketch).entities.size() == 6 && sketchOf(polySketch).constraints.size() == 6, "a hexagon is six lines joined by six coincident constraints", e);
+    check(service->addSketchPolygon(polySketch, 0, 0, 6, 10, 0, poly, e) && sketchOf(polySketch).entities.size() == 7 && sketchOf(polySketch).constraints.size() == 17, "a hexagon is six lines joined by six coincident constraints, plus (Order 3) a construction circle with six point-on and five equal-length constraints", e);
     juce::String polyExtrude;
     check(extrude(polySketch, 5, polyExtrude, e) && nearRel(volumeOf(shapeOf(polyExtrude)), 1.5 * std::sqrt(3.0) * 100 * 5), "the hexagon extrudes to the exact hexagonal prism", e);
     check(!service->addSketchPolygon(polySketch, 0, 0, 2, 10, 0, id2, e) && !service->addSketchPolygon(polySketch, 0, 0, 5, 0, 0, id2, e), "a polygon with two sides or no radius is refused", e);

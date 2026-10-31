@@ -114,6 +114,14 @@ private:
     void setSketchTool(const juce::String& tool);
     void chooseConstraint();
     void addConstraint();
+    // Order 3 constraint workflow: relations are created from the picked geometry, listed with their state, inspected, re-valued and deleted.
+    void addGeometricConstraint(const juce::String& type);
+    void addGeometricConstraintSection();
+    bool constraintTokens(const juce::String& type, juce::String& first, juce::String& second, juce::String& third, double& value, juce::String& problem) const;
+    double measuredRelationAngle() const;
+    void selectSketchConstraint(const juce::String& id);
+    bool deleteSelectedConstraint();
+    void addSketchVertexToSelection(const juce::String& pointRef);
     void sketchGeometryAdded(const juce::String& what, const juce::String& entityOrGroup);
     void sketchEntityClicked(const juce::String& sketch, const juce::String& entity, bool second);
     void showSketchEntityMenu(const juce::String& sketch, const juce::String& entity, juce::Point<int> screenPosition);
@@ -284,7 +292,8 @@ private:
     Task task = Task::none;
     juce::String booleanKind, sketchPlane, formContext;
     juce::StringArray sketchSelection;
-    juce::String selectedId, editingSketchId, sketchEntityId, sketchSecondEntityId, sketchVertexRef;
+    juce::String selectedId, editingSketchId, sketchEntityId, sketchSecondEntityId, sketchVertexRef, sketchConstraintId;
+    juce::StringArray sketchPicks, sketchVertexRefs;   // geometry as clicked (groups are expanded in sketchSelection); selected vertices
     juce::String profileId, targetId, toolId;
     std::vector<int> filletEdges;
     double filletRadius = 2.0;

@@ -78,6 +78,14 @@ std::string DjehutiCAD::runFaceCommand(const juce::Component::SafePointer<Djehut
         bool ok = false;
         if (name == "cad_list_faces") { ok = safe->cadService->listFacesJson(feature, value, error); if (ok) reply->setProperty("faces", juce::JSON::parse(value)); }
         else if (name == "cad_sketch_status") { juce::var status; ok = safe->cadService->sketchSolveStatus(parsed.getProperty("sketch", "").toString(), status, error); if (ok) reply->setProperty("status", status); }
+        else if (name == "cad_sketch_constraints")
+        {
+            const auto action = parsed.getProperty("action", "").toString(), sketch = parsed.getProperty("sketch", "").toString(), constraint = parsed.getProperty("constraint", "").toString();
+            if (action == "list") { juce::var list; ok = safe->cadService->sketchConstraintList(sketch, list, error); if (ok) { reply->setProperty("constraints", list["constraints"]); reply->setProperty("status", list["status"]); } }
+            else if (action == "delete") ok = safe->cadService->deleteSketchConstraint(sketch, constraint, error);
+            else if (action == "value") ok = safe->cadService->setSketchConstraintValue(sketch, constraint, (double) parsed.getProperty("value", 0.0), error);
+            else error = "action is list, delete or value.";
+        }
         else if (name == "cad_sketch_plane")
         {
             const auto action = parsed.getProperty("action", "").toString();
@@ -211,7 +219,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
         if (name == "cad_export") return runExportCommand(safeThis, arguments);
         if (name == "cad_layout") { if (safeThis->layoutWorkspace == nullptr) return std::string(R"({"ok":false,"error":"Manufacturing Layout is not available."})"); return juce::JSON::toString(safeThis->layoutWorkspace->command(parsedArgs), false, 17).toStdString(); }
         if (name == "cad_mesh") return juce::JSON::toString(safeThis->cadService->meshCommand(parsedArgs), false, 17).toStdString();
-        if (name == "cad_list_faces" || name == "cad_create_face_sketch" || name == "cad_sketch_status" || name == "cad_sketch_plane") return runFaceCommand(safeThis, name, arguments);
+        if (name == "cad_list_faces" || name == "cad_create_face_sketch" || name == "cad_sketch_status" || name == "cad_sketch_plane" || name == "cad_sketch_constraints") return runFaceCommand(safeThis, name, arguments);
         if (name == "cad_component" || name == "cad_fixture" || name == "cad_catalog" || name == "cad_stock" || name.rfind("cad_material_", 0) == 0 || name.rfind("cad_analysis_", 0) == 0) return runEngineeringCommand(safeThis, name, arguments);
         if (const auto ik = ikCommandForTool(name); ik.isNotEmpty()) return runIkCommand(safeThis, ik, arguments);
         if (name == "cad_motion_status")
@@ -260,7 +268,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
                 else if (name == "cad_sketch_circle") ok = safeThis->cadService->addSketchCircle(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), number("radius"), id, error);
                 else if (name == "cad_sketch_dimension") ok = safeThis->cadService->setSketchEntityDimension(parsed.getProperty("sketch", "").toString(), parsed.getProperty("entity", "").toString(), number("value"), error);
                 else if (name == "cad_sketch_position") ok = safeThis->cadService->setSketchEntityPosition(parsed.getProperty("sketch", "").toString(), parsed.getProperty("entity", "").toString(), number("x"), number("y"), error);
-                else if (name == "cad_sketch_constraint") ok = safeThis->cadService->addSketchConstraint(parsed.getProperty("sketch", "").toString(), parsed.getProperty("type", "").toString(), parsed.getProperty("first", "").toString(), parsed.getProperty("second", "").toString(), number("value"), id, error);
+                else if (name == "cad_sketch_constraint") ok = safeThis->cadService->addSketchConstraint(parsed.getProperty("sketch", "").toString(), parsed.getProperty("type", "").toString(), parsed.getProperty("first", "").toString(), parsed.getProperty("second", "").toString(), number("value"), id, error, parsed.getProperty("third", "").toString());
                 else if (name == "cad_extrude") ok = safeThis->cadService->createExtrude(parsed.getProperty("sketch", "").toString(), number("depth"), static_cast<bool>(parsed.getProperty("reverse", false)), id, error);
                 else if (name == "cad_cut") ok = safeThis->cadService->createCut(parsed.getProperty("sketch", "").toString(), parsed.getProperty("target", "").toString(), number("depth"), static_cast<bool>(parsed.getProperty("throughAll", false)), static_cast<bool>(parsed.getProperty("reverse", false)), id, error);
                 else if (name == "cad_fillet")

@@ -91,6 +91,14 @@ bool CadDocument::addSketchPolygon(const juce::String& sketchId, double cx, doub
             CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = "coincident";
             c.firstEntity = ids[(size_t) k] + ":p2"; c.secondEntity = ids[(size_t) ((k + 1) % sides)] + ":p1"; sketch->constraints.push_back(c);
         }
+        // The corners lie on one circle (a construction circle the polygon is sized by) and all sides are equal: regular, with four degrees of freedom.
+        CadSketchEntity circle; circle.id = newId("circle", nextNumber++); circle.type = "circle"; circle.groupId = group; circle.construction = true;
+        circle.x1 = cx; circle.y1 = cy; circle.radius = circumradius; sketch->entities.push_back(circle);
+        for (int k = 0; k < sides; ++k)
+        {
+            CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = "pointOn"; c.firstEntity = ids[(size_t) k] + ":p1"; c.secondEntity = circle.id; sketch->constraints.push_back(c);
+            if (k + 1 < sides) { CadSketchConstraint s2; s2.id = newId("constraint", nextNumber++); s2.type = "equalLength"; s2.firstEntity = ids[(size_t) k]; s2.secondEntity = ids[(size_t) (k + 1)]; sketch->constraints.push_back(s2); }
+        }
         groupId = group; registerSketchSymmetry(*sketch, juce::StringArray(ids.data(), (int) ids.size()));
         return solveSketch(*sketch, e);
     }, error);
@@ -120,6 +128,10 @@ bool CadDocument::addSketchSlot(const juce::String& sketchId, double x1, double 
         const auto join = [&](const juce::String& a, const juce::String& b)
         { CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = "coincident"; c.firstEntity = a; c.secondEntity = b; sketch->constraints.push_back(c); };
         join(bottom + ":p2", farCap + ":p1"); join(farCap + ":p2", top + ":p1"); join(top + ":p2", nearCap + ":p1"); join(nearCap + ":p2", bottom + ":p1");
+        // Straight sides tangent to both end arcs, and equal end radii: the slot stays a slot (five degrees of freedom: centre line and width).
+        const auto relate = [&](const char* type, const juce::String& a, const juce::String& b)
+        { CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = type; c.firstEntity = a; c.secondEntity = b; sketch->constraints.push_back(c); };
+        relate("tangent", bottom, farCap); relate("tangent", top, farCap); relate("tangent", top, nearCap); relate("tangent", bottom, nearCap); relate("equalRadius", farCap, nearCap);
         groupId = group; registerSketchSymmetry(*sketch, { bottom, farCap, top, nearCap });
         return solveSketch(*sketch, e);
     }, error);

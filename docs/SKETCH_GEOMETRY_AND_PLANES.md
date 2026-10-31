@@ -11,7 +11,7 @@ All of this belongs to the main modeling sketcher (`CadDocument` sketches). The 
 | `arc` | start `x1,y1`, end `x2,y2`, centre `cx1,cy1`, `radius`; counter-clockwise from start to end in the sketch's own u,v axes | Created by centre + start + end direction, or through three points. A full turn is a circle, not an arc. |
 | `spline` | first fit point `x1,y1`, last `x2,y2`, interior fit points in `fit` (x,y pairs) | Cubic through all fit points (OCCT `GeomAPI_Interpolate`, C2). Closed splines are refused. |
 | polygon | N `line` entities in one `poly-*` group, N coincident constraints | Regular; circumradius, rotation. A 4-sided polygon is a square group and, like a Rectangle, keeps its right angles. |
-| slot | 2 `line` + 2 `arc` entities in one `slot-*` group, 4 coincident constraints | Semicircular ends. Width is two arc radii; there is no tangent constraint yet (Order 3). |
+| slot | 2 `line` + 2 `arc` entities in one `slot-*` group, 4 coincident constraints | Semicircular ends. Width is two arc radii. Order 3 adds four tangent constraints and an equal-radius constraint to new slots (see `SKETCH_GEOMETRY_CONSTRAINTS.md`). |
 | construction | existing `construction` flag, now settable on any entity (`cad_sketch_construction`) | Excluded from profiles; drawn dashed. |
 
 Arcs and splines chain with lines and Beziers (end points within 1e-7 mm) into profiles. Arcs on the left-handed XZ plane are built with
@@ -19,7 +19,7 @@ axis `u x v`, so they bulge toward +v exactly as drawn.
 
 Solver (`CadSketchSolver.cpp`): an arc has seven unknowns (both ends, centre, radius) and two implicit rows keeping each end on its circle, so a lone arc has
 five degrees of freedom. `radius`/`diameter`, `coincident` (to `:p1`, `:p2`, `:c1` = centre) and `fixed` work on arcs; a spline's fit points are unknowns held by
-`fixed` and moved only by editing. Not yet constrainable: tangent/equal/concentric (Order 3).
+`fixed` and moved only by editing. Order 3 adds tangent, equal, concentric and the other relations.
 
 Editing: move, rotate, mirror (arc ends swap so the arc stays counter-clockwise, constraints remap), paste/translate, symmetry mirrors, delete,
 undo/redo and `cad_sketch_position`/`dimension`/`move_point` all know the new types. Not supported: splitting an arc or spline, Lathe contour picking of arcs.
@@ -86,7 +86,7 @@ the body changes; save/reopen, undo/redo; the Order 1 solver on an angled plane.
 
 ## Limits
 
-- Arc/spline tangency, equal, concentric and symmetric relationships need the Order 3 constraint types. Spline interior fit points are moved by editing only.
+- Spline interior fit points are moved by editing only (arc/spline relationships are in Order 3, see `SKETCH_GEOMETRY_CONSTRAINTS.md`).
 - No on-canvas drag gizmo for planes: plane placement is numeric/form based (GUI plane inspector and new tools were compiled and driven through the panel/canvas
   checks, not exercised with the mouse in a running window).
 - Edge/vertex references use the body's current edge/vertex index, which is not persistent, so they can only be one-time alignments.

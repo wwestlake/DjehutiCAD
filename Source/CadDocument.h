@@ -122,13 +122,17 @@ struct CadSketchEntity
     // Ellipse semiaxes and local rotation in radians; circles keep their original representation.
     double radiusY = 1.0, angle = 0.0;
     // type "point": x1,y1. "arc": start x1,y1, end x2,y2, centre cx1,cy1, radius, counter-clockwise from start to end.
-    // "spline": fit-point spline through x1,y1, the interior points `fit` (x,y pairs) and x2,y2.
+    // "spline": fit-point spline through x1,y1, the interior points `fit` (x,y pairs) and x2,y2. cx1,cy1 / cx2,cy2 hold the unit end tangent
+    // at the first / last point once a tangent constraint made that end explicit ((0,0) = the end follows the fit points).
     std::vector<double> fit;
 };
 
 struct CadSketchConstraint
 {
-    juce::String id, type, firstEntity, secondEntity;
+    // Types: coincident, horizontal, vertical, fixed, length/distance, radius/diameter (Order 1); parallel, perpendicular, collinear, tangent, concentric,
+    // equalLength, equalRadius, midpoint, symmetric, angle, pointOn (Order 3, see docs/SKETCH_GEOMETRY_CONSTRAINTS.md). `thirdEntity` is the axis of a
+    // symmetric constraint ("line-3" or "axis:x" / "axis:y"); `value` is the angle in degrees for angle constraints.
+    juce::String id, type, firstEntity, secondEntity, thirdEntity;
     double value = 0.0;
 };
 
@@ -158,6 +162,8 @@ struct CadSketch
     {
         if (plane == "CUSTOM" || plane == "REF" || planeSpin != 0.0 || (plane == "FACE" && offset != 0.0)) return true;
         for (const auto& e : entities) if (e.type == "point" || e.type == "arc" || e.type == "spline") return true;
+        for (const auto& c : constraints)
+            if (c.type != "coincident" && c.type != "horizontal" && c.type != "vertical" && c.type != "fixed" && c.type != "length" && c.type != "distance" && c.type != "radius" && c.type != "diameter") return true;
         return false;
     }
     std::vector<CadSketchEntity> entities;
@@ -286,7 +292,13 @@ public:
     bool deleteSketchEntities(const juce::String& sketchId, const juce::StringArray& entityIds, juce::String& error);
     bool setSketchEntityDimension(const juce::String& sketchId, const juce::String& entityId, double value, juce::String& error);
     bool setSketchEntityPosition(const juce::String& sketchId, const juce::String& entityId, double x, double y, juce::String& error);
-    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error);
+    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error, const juce::String& thirdEntity = {});
+    // Order 3: constraint editing. A constraint is removed, or given a new value (length, distance, radius, diameter, angle), as one undoable command; the
+    // sketch is re-solved and an edit that cannot be satisfied is refused with nothing changed.
+    bool deleteSketchConstraint(const juce::String& sketchId, const juce::String& constraintId, juce::String& error);
+    bool setSketchConstraintValue(const juce::String& sketchId, const juce::String& constraintId, double value, juce::String& error);
+    // Every constraint with its description, state ("ok", "redundant" or "conflict") and the geometry it acts on, plus the sketch's solve report.
+    bool sketchConstraintList(const juce::String& sketchId, juce::var& list, juce::String& error) const;
     // Degrees of freedom and constraint state of a sketch: { state: fullyConstrained | underConstrained | redundant | conflicting, degreesOfFreedom, redundant: [...], conflicts: [...], summary }.
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const;
     // Interactive editing; each call is one undoable command.
@@ -596,7 +608,10 @@ public:
     bool deleteSketchEntities(const juce::String& sketchId, const juce::StringArray& entityIds, juce::String& error) { return model.deleteSketchEntities(sketchId, entityIds, error); }
     bool setSketchEntityDimension(const juce::String& sketchId, const juce::String& entityId, double value, juce::String& error) { return model.setSketchEntityDimension(sketchId, entityId, value, error); }
     bool setSketchEntityPosition(const juce::String& sketchId, const juce::String& entityId, double x, double y, juce::String& error) { return model.setSketchEntityPosition(sketchId, entityId, x, y, error); }
-    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error) { return model.addSketchConstraint(sketchId, type, firstEntity, secondEntity, value, constraintId, error); }
+    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error, const juce::String& thirdEntity = {}) { return model.addSketchConstraint(sketchId, type, firstEntity, secondEntity, value, constraintId, error, thirdEntity); }
+    bool deleteSketchConstraint(const juce::String& sketchId, const juce::String& constraintId, juce::String& error) { return model.deleteSketchConstraint(sketchId, constraintId, error); }
+    bool setSketchConstraintValue(const juce::String& sketchId, const juce::String& constraintId, double value, juce::String& error) { return model.setSketchConstraintValue(sketchId, constraintId, value, error); }
+    bool sketchConstraintList(const juce::String& sketchId, juce::var& list, juce::String& error) const { return model.sketchConstraintList(sketchId, list, error); }
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const { return model.sketchSolveStatus(sketchId, status, error); }
     bool addSketchPoint(const juce::String& s, double x, double y, juce::String& id, juce::String& error) { return model.addSketchPoint(s, x, y, id, error); }
     bool addSketchArc(const juce::String& s, double cx, double cy, double x1, double y1, double x2, double y2, juce::String& id, juce::String& error) { return model.addSketchArc(s, cx, cy, x1, y1, x2, y2, id, error); }

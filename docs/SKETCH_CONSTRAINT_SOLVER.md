@@ -56,14 +56,14 @@ panel shows one line ("Fully constrained.", "2 degrees of freedom remain.", or t
 orderings, degrees of freedom, redundant and conflicting sets, degenerate input, an 80-line chain, Rectangle behaviour, sketch-driven regeneration,
 undo/redo and save/reopen.
 
-## Limits (for Order 3)
+## Order 3 status and remaining limits
 
-- Order 2 added arcs (seven unknowns, two implicit rows keeping each end on its circle; radius, diameter, coincident and Fixed apply) and splines (fit points are
-  unknowns held by Fixed). See `SKETCH_GEOMETRY_AND_PLANES.md`. Only the seven existing constraint types exist; parallel, perpendicular, tangent, equal, midpoint, symmetric, concentric, collinear and angle are not
-  implemented. Bezier ends take only coincident; ellipses take only Fixed (unverified for others).
-- The three Rectangle right angles are implicit equations, not user constraints; they are not listed or removable.
+Order 3 added eleven geometric relations, the constraint list / glyph / edit UI and the solver changes described in `SKETCH_GEOMETRY_CONSTRAINTS.md`. What remains:
+
+- Bezier ends take coincident, point-on and (as the curve) nothing else; ellipses take Fixed, concentric and point-on. Tangency to an ellipse or Bezier is not built.
+- The Rectangle tool's right angles are still implicit when a rectangle has no explicit Perpendicular constraints (new rotations create explicit ones).
 - Redundancy and conflict are found by a linear (first-order) analysis at the current configuration; a conflict that exists only far from it is reported as
   "cannot all be satisfied together" with the constraints of the failed cluster.
-- No on-canvas constraint glyphs, no constraint list or removal UI (Order 3).
 - Solving is dense per cluster (the Gram matrix is `rows x rows`); very large single clusters (thousands of equations) would need a sparse factorisation.
-- Debug build timing for an 80-line chain with 200 constraints: about 0.7 s from a rough start; a satisfied sketch is a no-op.
+  Measured (debug build): 60 tangent circles with 119 constraints, built one constraint at a time, 3.3 s in total; one radius edit through the whole chain 0.17 s.
+- A point cannot yet be constrained to lie on a spline.

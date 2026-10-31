@@ -56,6 +56,9 @@ inline std::vector<std::pair<double, double>> splinePoints(const CadSketchEntity
 // either way round). Returns false with a message for a degenerate entity.
 bool makeSegmentEdge(const CadSketchEntity& entity, const CadSketchFrame& frame, TopoDS_Edge& edge, juce::String& error);
 
+// The unit tangents (x1,y1 / x2,y2 of out) a spline has at its first and last point when it follows only its fit points. False when it cannot be fitted.
+bool splineEndTangents(const CadSketchEntity& entity, double out[4]);
+
 // The fitted curve of a spline sampled in the sketch's (u, v) axes (the same curve the solid is built from).
 std::vector<std::pair<double, double>> splineOutline(const CadSketchEntity& entity, int segments);
 

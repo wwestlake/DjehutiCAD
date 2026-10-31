@@ -21,7 +21,9 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <ShapeFix_Face.hxx>
+#include <TColStd_HArray1OfBoolean.hxx>
 #include <TColgp_Array1OfPnt.hxx>
+#include <TColgp_Array1OfVec.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Wire.hxx>
@@ -60,6 +62,18 @@ bool makeSegmentEdge(const CadSketchEntity& entity, const CadSketchFrame& frame,
             Handle(TColgp_HArray1OfPnt) points = new TColgp_HArray1OfPnt(1, (Standard_Integer) fit.size());
             for (size_t i = 0; i < fit.size(); ++i) points->SetValue((Standard_Integer) i + 1, point(fit[i].first, fit[i].second));
             GeomAPI_Interpolate interpolation(points, Standard_False, 1.0e-7);
+            const bool startTangent = entity.cx1 != 0.0 || entity.cy1 != 0.0, endTangent = entity.cx2 != 0.0 || entity.cy2 != 0.0;
+            if (startTangent || endTangent)
+            {
+                // An end made explicit by a tangent constraint: the curve leaves/arrives along the stored direction (scaled to the parametrisation).
+                const auto n = (Standard_Integer) fit.size();
+                TColgp_Array1OfVec tangents(1, n); Handle(TColStd_HArray1OfBoolean) flags = new TColStd_HArray1OfBoolean(1, n);
+                for (Standard_Integer i = 1; i <= n; ++i) { tangents(i) = gp_Vec(0, 0, 0); flags->SetValue(i, Standard_False); }
+                const auto vec = [&](double a, double b) { return gp_Vec(frame.u) * a + gp_Vec(frame.v) * b; };
+                if (startTangent) { tangents(1) = vec(entity.cx1, entity.cy1); flags->SetValue(1, Standard_True); }
+                if (endTangent) { tangents(n) = vec(entity.cx2, entity.cy2); flags->SetValue(n, Standard_True); }
+                interpolation.Load(tangents, flags, Standard_True);
+            }
             interpolation.Perform();
             if (!interpolation.IsDone()) { error = "Spline " + entity.id + " could not be fitted through its points (check for repeated or doubled-back points)."; return false; }
             edge = BRepBuilderAPI_MakeEdge(interpolation.Curve()).Edge();
@@ -72,6 +86,20 @@ bool makeSegmentEdge(const CadSketchEntity& entity, const CadSketchFrame& frame,
     }
     catch (const Standard_Failure&) { error = describeEntity(entity) + " could not be built as a curve."; return false; }
     return !edge.IsNull();
+}
+
+bool splineEndTangents(const CadSketchEntity& entity, double out[4])
+{
+    CadSketchEntity natural = entity; natural.cx1 = natural.cy1 = natural.cx2 = natural.cy2 = 0.0;
+    TopoDS_Edge edge; juce::String ignored; CadSketchFrame identity;
+    if (!makeSegmentEdge(natural, identity, edge, ignored)) return false;
+    BRepAdaptor_Curve curve(edge);
+    gp_Pnt p; gp_Vec a, b;
+    curve.D1(curve.FirstParameter(), p, a); curve.D1(curve.LastParameter(), p, b);
+    if (a.Magnitude() < 1.0e-12 || b.Magnitude() < 1.0e-12) return false;
+    a.Normalize(); b.Normalize();
+    out[0] = a.X(); out[1] = a.Y(); out[2] = b.X(); out[3] = b.Y();
+    return true;
 }
 
 std::vector<std::pair<double, double>> splineOutline(const CadSketchEntity& entity, int segments)

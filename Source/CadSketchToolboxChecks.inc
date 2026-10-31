@@ -75,6 +75,43 @@ bool runSketchToolboxCheck(juce::var& report)
         if(placed!=nullptr){const auto info=service->document().sketchPlaneInfo(placed->id);check(std::abs((double)info["normal"][1]+1.0)<1e-9&&!(bool)info["associative"],"and a 90 degree turn about X points its normal along -Y, not associative");}
         panel.finishSketch();panel.enterSketch(sketch);panel.handleUpdateNowIfNeeded();
     }
+    {   // Order 3: geometric constraints through the panel (pick, apply, glyphs, select, inspect, delete, undo)
+        juce::String s3,la,lb,lc,cid;service->createSketch("XY",0,s3,error);panel.enterSketch(s3);panel.handleUpdateNowIfNeeded();
+        service->addSketchLine(s3,0,0,10,0,la,error);service->addSketchLine(s3,0,5,8,9,lb,error);service->addSketchLine(s3,20,0,25,3,lc,error);
+        panel.refreshFromDocument(true);panel.handleUpdateNowIfNeeded();
+        const auto act=[&](const char* action,const char* key,const char* value){auto* o=new juce::DynamicObject();o->setProperty("action",action);o->setProperty(std::string(action)=="click"?"button":"field",key);if(value)o->setProperty("value",value);return panel.automation(juce::var(o));};
+        const auto countType=[&](const char* type){int n=0;for(const auto& c:service->document().findSketch(s3)->constraints)if(c.type==type)++n;return n;};
+        const auto render=[&]{panel.createComponentSnapshot(panel.getLocalBounds());};
+        panel.sketchCanvas->setTool("select");panel.handleUpdateNowIfNeeded();
+        act("click","relation_parallel",nullptr);panel.handleUpdateNowIfNeeded();
+        check(countType("parallel")==0&&panel.sketchConstraintId.isEmpty(),"A relation with nothing picked adds nothing (the panel says what to pick)");
+        panel.selectSketchEntity(la,false);panel.selectSketchEntity(lb,true);panel.handleUpdateNowIfNeeded();
+        act("click","relation_parallel",nullptr);panel.handleUpdateNowIfNeeded();
+        const auto parallelId=panel.sketchConstraintId;
+        check(countType("parallel")==1&&parallelId.isNotEmpty(),"Pick two lines, press Parallel: the constraint is created and selected");
+        render();
+        check(panel.sketchCanvas->glyphChips.size()>=2,"Its glyph is drawn on both lines");
+        check(panel.sketchEntityId.isEmpty()&&panel.sketchPicks.isEmpty(),"and the geometry picks are released");
+        panel.selectSketchEntity(la,false);panel.selectSketchVertex(lb+":p1");panel.selectSketchEntity(la,true);panel.handleUpdateNowIfNeeded();
+        act("click","relation_midpoint",nullptr);panel.handleUpdateNowIfNeeded();
+        {const auto* sk=service->document().findSketch(s3);double x=-1,y=-1;for(const auto& e:sk->entities)if(e.id==lb){x=e.x1;y=e.y1;}check(countType("midpoint")==1&&std::abs(x-5.0)<1e-6&&std::abs(y)<1e-6,"A picked vertex and a line give Midpoint (the vertex moves to the middle)");}
+        panel.selectSketchEntity(lc,false);panel.handleUpdateNowIfNeeded();
+        act("set","relAngle","40");act("click","relation_angle",nullptr);panel.handleUpdateNowIfNeeded();
+        {const auto* sk=service->document().findSketch(s3);double a=0;for(const auto& e:sk->entities)if(e.id==lc)a=std::atan2(e.y2-e.y1,e.x2-e.x1)*180.0/juce::MathConstants<double>::pi;check(countType("angle")==1&&std::abs(a-40.0)<1e-6,"Angle takes the value typed in the panel");}
+        const auto angleId=panel.sketchConstraintId;
+        check(act("click",("constraint_"+angleId).toRawUTF8(),nullptr).isObject()&&panel.sketchConstraintId==angleId,"A constraint row in the list selects it");
+        act("set","constraintEdit","75");act("click","constraintApply",nullptr);panel.handleUpdateNowIfNeeded();
+        {const auto* sk=service->document().findSketch(s3);double a=0;for(const auto& e:sk->entities)if(e.id==lc)a=std::atan2(e.y2-e.y1,e.x2-e.x1)*180.0/juce::MathConstants<double>::pi;check(std::abs(a-75.0)<1e-6,"The selected constraint's value is edited in the panel");}
+        const auto before=service->document().findSketch(s3)->entities.size();
+        const auto count=service->document().findSketch(s3)->constraints.size();
+        check(panel.handleSketchKey(juce::KeyPress(juce::KeyPress::deleteKey))&&service->document().findSketch(s3)->constraints.size()==count-1&&service->document().findSketch(s3)->entities.size()==before,"Delete removes the selected constraint and no geometry");
+        check(service->undo(error)&&service->document().findSketch(s3)->constraints.size()==count,"and Undo restores it");
+        panel.selectSketchConstraint(parallelId);panel.handleUpdateNowIfNeeded();render();
+        check(panel.sketchCanvas->selectedConstraintEntities.count(la)==1&&panel.sketchCanvas->selectedConstraintEntities.count(lb)==1,"A selected constraint highlights the geometry it acts on");
+        act("click","constraintDelete",nullptr);panel.handleUpdateNowIfNeeded();
+        check(countType("parallel")==0,"Delete constraint button");
+        panel.finishSketch();panel.enterSketch(sketch);panel.handleUpdateNowIfNeeded();
+    }
     const auto folder=juce::File::getCurrentWorkingDirectory().getChildFile("build/sketch-toolbox-check");folder.createDirectory();
     drawing.restore(juce::JSON::parse(R"({"visible":true,"docked":true})"));selection.restore(juce::JSON::parse(R"({"visible":true,"docked":true,"edge":"right"})"));panel.sketchCanvas->fitToContent();
     const auto capture=[&](const juce::String& name){const auto image=panel.createComponentSnapshot(panel.getLocalBounds());if(auto stream=folder.getChildFile(name).createOutputStream()){stream->setPosition(0);stream->truncate();juce::PNGImageFormat().writeImageToStream(image,*stream);}};

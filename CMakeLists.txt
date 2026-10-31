@@ -159,6 +159,7 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadSketchProfiles.cpp
     Source/CadSketchPlanes.cpp
     Source/CadSketchOrder2Checks.cpp
+    Source/CadSketchOrder3Checks.cpp
     Source/CadExport.h
     Source/CadExport.cpp
     Source/CadExportMesh.h

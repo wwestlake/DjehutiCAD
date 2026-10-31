@@ -406,7 +406,9 @@ class CadWorkspacePanel::SketchCanvas final : public juce::Component
 public:
     using Point=juce::Point<double>;
 #include "CadSketchCanvasEditing.inc"
+#include "CadSketchConstraintGlyphs.inc"
     friend bool runAdvancedSketchCheck(juce::var&);
+    friend bool runSketchToolboxCheck(juce::var&);
     friend bool runSketchUsabilityCheck(juce::var&);
     friend bool runCadWorkflowUiCheck(juce::var&);
     explicit SketchCanvas(CadWorkspacePanel& ownerIn) : owner(ownerIn) { setWantsKeyboardFocus(true); }
@@ -524,6 +526,7 @@ public:
         if (sketch != nullptr)
         {
             // While a vertex or handle is dragged the canvas shows the moved geometry; the document changes once, on release.
+            refreshConstraintCache();
             auto entities = pointDragActive ? draggedEntities(*sketch) : sketch->entities;
             if(primitiveActive){if(primitiveGroup.isEmpty()){for(auto& entity:entities)if(entity.id==primitiveEntity.id)entity=primitivePreview;}else djehuti::cad::sketch_edit::resizeRectangle(entities,primitiveGroup,primitivePoint,primitiveHandle);}
             if(pointDragActive){auto preview=*sketch;std::erase_if(entities,[](const auto& e){return e.mirrorOwner.isNotEmpty();});preview.entities=entities;for(const auto& m:preview.mirrors){juce::String error;const auto copies=djehuti::cad::reflectedSketchEntities(preview,m,error);preview.entities.insert(preview.entities.end(),copies.begin(),copies.end());}entities=preview.entities;}
@@ -531,7 +534,7 @@ public:
 
             for (const auto& entity : entities)
             {
-                g.setColour(owner.sketchSelection.contains(entity.id) ? selectedColour : entity.id == secondEntity ? juce::Colour(0xffc39bff) : juce::Colour(0xff78dcca));
+                g.setColour(owner.sketchSelection.contains(entity.id) ? selectedColour : entity.id == secondEntity ? juce::Colour(0xffc39bff) : tint(entity.id, juce::Colour(0xff78dcca)));
                 const auto thickness = owner.sketchSelection.contains(entity.id) || entity.id == secondEntity ? 3.0f : 2.0f;
                 if(entity.type=="ellipse"||entity.type=="arc"||entity.type=="spline"||entity.type=="point") {juce::Path path;const auto points=djehuti::cad::sketch_edit::outline(entity);path.startNewSubPath(toPoint(points[0].x,points[0].y));for(size_t i=1;i<points.size();++i)path.lineTo(toPoint(points[i].x,points[i].y));if(entity.construction){juce::Path dashed;const float dash[]{5,5};juce::PathStrokeType(thickness).createDashedStroke(dashed,path,dash,2);g.fillPath(dashed);}else g.strokePath(path,juce::PathStrokeType(thickness));if(entity.type=="point"){const auto c=toPoint(entity.x1,entity.y1);g.drawEllipse(c.x-4,c.y-4,8,8,1.5f);}}
                 else if (entity.type == "circle") { const auto c = toPoint(entity.x1, entity.y1); const auto r = (float) (entity.radius * scale); g.drawEllipse(c.x - r, c.y - r, r * 2.0f, r * 2.0f, thickness); }
@@ -557,8 +560,9 @@ public:
                     for (const auto& [px, py, ref] : { std::tuple<double, double, juce::String> { entity.x1, entity.y1, entity.id + ":p1" }, { entity.x2, entity.y2, entity.id + ":p2" } })
                     {
                         const auto p = toPoint(px, py);
-                        g.setColour(ref == selectedPoint ? juce::Colour(0xffff9f43) : selectedColour);
-                        const auto r = ref == selectedPoint ? 5.0f : 3.0f;
+                        const bool picked = ref == selectedPoint || owner.sketchVertexRefs.contains(ref);
+                        g.setColour(picked ? juce::Colour(0xffff9f43) : selectedColour);
+                        const auto r = picked ? 5.0f : 3.0f;
                         g.fillEllipse(p.x - r, p.y - r, r * 2.0f, r * 2.0f);
                     }
             if (hoverRef.isNotEmpty() && !hoverRef.endsWith(":c1") && !hoverRef.endsWith(":c2") && !gestureActive)
@@ -568,6 +572,7 @@ public:
             }
         }
 
+        if (sketch != nullptr) paintConstraints(g, pointDragActive ? draggedEntities(*sketch) : sketch->entities);
         paintEditing(g);
         if (!pending.empty() && (mode == "arc" || mode == "spline"))
         {
@@ -689,8 +694,11 @@ public:
         if(mode=="select"&&!e.mods.isShiftDown()&&beginPrimitiveResize(e.position)){primitivePoint=point;primitivePreview=primitiveEntity;primitivePress=e.position;primitiveMoved=false;return;}
         if (mode == "select")
         {
+            const auto glyph = constraintAtPixel(e.position);
+            if (glyph.isNotEmpty()) { referenceClicked = true; owner.selectSketchConstraint(glyph); return; }
             // Pressing on a hovered vertex or handle starts a point drag; it commits on release (one undo step).
             updateHover(e.position);
+            if (hoverRef.isNotEmpty() && e.mods.isShiftDown() && (hoverRef.endsWith(":p1") || hoverRef.endsWith(":p2"))) { referenceClicked = true; owner.addSketchVertexToSelection(hoverRef); return; }
             if(owner.referenceSelection&&hoverRef.isEmpty()&&entityAt(fromPoint(e.position)).isEmpty())
             {ensureReferences();const auto p=fromPoint(e.position);const auto hit=referenceScene.referenceAt({p.x,p.y},8/scale);if(hit.isNotEmpty()){owner.selectedReference=hit;referenceClicked=true;owner.setMessage("Reference selected (read-only): "+hit,0);repaint();return;}}
             if (hoverRef.isNotEmpty() && !e.mods.isShiftDown()) { pointDragActive = true; dragMoved = false; dragRef = hoverRef; dragPress = e.position; dragTo = hoverPoint; }
@@ -1568,6 +1576,7 @@ bool CadWorkspacePanel::handleSketchKey(const juce::KeyPress& key)
     auto* focus=juce::Component::getCurrentlyFocusedComponent();
     if(focus!=nullptr&&(dynamic_cast<juce::TextEditor*>(focus)!=nullptr||focus->findParentComponentOfClass<juce::TextEditor>()!=nullptr))return false;
     if(sketchCanvas->hasActiveGesture()){sketchCanvas->cancelGesture();setMessage("Gesture cancelled; completed geometry is unchanged.",0);return true;}
+    if(sketchConstraintId.isNotEmpty())return deleteSelectedConstraint();
     return sketchEntityId.isNotEmpty()&&deleteSelectedSketchEntities();
 }
 
@@ -1829,9 +1838,21 @@ void CadWorkspacePanel::selectSketchVertex(const juce::String& pointRef)
 {
     const auto entity = pointRef.upToFirstOccurrenceOf(":", false, false);
     selectSketchEntity(entity, false);
-    sketchVertexRef = pointRef;
+    sketchVertexRef = pointRef; sketchVertexRefs = juce::StringArray(pointRef);
     sketchCanvas->setSelectedPoint(pointRef);
     requestRebuild(false);
+}
+
+// Shift-click on a vertex: add it (and its entity) to the picked geometry, keeping what was already picked.
+void CadWorkspacePanel::addSketchVertexToSelection(const juce::String& pointRef)
+{
+    const auto entity = pointRef.upToFirstOccurrenceOf(":", false, false);
+    const auto keep = sketchVertexRefs;
+    if (!sketchSelection.contains(entity)) selectSketchEntity(entity, true); else sketchConstraintId.clear();
+    sketchVertexRefs = keep; sketchVertexRefs.addIfNotAlreadyThere(pointRef);
+    if (sketchVertexRef.isEmpty()) sketchVertexRef = pointRef;
+    sketchCanvas->repaint();
+    requestRebuild(true);
 }
 
 bool CadWorkspacePanel::moveSketchPoint(const juce::String& pointRef, double u, double v)
@@ -1858,7 +1879,9 @@ bool CadWorkspacePanel::insertSketchVertex(const juce::String& lineId, double u,
 
 void CadWorkspacePanel::selectSketchEntity(const juce::String& id, bool second)
 {
-    sketchVertexRef.clear(); sketchCanvas->setSelectedPoint({});
+    if(!second){sketchVertexRef.clear();sketchVertexRefs.clear();sketchCanvas->setSelectedPoint({});sketchPicks.clear();}
+    if(id.isNotEmpty()){if(second&&sketchPicks.contains(id))sketchPicks.removeString(id);else sketchPicks.addIfNotAlreadyThere(id);}
+    sketchConstraintId.clear();
     if(!second)sketchSelection.clear();
     if(id.isNotEmpty())
     {
@@ -3241,6 +3264,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                             : "Select: click an entity to edit it; drag a vertex (ring on hover) or a curve handle to move it; double-click a line to insert a vertex. Ctrl+Z undoes, Ctrl+Y redoes.";
                 accept = "Finish Sketch"; showCancel = false;
                 form->addNote({}, "Choose Line, Rectangle, Circle or Curve above to draw. The tool stays active until you pick another tool or press Esc. Finish Sketch keeps all completed geometry.", 4);
+                if (tool == "select") addGeometricConstraintSection();
                 break;
             }
             form->addButton("deleteSketchEntities","Delete selected geometry",[this]{postUiAction([safe=juce::Component::SafePointer<CadWorkspacePanel>(this)]{if(safe!=nullptr)safe->deleteSelectedSketchEntities();});},"Delete selected entities and their constraints; Ctrl+Z restores them.");
@@ -3361,6 +3385,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             };
             typeBox.onChange = syncValue;
             syncValue();
+            addGeometricConstraintSection();
             if (!circle)
             {
                 form->addHeader("Vertices");
@@ -4057,7 +4082,7 @@ void CadWorkspacePanel::cancelTask()
 void CadWorkspacePanel::enterSketch(const juce::String& sketchId)
 {
     if (service->document().findSketch(sketchId) == nullptr) { showError("Select an existing sketch to edit."); return; }
-    editingSketchId = selectedId = sketchId; sketchSelection.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    editingSketchId = selectedId = sketchId; sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchConstraintId.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
     task = Task::sketchEdit; commandMessage.clear(); validationMessage.clear();
     modelView.setVisible(false); sketchCanvas->setVisible(true);
     sketchCanvas->setSketch(sketchId); sketchCanvas->setSelection({}, {}); sketchCanvas->setTool("select");
@@ -4072,7 +4097,7 @@ void CadWorkspacePanel::finishSketch()
     if (editingSketchId.isEmpty()) return;
     const auto sketchId = editingSketchId;
     sketchCanvas->cancelGesture(); sketchCanvas->setTool("select");
-    editingSketchId.clear(); sketchSelection.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    editingSketchId.clear(); sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchConstraintId.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
     sketchCanvas->setVisible(false); modelView.setVisible(true); modelView.setSnapshot(service->snapshot());
     selectedId = sketchId; task = Task::sketch;
     commandMessage = "Sketch finished. Use Extrude or Cut Sketch with this profile."; commandSeverity = 0; validationMessage.clear();
@@ -4084,7 +4109,7 @@ void CadWorkspacePanel::finishSketch()
 void CadWorkspacePanel::setSketchTool(const juce::String& tool)
 {
     sketchCanvas->setTool(tool);
-    if (juce::StringArray{"line","rectangle","circle","ellipse","curve","point","arc","polygon","slot","spline"}.contains(tool)) { sketchSelection.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear(); sketchCanvas->setSelection({}, {}); task = Task::sketchEdit; }
+    if (juce::StringArray{"line","rectangle","circle","ellipse","curve","point","arc","polygon","slot","spline"}.contains(tool)) { sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchConstraintId.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear(); sketchCanvas->setSelection({}, {}); task = Task::sketchEdit; }
     sketchCanvas->grabKeyboardFocus();
     syncTreeSelection();updateToolbar();
     rebuildTaskPanel(false);
@@ -4116,6 +4141,212 @@ void CadWorkspacePanel::addConstraint()
     refreshFromDocument(true);
     rebuildTaskPanel(false);
     setMessage(type.substring(0, 1).toUpperCase() + type.substring(1) + " constraint added.", 0);
+}
+
+// ---- Order 3: geometric constraints from the picked geometry -------------------------------------------------------------------------------------
+namespace
+{
+juce::String constraintTitle(const juce::String& type)
+{
+    if (type == "equalLength") return "Equal length";
+    if (type == "equalRadius") return "Equal radius";
+    if (type == "pointOn") return "Point on";
+    return type.substring(0, 1).toUpperCase() + type.substring(1);
+}
+}
+
+double CadWorkspacePanel::measuredRelationAngle() const
+{
+    const auto* sketch = service->document().findSketch(editingSketchId); if (sketch == nullptr) return 0.0;
+    const djehuti::cad::CadSketchEntity* a = nullptr; const djehuti::cad::CadSketchEntity* b = nullptr;
+    for (const auto& e : sketch->entities) { if (sketchPicks.size() > 0 && e.id == sketchPicks[0]) a = &e; if (sketchPicks.size() > 1 && e.id == sketchPicks[1]) b = &e; }
+    const double pi = juce::MathConstants<double>::pi;
+    double degrees = 0.0;
+    if (a != nullptr && b == nullptr && a->type == "line") degrees = std::atan2(a->y2 - a->y1, a->x2 - a->x1) * 180.0 / pi;
+    else if (a != nullptr && b == nullptr && a->type == "arc") degrees = djehuti::cad::sketchgeom::arcSweep(*a) * 180.0 / pi;
+    else if (a != nullptr && b != nullptr && a->type == "line" && b->type == "line")
+    {
+        const double ax = a->x2 - a->x1, ay = a->y2 - a->y1, bx = b->x2 - b->x1, by = b->y2 - b->y1;
+        degrees = std::atan2(ax * by - ay * bx, ax * bx + ay * by) * 180.0 / pi;
+    }
+    return std::round(degrees * 1000.0) / 1000.0;
+}
+
+// Reads the picked geometry (entities in click order; selected vertices) as the tokens a constraint needs, or says what to pick.
+bool CadWorkspacePanel::constraintTokens(const juce::String& type, juce::String& first, juce::String& second, juce::String& third, double& value, juce::String& problem) const
+{
+    const auto* sketch = service->document().findSketch(editingSketchId);
+    if (sketch == nullptr) { problem = "No sketch is open."; return false; }
+    const auto typeOf = [&](const juce::String& id) { for (const auto& e : sketch->entities) if (e.id == id) return e.type; return juce::String(); };
+    const auto& picks = sketchPicks;
+    first = second = third = {}; value = 0.0;
+    const auto pickTwo = [&](const char* what)
+    {
+        if (picks.size() < 2) { problem = juce::String("Pick two ") + what + ": click the first, Shift-click the second. The first stays where it is and the second moves."; return false; }
+        first = picks[0]; second = picks[1]; return true;
+    };
+    if (type == "parallel" || type == "perpendicular" || type == "collinear" || type == "equalLength") return pickTwo("lines");
+    if (type == "equalRadius" || type == "concentric") return pickTwo("circles or arcs");
+    if (type == "tangent") return pickTwo("curves (line, circle, arc or spline end)");
+    if (type == "angle")
+    {
+        if (picks.isEmpty()) { problem = "Pick a line (angle to the horizontal), two lines (angle from the first to the second) or an arc (its sweep)."; return false; }
+        first = picks[0]; if (picks.size() > 1) second = picks[1];
+        if (form == nullptr || !form->numberValid("relAngle")) { problem = "The angle must be a number in degrees."; return false; }
+        value = form->number("relAngle"); return true;
+    }
+    // Relations that name points: vertices picked on the canvas, then point entities, circle/ellipse centres and arc centres.
+    juce::StringArray points;
+    for (const auto& ref : sketchVertexRefs) points.add(ref);
+    for (const auto& id : picks)
+    {
+        const auto t = typeOf(id);
+        if (t == "point" || t == "circle" || t == "ellipse") points.add(id);
+        else if (t == "arc" && type == "symmetric") points.add(id + ":c1");
+    }
+    const auto ownerOf = [](const juce::String& token) { return token.upToFirstOccurrenceOf(":", false, false); };
+    if (type == "midpoint" || type == "pointOn")
+    {
+        if (points.isEmpty()) { problem = "Pick a point (Shift-click a vertex, or pick a sketch point or circle) and then the " + juce::String(type == "midpoint" ? "line" : "line or curve") + " it relates to."; return false; }
+        first = points[0];
+        for (const auto& id : picks)
+        {
+            if (id == ownerOf(first)) continue;
+            const auto t = typeOf(id);
+            if (type == "midpoint" ? t == "line" : (t == "line" || t == "circle" || t == "arc" || t == "ellipse" || t == "bezier" || t == "spline")) { second = id; break; }
+        }
+        if (second.isEmpty()) { problem = type == "midpoint" ? "Also pick the line whose midpoint it is (Shift-click it)." : "Also pick the line or curve it lies on (Shift-click it)."; return false; }
+        return true;
+    }
+    if (type == "symmetric")
+    {
+        if (points.size() < 2) { problem = "Pick two points (Shift-click vertices, or pick sketch points or circle centres), then choose the mirror line below or pick a line."; return false; }
+        first = points[0]; second = points[1];
+        const int axis = form != nullptr ? form->choice("symAxis") : 0;
+        if (axis == 1) third = "axis:x";
+        else if (axis == 2) third = "axis:y";
+        else
+        {
+            for (const auto& id : picks) if (typeOf(id) == "line" && id != ownerOf(first) && id != ownerOf(second)) { third = id; break; }
+            if (third.isEmpty()) { problem = "Pick the mirror line (Shift-click it), or choose Horizontal axis or Vertical axis."; return false; }
+        }
+        return true;
+    }
+    problem = "Unknown constraint: " + type; return false;
+}
+
+void CadWorkspacePanel::addGeometricConstraint(const juce::String& type)
+{
+    juce::String first, second, third, problem, id, e; double value = 0.0;
+    if (!constraintTokens(type, first, second, third, value, problem)) { showError(problem); return; }
+    if (!service->addSketchConstraint(editingSketchId, type, first, second, value, id, e, third)) { showError(e); return; }
+    sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchVertexRef.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    sketchCanvas->setSelectedPoint({}); sketchCanvas->setSelection({}, {});
+    task = Task::sketchEdit;
+    sketchConstraintId = id;
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    juce::var status; juce::String ignored; service->sketchSolveStatus(editingSketchId, status, ignored);
+    setMessage(constraintTitle(type) + " added. " + status["summary"].toString(), 0);
+}
+
+void CadWorkspacePanel::selectSketchConstraint(const juce::String& id)
+{
+    // One thing is selected at a time: choosing a constraint releases the geometry, so Delete removes the constraint and never the geometry.
+    sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchVertexRef.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    sketchCanvas->setSelectedPoint({}); sketchCanvas->setSelection({}, {});
+    task = Task::sketchEdit;
+    sketchConstraintId = id;
+    rebuildTaskPanel(true); sketchCanvas->repaint();
+    juce::var list; juce::String err;
+    if (service->document().sketchConstraintList(editingSketchId, list, err))
+        if (auto* items = list["constraints"].getArray())
+            for (const auto& c : *items) if (c["id"].toString() == id) { setMessage(c["description"].toString() + (c["state"].toString() == "ok" ? juce::String() : ": " + c["state"].toString()) + ". Delete removes it.", c["state"].toString() == "ok" ? 0 : 1); break; }
+}
+
+bool CadWorkspacePanel::deleteSelectedConstraint()
+{
+    if (sketchConstraintId.isEmpty()) return false;
+    juce::String e; const auto id = sketchConstraintId;
+    if (!service->deleteSketchConstraint(editingSketchId, id, e)) { showError(e); return true; }
+    sketchConstraintId.clear();
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    setMessage("Constraint " + id + " deleted. Ctrl+Z restores it.", 0);
+    return true;
+}
+
+void CadWorkspacePanel::addGeometricConstraintSection()
+{
+    if (form == nullptr || editingSketchId.isEmpty()) return;
+    juce::var list; juce::String err;
+    if (!service->document().sketchConstraintList(editingSketchId, list, err)) return;
+    const auto status = list["status"]; const auto state = status["state"].toString();
+    form->addHeader("Geometric constraints");
+    {
+        juce::String text = state == "fullyConstrained" ? "Fully constrained." : state == "underConstrained" ? "Under-constrained: " + status["summary"].toString()
+                          : state == "redundant" ? "Redundant: " + status["summary"].toString() : "Conflicting: " + status["summary"].toString();
+        if (state == "underConstrained")
+            if (auto* freeList = status["freeEntities"].getArray())
+            {
+                juce::StringArray names; for (const auto& v : *freeList) if (names.size() < 4) names.add(friendlyEntity(v.toString()));
+                if (!names.isEmpty()) text << " Free: " << names.joinIntoString(", ") << (freeList->size() > names.size() ? ", ..." : "") << ".";
+            }
+        form->addNote("constraintState", text, 3);
+    }
+    form->addNumber("relAngle", "Angle value", measuredRelationAngle(), "deg", "Value used by the Angle button; it starts at the angle the picked geometry has now.", 3);
+    form->addChoice("symAxis", "Symmetric about", { "Picked line", "Horizontal axis", "Vertical axis" }, 0, "The mirror for the Symmetric button: a line you picked, or the sketch's own horizontal or vertical axis.");
+    struct Relation { const char* type; const char* label; const char* tip; };
+    static const Relation relations[] = {
+        { "parallel", "Parallel", "Pick two lines (click one, Shift-click the other). The second turns parallel to the first." },
+        { "perpendicular", "Perpendicular", "Pick two lines. The second turns square to the first." },
+        { "collinear", "Collinear", "Pick two lines. The second lies on the first's line." },
+        { "tangent", "Tangent", "Pick a line, circle, arc or spline end and another curve (arc/circle pairs, line and circle/arc, spline end and line/circle/arc/spline end). The first stays where it is." },
+        { "concentric", "Concentric", "Pick two circles or arcs. The second moves onto the first's centre." },
+        { "equalLength", "Equal length", "Pick two lines. The second takes the first's length." },
+        { "equalRadius", "Equal radius", "Pick two circles or arcs. The second takes the first's radius." },
+        { "midpoint", "Midpoint", "Shift-click a vertex (or pick a point or circle centre), then Shift-click a line. The point moves to the line's midpoint." },
+        { "symmetric", "Symmetric", "Pick two points (Shift-click vertices, or pick sketch points or circle centres) and a mirror line, or choose the horizontal or vertical axis below." },
+        { "angle", "Angle", "Pick a line (angle to the horizontal), two lines (angle from the first to the second) or an arc (its sweep); set the value above." },
+        { "pointOn", "Point on", "Shift-click a vertex (or pick a point or circle centre), then Shift-click a line, circle, arc, ellipse or Bezier. The point moves onto it." } };
+    for (const auto& r : relations)
+        form->addButton(juce::String("relation_") + r.type, r.label, [this, type = juce::String(r.type)] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), type] { if (safe != nullptr) safe->addGeometricConstraint(type); }); }, r.tip);
+
+    const auto* items = list["constraints"].getArray();
+    if (items == nullptr || items->isEmpty()) { form->addNote({}, "No constraints yet. Pick geometry, then choose a relation.", 2); return; }
+    form->addHeader("Constraints (" + juce::String(items->size()) + ")");
+    const juce::var* selected = nullptr;
+    for (const auto& c : *items)
+    {
+        const auto id = c["id"].toString(), type = c["type"].toString(), cstate = c["state"].toString();
+        if (type == "coincident") continue;   // joints are shown by the geometry; they are removed with it
+        juce::String label = constraintTitle(type) + ": " + friendlyEntity(c["first"].toString().upToFirstOccurrenceOf(":", false, false));
+        if (c["second"].toString().isNotEmpty()) label << " / " << friendlyEntity(c["second"].toString().upToFirstOccurrenceOf(":", false, false));
+        const bool active = id == sketchConstraintId; if (active) selected = &c;
+        form->addSlot("constraint_" + id, label, cstate == "ok" ? juce::String("OK") : cstate == "redundant" ? juce::String("Redundant") : juce::String("Conflict"),
+                      cstate == "conflict" ? juce::Colour(0xffe5605a) : cstate == "redundant" ? juce::Colour(0xffe9ad62) : targetColour, active,
+                      [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->selectSketchConstraint(id); }); },
+                      c["description"].toString() + ". Click to select; its geometry is highlighted.");
+    }
+    if (selected == nullptr) return;
+    const auto id = (*selected)["id"].toString(), type = (*selected)["type"].toString(), cstate = (*selected)["state"].toString();
+    form->addHeader("Selected constraint");
+    juce::String info = (*selected)["description"].toString() + ".";
+    for (const auto* key : { "conflicts", "redundant" })
+        if (auto* diagnostics = status[key].getArray())
+            for (const auto& d : *diagnostics) if (auto* ids = d["constraints"].getArray()) for (const auto& v : *ids) if (v.toString() == id) info << " " << d["message"].toString();
+    form->addNote("constraintInfo", info, 5);
+    const bool dimensional = type == "length" || type == "distance" || type == "radius" || type == "diameter", angle = type == "angle";
+    if (dimensional || angle)
+    {
+        form->addNumber("constraintEdit", angle ? "Angle" : "Value", (double) (*selected)["value"], angle ? "deg" : "mm", "New value; the geometry is re-solved around the reference geometry.", 4);
+        form->addButton("constraintApply", "Apply value", [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id]
+        {
+            if (safe == nullptr || safe->form == nullptr) return;
+            juce::String e; if (!safe->form->numberValid("constraintEdit")) { safe->showError("The value must be a number."); return; }
+            if (!safe->service->setSketchConstraintValue(safe->editingSketchId, id, safe->form->number("constraintEdit"), e)) { safe->showError(e); return; }
+            safe->refreshFromDocument(true); safe->rebuildTaskPanel(true); safe->sketchCanvas->repaint(); safe->setMessage("Constraint value changed.", 0);
+        }); }, "Change the constraint's value (one undo step). A value the other constraints cannot satisfy is refused and nothing changes.");
+    }
+    form->addButton("constraintDelete", "Delete constraint", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->deleteSelectedConstraint(); }); }, "Remove this constraint (Delete key); Ctrl+Z restores it.");
 }
 
 void CadWorkspacePanel::sketchGeometryAdded(const juce::String& what,const juce::String& entityOrGroup)
