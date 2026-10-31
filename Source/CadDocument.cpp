@@ -4,6 +4,7 @@
 #include <cstring>
 #include "CadDocument.h"
 #include "CadSketchSolver.h"
+#include "CadSketchGeometry.h"
 
 #include <atomic>
 
@@ -463,7 +464,7 @@ bool CadDocument::deleteSketchEntities(const juce::String& sketchId, const juce:
     },error);
 }
 
-bool CadDocument::setSketchEntityDimension(const juce::String& sketchId,const juce::String& entityId,double value,juce::String& error) { return mutate([&](juce::String& e){auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}if(value<=0||!std::isfinite(value)){e="Sketch dimension must be finite and greater than zero.";return false;}for(auto& entity:sketch->entities)if(entity.id==entityId){if(entity.mirrorOwner.isNotEmpty()){e="Linked mirror geometry is driven by its source. Edit the source or delete the relationship.";return false;}if(entity.type=="circle"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}bool found=false;for(auto& c:sketch->constraints)if((c.type=="distance"||c.type=="length"||c.type=="radius"||c.type=="diameter")&&c.firstEntity==entityId){c.value=value;found=true;}if(entity.type=="circle"){if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="radius";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}}else if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="distance";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}return solveSketch(*sketch,e);}e="Unknown sketch entity id: "+entityId;return false;},error); }
+bool CadDocument::setSketchEntityDimension(const juce::String& sketchId,const juce::String& entityId,double value,juce::String& error) { return mutate([&](juce::String& e){auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}if(value<=0||!std::isfinite(value)){e="Sketch dimension must be finite and greater than zero.";return false;}for(auto& entity:sketch->entities)if(entity.id==entityId){if(entity.mirrorOwner.isNotEmpty()){e="Linked mirror geometry is driven by its source. Edit the source or delete the relationship.";return false;}if(entity.type=="bezier"||entity.type=="spline"||entity.type=="point"){e="A "+entity.type+" has no single dimension; move its points instead.";return false;}if(entity.type=="circle"||entity.type=="arc"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}bool found=false;for(auto& c:sketch->constraints)if((c.type=="distance"||c.type=="length"||c.type=="radius"||c.type=="diameter")&&c.firstEntity==entityId){c.value=value;found=true;}if(entity.type=="circle"||entity.type=="arc"){if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="radius";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}}else if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="distance";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}return solveSketch(*sketch,e);}e="Unknown sketch entity id: "+entityId;return false;},error); }
 bool CadDocument::setSketchEntityPosition(const juce::String& sketchId,const juce::String& entityId,double px,double py,juce::String& error)
 {
     return editSketchEntity(sketchId,entityId,true,px,py,false,0,error);
@@ -484,7 +485,7 @@ bool splitPointRef(const juce::String& ref, juce::String& entity, juce::String& 
 }
 double& pointX(CadSketchEntity& e, const juce::String& which) { return which == "p1" ? e.x1 : which == "p2" ? e.x2 : which == "c1" ? e.cx1 : e.cx2; }
 double& pointY(CadSketchEntity& e, const juce::String& which) { return which == "p1" ? e.y1 : which == "p2" ? e.y2 : which == "c1" ? e.cy1 : e.cy2; }
-bool isSegment(const CadSketchEntity& e) { return e.type == "line" || e.type == "bezier"; }
+bool isSegment(const CadSketchEntity& e) { return e.type == "line" || e.type == "bezier" || e.type == "arc" || e.type == "spline"; }
 
 // Every endpoint joined to `start` ("id:p1|p2"): coincident constraints in either direction, transitively, plus
 // endpoints at exactly the same position (the profile builder joins those too).
@@ -542,16 +543,18 @@ bool CadDocument::editSketchEntity(const juce::String& sketchId,const juce::Stri
                 entity->x1=px;entity->y1=py;
                 if(entity->type!="circle"&&entity->type!="ellipse"){entity->x2+=dx;entity->y2+=dy;}
                 if(entity->type=="bezier"){entity->cx1+=dx;entity->cy1+=dy;entity->cx2+=dx;entity->cy2+=dy;}
+                if(entity->type=="arc"){entity->cx1+=dx;entity->cy1+=dy;}
+                if(entity->type=="spline")for(size_t k=0;k+1<entity->fit.size();k+=2){entity->fit[k]+=dx;entity->fit[k+1]+=dy;}
             }
         }
         if (resize)
         {
             if (value <= 0 || !std::isfinite(value)) { e = "Sketch dimension must be finite and greater than zero."; return false; }
-            if (entity->type == "bezier") { e = "A curve has no single dimension; move its points or handles instead."; return false; }
-            if(entity->type=="circle"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}
+            if (entity->type == "bezier" || entity->type == "spline" || entity->type == "point") { e = "A " + entity->type + " has no single dimension; move its points instead."; return false; }
+            if(entity->type=="circle"||entity->type=="arc"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}
             bool found = false;
             for (auto& c : sketch->constraints) if ((c.type == "distance" || c.type == "length" || c.type == "radius" || c.type == "diameter") && c.firstEntity == entityId) { c.value = value; found = true; }
-            if (!found) { CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = entity->type == "circle" ? "radius" : "distance"; c.firstEntity = entityId; c.value = value; sketch->constraints.push_back(c); }
+            if (!found) { CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = entity->type == "circle" || entity->type == "arc" ? "radius" : "distance"; c.firstEntity = entityId; c.value = value; sketch->constraints.push_back(c); }
         }
         return solveSketch(*sketch, e);
     }, error);
@@ -638,7 +641,7 @@ bool CadDocument::moveSketchPoint(const juce::String& sketchId,const juce::Strin
         if(entity->mirrorOwner.isNotEmpty()){e="Linked mirror geometry is driven by its source.";return false;}
         if (which.startsWith("c"))
         {
-            if (entity->type != "bezier") { e = id + " has no control points; only curves do."; return false; }
+            if (entity->type != "bezier" && !(entity->type == "arc" && which == "c1")) { e = id + " has no control points; only curves do."; return false; }
             pointX(*entity, which) = x; pointY(*entity, which) = y;
             return solveSketch(*sketch, e);
         }
@@ -1585,7 +1588,7 @@ bool CadDocument::solveSketch(CadSketch& sketch,juce::String& error) const
         sketchsolver::Options options;
         if(sketchBaseline!=nullptr)for(const auto& before:*sketchBaseline)if(before.id==sketch.id){options.baseline=&before;break;}
         if(!sketchsolver::solve(sketch,options,error))return false;
-        sketch.schema=2;
+        if(sketch.schema<2)sketch.schema=2;
     }
     for (const auto& e : sketch.entities) if (e.type == "line" && std::hypot(e.x2 - e.x1, e.y2 - e.y1) < 1.0e-8) { error = "Sketch contains a zero-length line."; return false; }
     for (const auto& e : sketch.entities)
@@ -1613,83 +1616,7 @@ CadSketchFrame CadDocument::originPlaneFrame(const CadSketch& sketch)
     return f;
 }
 
-bool CadDocument::sketchProfiles(const CadSketch& sketch,const CadSketchFrame& frame,std::vector<TopoDS_Face>& faces,juce::String& error,std::vector<std::pair<TopoDS_Shape,juce::String>>* edgeEntities) const
-{
-    const auto point=[&](double u,double v){return frame.origin.Translated(gp_Vec(frame.u)*u+gp_Vec(frame.v)*v);};
-    const auto bezierCurve=[&](const CadSketchEntity& e){TColgp_Array1OfPnt poles(1,4);poles(1)=point(e.x1,e.y1);poles(2)=point(e.cx1,e.cy1);poles(3)=point(e.cx2,e.cy2);poles(4)=point(e.x2,e.y2);return Handle(Geom_Curve)(new Geom_BezierCurve(poles));};
-    // Profile edges are named by the sketch entity they come from, so extruded side faces get stable names.
-    const auto nameEdges=[&](const TopoDS_Face& face)
-    {
-        if(edgeEntities==nullptr)return;
-        for(TopExp_Explorer ex(face,TopAbs_EDGE);ex.More();ex.Next())
-        {
-            BRepAdaptor_Curve curve(TopoDS::Edge(ex.Current()));
-            const auto mid=curve.Value(0.5*(curve.FirstParameter()+curve.LastParameter()));
-            for(const auto& entity:sketch.entities)
-            {
-                if(entity.construction)continue;bool on=false;
-                if(entity.type=="circle"&&!entity.construction)on=std::abs(mid.Distance(point(entity.x1,entity.y1))-entity.radius)<1.0e-6;
-                else if(entity.type=="ellipse"&&!entity.construction){const gp_Vec delta(point(entity.x1,entity.y1),mid);const auto u=delta.Dot(gp_Vec(frame.u)),v=delta.Dot(gp_Vec(frame.v)),c=std::cos(entity.angle),sn=std::sin(entity.angle);on=std::abs(std::pow((u*c+v*sn)/entity.radius,2)+std::pow((-u*sn+v*c)/entity.radiusY,2)-1)<1e-6;}
-                else if(entity.type=="bezier"){GeomAPI_ProjectPointOnCurve projection(mid,bezierCurve(entity));on=projection.NbPoints()>0&&projection.LowerDistance()<1.0e-6;}
-                else{const auto a=point(entity.x1,entity.y1),b=point(entity.x2,entity.y2);const gp_Vec ab(a,b),am(a,mid);const auto t=juce::jlimit(0.0,1.0,ab.SquareMagnitude()>0?am.Dot(ab)/ab.SquareMagnitude():0.0);on=mid.Distance(a.Translated(ab*t))<1.0e-6;}
-                if(on){edgeEntities->push_back({ex.Current(),entity.id});break;}
-            }
-        }
-    };
-    // Lines and Bezier curves are chained end to end (positions within 1e-7 mm) into closed wires; circles are
-    // profiles on their own. A Bezier becomes a genuine OCCT Geom_BezierCurve edge.
-    const auto segment=[](const CadSketchEntity& e){return !e.construction&&(e.type=="line"||e.type=="bezier");};
-    std::vector<bool> used(sketch.entities.size(),false);
-    for(size_t i=0;i<sketch.entities.size();++i)
-    {
-        const auto& entity=sketch.entities[i];
-        if(entity.type=="ellipse"&&!entity.construction)
-        {
-            try {
-                auto a=entity.angle;auto major=entity.radius,minor=entity.radiusY;
-                if(minor>major){std::swap(major,minor);a+=juce::MathConstants<double>::halfPi;}
-                const gp_Dir direction(frame.u.X()*std::cos(a)+frame.v.X()*std::sin(a),frame.u.Y()*std::cos(a)+frame.v.Y()*std::sin(a),frame.u.Z()*std::cos(a)+frame.v.Z()*std::sin(a));
-                const gp_Elips ellipse(gp_Ax2(point(entity.x1,entity.y1),frame.normal,direction),major,minor);
-                const auto wire=BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(ellipse).Edge()).Wire();faces.push_back(BRepBuilderAPI_MakeFace(wire).Face());nameEdges(faces.back());
-            }catch(const Standard_Failure&){error="Unable to build ellipse profile.";return false;}
-            continue;
-        }
-        if(entity.type=="circle"&&!entity.construction)
-        {
-            try{const gp_Circ circle(gp_Ax2(point(entity.x1,entity.y1),frame.normal,frame.u),entity.radius);const auto edge=BRepBuilderAPI_MakeEdge(circle).Edge();const auto wire=BRepBuilderAPI_MakeWire(edge).Wire();faces.push_back(BRepBuilderAPI_MakeFace(wire).Face());nameEdges(faces.back());}
-            catch(const Standard_Failure&){error="Unable to build circle profile.";return false;}
-            continue;
-        }
-        if(!segment(entity)||used[i])continue;
-        std::vector<size_t> loop;loop.push_back(i);used[i]=true;
-        double startX=entity.x1,startY=entity.y1,currentX=entity.x2,currentY=entity.y2;
-        for(size_t count=1;count<=sketch.entities.size();++count)
-        {
-            if(std::hypot(currentX-startX,currentY-startY)<1.0e-7)break;
-            size_t next=sketch.entities.size();bool reverse=false;
-            for(size_t j=0;j<sketch.entities.size();++j)if(!used[j]&&segment(sketch.entities[j])){const auto& candidate=sketch.entities[j];if(std::hypot(candidate.x1-currentX,candidate.y1-currentY)<1.0e-7){next=j;break;}if(std::hypot(candidate.x2-currentX,candidate.y2-currentY)<1.0e-7){next=j;reverse=true;break;}}
-            if(next==sketch.entities.size())break;
-            used[next]=true;loop.push_back(next);const auto& candidate=sketch.entities[next];currentX=reverse?candidate.x1:candidate.x2;currentY=reverse?candidate.y1:candidate.y2;
-        }
-        if(std::hypot(currentX-startX,currentY-startY)>=1.0e-7){error="Sketch line profile is open; connect all endpoints before creating a solid.";return false;}
-        try
-        {
-            BRepBuilderAPI_MakeWire wire;
-            for(const auto index:loop)
-            {
-                const auto& item=sketch.entities[index];
-                if(item.type=="bezier"){TColgp_Array1OfPnt poles(1,4);poles(1)=point(item.x1,item.y1);poles(2)=point(item.cx1,item.cy1);poles(3)=point(item.cx2,item.cy2);poles(4)=point(item.x2,item.y2);wire.Add(BRepBuilderAPI_MakeEdge(Handle(Geom_BezierCurve)(new Geom_BezierCurve(poles))).Edge());}
-                else wire.Add(BRepBuilderAPI_MakeEdge(point(item.x1,item.y1),point(item.x2,item.y2)).Edge());
-                if(!wire.IsDone()){error="Unable to join sketch segment "+item.id+" into the profile.";return false;}
-            }
-            BRepBuilderAPI_MakeFace face(wire.Wire(),Standard_True);
-            if(!face.IsDone()){error="The closed sketch profile could not be turned into a planar face (check for self-intersecting curves).";return false;}
-            faces.push_back(face.Face());nameEdges(faces.back());
-        }
-        catch(const Standard_Failure&){error="Unable to build closed sketch profile.";return false;}
-    }
-    return true;
-}
+// sketchProfiles: CadSketchProfiles.cpp
 
 TopoDS_Shape CadDocument::extrudeSketch(const CadSketch& sketch,const CadSketchFrame& frame,double depth,bool reverse,juce::String& error,CadFaceOrigins* origins,const juce::String& owner) const
 {
@@ -1782,6 +1709,7 @@ bool CadDocument::supportFace(const CadFeature& feature,const juce::String& toke
 // face without flipping or sliding the in-plane axes.
 bool CadDocument::resolveSketchFrame(const CadSketch& sketch,CadSketchFrame& frame,juce::String& error,juce::StringArray& active)
 {
+    if(sketch.plane=="CUSTOM"||sketch.plane=="REF")return resolvePlacedFrame(sketch,frame,error);
     if(!sketch.onFace()){frame=originPlaneFrame(sketch);return true;}
     const auto label=find(sketch.id)!=nullptr?find(sketch.id)->name:sketch.id;
     const auto* support=find(sketch.supportFeature);
@@ -1806,6 +1734,7 @@ bool CadDocument::resolveSketchFrame(const CadSketch& sketch,CadSketchFrame& fra
     const auto anchor=gp_Pnt(0,0,0).Transformed(trsf);
     const auto distance=gp_Vec(plane.Location(),anchor).Dot(gp_Vec(normal));
     frame.origin=anchor.Translated(gp_Vec(normal)*-distance);frame.normal=normal;frame.u=u;frame.v=normal.Crossed(u);
+    adjustFrame(frame,sketch.offset,sketch.planeSpin);
     return true;
 }
 
@@ -1819,7 +1748,10 @@ juce::String CadDocument::sketchSignature(const juce::String& sketchId,juce::Str
     const auto* s=findSketch(sketchId);
     if(s==nullptr)return "nosketch:"+sketchId;
     juce::String sig="S:"+s->id+"|"+s->plane+"|"+exact(s->offset)+"|"+s->supportFeature+"|"+s->supportFace;
-    for(const auto& e:s->entities){sig<<"|e:"<<e.id<<","<<e.type<<","<<e.groupId<<","<<(int)e.construction<<","<<exact(e.x1)<<","<<exact(e.y1)<<","<<exact(e.x2)<<","<<exact(e.y2)<<","<<exact(e.radius);if(e.type=="ellipse")sig<<",ellipse"<<exact(e.radiusY)<<","<<exact(e.angle);if(e.type=="bezier")sig<<",c"<<exact(e.cx1)<<","<<exact(e.cy1)<<","<<exact(e.cx2)<<","<<exact(e.cy2);}
+    if(s->plane=="CUSTOM"){sig<<"|frame";for(const auto v:s->frame)sig<<","<<exact(v);}
+    if(s->plane=="REF"){sig<<"|ref:"<<s->planeReference;if(const auto ref=resolveConstruction(s->planeReference);ref.ok)sig<<","<<exact(ref.world.x)<<","<<exact(ref.world.y)<<","<<exact(ref.world.z)<<","<<exact(ref.world.qw)<<","<<exact(ref.world.qx)<<","<<exact(ref.world.qy)<<","<<exact(ref.world.qz);else sig<<",broken";}
+    if(s->planeSpin!=0.0)sig<<"|spin"<<exact(s->planeSpin);
+    for(const auto& e:s->entities){sig<<"|e:"<<e.id<<","<<e.type<<","<<e.groupId<<","<<(int)e.construction<<","<<exact(e.x1)<<","<<exact(e.y1)<<","<<exact(e.x2)<<","<<exact(e.y2)<<","<<exact(e.radius);if(e.type=="ellipse")sig<<",ellipse"<<exact(e.radiusY)<<","<<exact(e.angle);if(e.type=="bezier")sig<<",c"<<exact(e.cx1)<<","<<exact(e.cy1)<<","<<exact(e.cx2)<<","<<exact(e.cy2);if(e.type=="arc")sig<<",a"<<exact(e.cx1)<<","<<exact(e.cy1);if(e.type=="spline")for(const auto v:e.fit)sig<<",f"<<exact(v);}
     for(const auto& c:s->constraints)sig<<"|c:"<<c.id<<","<<c.type<<","<<c.firstEntity<<","<<c.secondEntity<<","<<exact(c.value);
     if(s->onFace())sig<<"|support("<<geometrySignature(s->supportFeature,visiting)<<")";
     return sig;
@@ -2276,9 +2208,12 @@ std::shared_ptr<const CadRenderSnapshot> CadDocument::snapshot(bool includeHidde
                 const auto b = [&](double t, double p0, double p1, double p2, double p3) { const auto s = 1.0 - t; return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3; };
                 for (int k = 0; k < 32; ++k) { const auto t0 = k / 32.0, t1 = (k + 1) / 32.0; segment(at(b(t0, entity.x1, entity.cx1, entity.cx2, entity.x2), b(t0, entity.y1, entity.cy1, entity.cy2, entity.y2)), at(b(t1, entity.x1, entity.cx1, entity.cx2, entity.x2), b(t1, entity.y1, entity.cy1, entity.cy2, entity.y2))); }
             }
+            else if (entity.type == "arc") { auto last = sketchgeom::arcPoint(entity, 0.0); for (int k = 1; k <= 32; ++k) { const auto next2 = sketchgeom::arcPoint(entity, k / 32.0); segment(at(last.first, last.second), at(next2.first, next2.second)); last = next2; } }
+            else if (entity.type == "spline") { juce::String ignored; TopoDS_Edge edge; if (sketchgeom::makeSegmentEdge(entity, fr, edge, ignored)) { BRepAdaptor_Curve curve(edge); gp_Pnt last = curve.Value(curve.FirstParameter()); for (int k = 1; k <= 48; ++k) { const auto here = curve.Value(curve.FirstParameter() + (curve.LastParameter() - curve.FirstParameter()) * k / 48.0); segment(last, here); last = here; } } }
+            else if (entity.type == "point") { const auto size = 0.8; segment(at(entity.x1 - size, entity.y1), at(entity.x1 + size, entity.y1)); segment(at(entity.x1, entity.y1 - size), at(entity.x1, entity.y1 + size)); }
             else segment(at(entity.x1, entity.y1), at(entity.x2, entity.y2));
         }
-        if (sketch->onFace())   // small U/V axis marks at the sketch origin
+        if (sketch->plane != "XY" && sketch->plane != "XZ" && sketch->plane != "YZ")   // small U/V axis marks at the sketch origin
         { const auto size = 6.0; segment(fr.origin, at(size, 0)); segment(fr.origin, at(0, size)); }
         if (!outline.points.empty()) next->sketchOutlines.push_back(std::move(outline));
     }
@@ -2288,8 +2223,8 @@ std::shared_ptr<const CadRenderSnapshot> CadDocument::snapshot(bool includeHidde
     return cachedSnapshot;
 }
 
-juce::String CadDocument::serializeSketches() const {juce::Array<juce::var> list;for(const auto& sketch:sketches){auto object=std::make_unique<juce::DynamicObject>();object->setProperty("id",sketch.id);object->setProperty("plane",sketch.plane);object->setProperty("offset",sketch.offset);object->setProperty("schema",sketch.schema);if(sketch.onFace()){object->setProperty("supportFeature",sketch.supportFeature);object->setProperty("supportFace",sketch.supportFace);}juce::Array<juce::var> entities;for(const auto& entity:sketch.entities){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",entity.id);value->setProperty("type",entity.type);value->setProperty("groupId",entity.groupId);value->setProperty("construction",entity.construction);value->setProperty("mirrorOwner",entity.mirrorOwner);value->setProperty("x1",entity.x1);value->setProperty("y1",entity.y1);value->setProperty("x2",entity.x2);value->setProperty("y2",entity.y2);value->setProperty("radius",entity.radius);if(entity.type=="ellipse"){value->setProperty("radiusY",entity.radiusY);value->setProperty("angle",entity.angle);}if(entity.type=="bezier"){value->setProperty("cx1",entity.cx1);value->setProperty("cy1",entity.cy1);value->setProperty("cx2",entity.cx2);value->setProperty("cy2",entity.cy2);}entities.add(juce::var(value.release()));}object->setProperty("entities",juce::var(entities));object->setProperty("symmetry",sketchSymmetryToJson(sketch));juce::Array<juce::var> constraints;for(const auto& constraint:sketch.constraints){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",constraint.id);value->setProperty("type",constraint.type);value->setProperty("firstEntity",constraint.firstEntity);value->setProperty("secondEntity",constraint.secondEntity);value->setProperty("value",constraint.value);constraints.add(juce::var(value.release()));}object->setProperty("constraints",juce::var(constraints));if(!sketch.references.isEmpty()){juce::Array<juce::var> refs;for(const auto& id:sketch.references)refs.add(id);object->setProperty("references",juce::var(refs));}list.add(juce::var(object.release()));}return juce::JSON::toString(juce::var(list),false,17);}
-bool CadDocument::deserializeSketches(const juce::String& json,juce::String& error) {const auto parsed=juce::JSON::parse(json);auto* list=parsed.getArray();if(!list){error="Stored sketch data is invalid.";return false;}std::vector<CadSketch> loaded;for(const auto& value:*list){auto* object=value.getDynamicObject();if(!object){error="Stored sketch entry is invalid.";return false;}CadSketch sketch;sketch.id=object->getProperty("id").toString();sketch.plane=object->getProperty("plane").toString();sketch.offset=number(object->getProperty("offset"),0);sketch.schema=object->hasProperty("schema")?(int)object->getProperty("schema"):1;if(sketch.schema>2){error="Sketch "+sketch.id+" was saved by a newer version of DjehutiCAD (sketch schema "+juce::String(sketch.schema)+").";return false;}sketch.supportFeature=object->getProperty("supportFeature").toString();sketch.supportFace=object->getProperty("supportFace").toString();if(sketch.onFace())sketch.plane="FACE";if(auto* entities=object->getProperty("entities").getArray())for(const auto& entityValue:*entities){auto* entityObject=entityValue.getDynamicObject();if(!entityObject)continue;CadSketchEntity entity;entity.id=entityObject->getProperty("id").toString();entity.type=entityObject->getProperty("type").toString();entity.groupId=entityObject->getProperty("groupId").toString();entity.construction=(bool)entityObject->getProperty("construction");entity.mirrorOwner=entityObject->getProperty("mirrorOwner").toString();entity.x1=number(entityObject->getProperty("x1"),0);entity.y1=number(entityObject->getProperty("y1"),0);entity.x2=number(entityObject->getProperty("x2"),0);entity.y2=number(entityObject->getProperty("y2"),0);entity.radius=number(entityObject->getProperty("radius"),1);entity.radiusY=number(entityObject->getProperty("radiusY"),entity.radius);entity.angle=number(entityObject->getProperty("angle"),0);entity.cx1=number(entityObject->getProperty("cx1"),0);entity.cy1=number(entityObject->getProperty("cy1"),0);entity.cx2=number(entityObject->getProperty("cx2"),0);entity.cy2=number(entityObject->getProperty("cy2"),0);sketch.entities.push_back(entity);}if(auto* constraints=object->getProperty("constraints").getArray())for(const auto& constraintValue:*constraints){auto* constraintObject=constraintValue.getDynamicObject();if(!constraintObject)continue;CadSketchConstraint constraint;constraint.id=constraintObject->getProperty("id").toString();constraint.type=constraintObject->getProperty("type").toString();constraint.firstEntity=constraintObject->getProperty("firstEntity").toString();constraint.secondEntity=constraintObject->getProperty("secondEntity").toString();constraint.value=number(constraintObject->getProperty("value"),0);sketch.constraints.push_back(constraint);}if(auto* refs=object->getProperty("references").getArray())for(const auto& ref:*refs)if(ref.toString().isNotEmpty())sketch.references.addIfNotAlreadyThere(ref.toString());if(!readSketchSymmetry(sketch,object->getProperty("symmetry"),error)||!updateSketchMirrors(sketch,error))return false;loaded.push_back(std::move(sketch));}sketches=std::move(loaded);return true;}
+juce::String CadDocument::serializeSketches() const {juce::Array<juce::var> list;for(const auto& sketch:sketches){auto object=std::make_unique<juce::DynamicObject>();object->setProperty("id",sketch.id);object->setProperty("plane",sketch.plane);object->setProperty("offset",sketch.offset);object->setProperty("schema",sketch.usesSchema3()?std::max(sketch.schema,3):sketch.schema);if(sketch.onFace()){object->setProperty("supportFeature",sketch.supportFeature);object->setProperty("supportFace",sketch.supportFace);}if(sketch.plane=="CUSTOM"){juce::Array<juce::var> f;for(const auto v:sketch.frame)f.add(v);object->setProperty("frame",juce::var(f));object->setProperty("alignedTo",sketch.alignedTo);}if(sketch.plane=="REF")object->setProperty("planeReference",sketch.planeReference);if(sketch.planeSpin!=0.0)object->setProperty("planeSpin",sketch.planeSpin);juce::Array<juce::var> entities;for(const auto& entity:sketch.entities){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",entity.id);value->setProperty("type",entity.type);value->setProperty("groupId",entity.groupId);value->setProperty("construction",entity.construction);value->setProperty("mirrorOwner",entity.mirrorOwner);value->setProperty("x1",entity.x1);value->setProperty("y1",entity.y1);value->setProperty("x2",entity.x2);value->setProperty("y2",entity.y2);value->setProperty("radius",entity.radius);if(entity.type=="ellipse"){value->setProperty("radiusY",entity.radiusY);value->setProperty("angle",entity.angle);}if(entity.type=="bezier"){value->setProperty("cx1",entity.cx1);value->setProperty("cy1",entity.cy1);value->setProperty("cx2",entity.cx2);value->setProperty("cy2",entity.cy2);}if(entity.type=="arc"){value->setProperty("cx1",entity.cx1);value->setProperty("cy1",entity.cy1);}if(entity.type=="spline"){juce::Array<juce::var> f;for(const auto v:entity.fit)f.add(v);value->setProperty("fit",juce::var(f));}entities.add(juce::var(value.release()));}object->setProperty("entities",juce::var(entities));object->setProperty("symmetry",sketchSymmetryToJson(sketch));juce::Array<juce::var> constraints;for(const auto& constraint:sketch.constraints){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",constraint.id);value->setProperty("type",constraint.type);value->setProperty("firstEntity",constraint.firstEntity);value->setProperty("secondEntity",constraint.secondEntity);value->setProperty("value",constraint.value);constraints.add(juce::var(value.release()));}object->setProperty("constraints",juce::var(constraints));if(!sketch.references.isEmpty()){juce::Array<juce::var> refs;for(const auto& id:sketch.references)refs.add(id);object->setProperty("references",juce::var(refs));}list.add(juce::var(object.release()));}return juce::JSON::toString(juce::var(list),false,17);}
+bool CadDocument::deserializeSketches(const juce::String& json,juce::String& error) {const auto parsed=juce::JSON::parse(json);auto* list=parsed.getArray();if(!list){error="Stored sketch data is invalid.";return false;}std::vector<CadSketch> loaded;for(const auto& value:*list){auto* object=value.getDynamicObject();if(!object){error="Stored sketch entry is invalid.";return false;}CadSketch sketch;sketch.id=object->getProperty("id").toString();sketch.plane=object->getProperty("plane").toString();sketch.offset=number(object->getProperty("offset"),0);sketch.schema=object->hasProperty("schema")?(int)object->getProperty("schema"):1;if(sketch.schema>3){error="Sketch "+sketch.id+" was saved by a newer version of DjehutiCAD (sketch schema "+juce::String(sketch.schema)+").";return false;}sketch.supportFeature=object->getProperty("supportFeature").toString();sketch.supportFace=object->getProperty("supportFace").toString();if(sketch.onFace())sketch.plane="FACE";sketch.planeSpin=number(object->getProperty("planeSpin"),0);sketch.planeReference=object->getProperty("planeReference").toString();sketch.alignedTo=object->getProperty("alignedTo").toString();if(auto* f=object->getProperty("frame").getArray())if(f->size()==9)for(int k=0;k<9;++k)sketch.frame[(size_t)k]=number((*f)[k],0);if(sketch.plane=="CUSTOM"){const gp_Vec u(sketch.frame[3],sketch.frame[4],sketch.frame[5]),n(sketch.frame[6],sketch.frame[7],sketch.frame[8]);if(u.Magnitude()<1e-9||n.Magnitude()<1e-9||std::abs(u.Normalized().Dot(n.Normalized()))>1e-6){error="Sketch "+sketch.id+" has an invalid stored plane frame.";return false;}}if(auto* entities=object->getProperty("entities").getArray())for(const auto& entityValue:*entities){auto* entityObject=entityValue.getDynamicObject();if(!entityObject)continue;CadSketchEntity entity;entity.id=entityObject->getProperty("id").toString();entity.type=entityObject->getProperty("type").toString();entity.groupId=entityObject->getProperty("groupId").toString();entity.construction=(bool)entityObject->getProperty("construction");entity.mirrorOwner=entityObject->getProperty("mirrorOwner").toString();entity.x1=number(entityObject->getProperty("x1"),0);entity.y1=number(entityObject->getProperty("y1"),0);entity.x2=number(entityObject->getProperty("x2"),0);entity.y2=number(entityObject->getProperty("y2"),0);entity.radius=number(entityObject->getProperty("radius"),1);entity.radiusY=number(entityObject->getProperty("radiusY"),entity.radius);entity.angle=number(entityObject->getProperty("angle"),0);entity.cx1=number(entityObject->getProperty("cx1"),0);entity.cy1=number(entityObject->getProperty("cy1"),0);entity.cx2=number(entityObject->getProperty("cx2"),0);entity.cy2=number(entityObject->getProperty("cy2"),0);if(auto* f=entityObject->getProperty("fit").getArray())for(const auto& v:*f)entity.fit.push_back(number(v,0));sketch.entities.push_back(entity);}if(auto* constraints=object->getProperty("constraints").getArray())for(const auto& constraintValue:*constraints){auto* constraintObject=constraintValue.getDynamicObject();if(!constraintObject)continue;CadSketchConstraint constraint;constraint.id=constraintObject->getProperty("id").toString();constraint.type=constraintObject->getProperty("type").toString();constraint.firstEntity=constraintObject->getProperty("firstEntity").toString();constraint.secondEntity=constraintObject->getProperty("secondEntity").toString();constraint.value=number(constraintObject->getProperty("value"),0);sketch.constraints.push_back(constraint);}if(auto* refs=object->getProperty("references").getArray())for(const auto& ref:*refs)if(ref.toString().isNotEmpty())sketch.references.addIfNotAlreadyThere(ref.toString());if(!readSketchSymmetry(sketch,object->getProperty("symmetry"),error)||!updateSketchMirrors(sketch,error))return false;loaded.push_back(std::move(sketch));}sketches=std::move(loaded);return true;}
 
 bool CadDocument::syncOCAFFromItems(juce::String& error) { if(ocafDocument.IsNull()){error="OCAF document is not initialized.";return false;}const auto root=ocafDocument->Main();writeInteger(root.FindChild(kMetaTag,true),1,nextNumber);const auto features=root.FindChild(kFeatureContainerTag,true);for(TDF_ChildIterator it(features);it.More();it.Next()){const auto label=it.Value();if(readInteger(label,1,0)!=0){const auto oldId=readString(label,2);bool stillPresent=false;for(const auto& f:items)if(f.id==oldId){stillPresent=true;break;}if(!stillPresent)recordDeleted(label);}writeInteger(label,1,0);}for(const auto& f:items){if(f.shape.IsNull()&&f.type!="sketch"){error="Cannot record a null shape for feature: "+f.id;return false;}const auto label=features.FindChild(kFeatureTagBase+featureNumber(f.id),true);writeInteger(label,1,1);writeString(label,2,f.id);writeString(label,3,f.name);writeString(label,4,f.type);writeString(label,5,f.firstOperand);writeString(label,6,f.secondOperand);writeString(label,7,f.sketchId);writeString(label,8,f.targetFeatureId);writeReal(label,10,f.width);writeReal(label,11,f.depth);writeReal(label,12,f.height);writeReal(label,13,f.radius);writeReal(label,14,f.x);writeReal(label,15,f.y);writeReal(label,16,f.z);writeReal(label,17,f.rx);writeReal(label,18,f.ry);writeReal(label,19,f.rz);writeInteger(label,20,f.visible?1:0);writeInteger(label,21,f.reverse?1:0);writeInteger(label,22,f.throughAll?1:0);writeString(label,23,f.edges.joinIntoString("\n"));if(f.type=="revolve")writeString(label,24,juce::JSON::toString(revolveParametersToJson(f.revolve),false,17));writeInteger(label,25,f.lathe?1:0);if(f.type=="hole")writeString(label,26,juce::JSON::toString(holeParametersToJson(f.hole),false,17));if(isReplicationType(f.type))writeString(label,27,juce::JSON::toString(f.replication,false,17));if(isModelingType(f.type))writeString(label,28,juce::JSON::toString(f.modeling,false,17));recordGeneratedOrModified(label,f.shape);}for(const auto& entry:operationHistory){for(TDF_ChildIterator it(features);it.More();it.Next())if(readString(it.Value(),2)==entry.featureId){recordOperationHistory(it.Value(),entry);break;}}const auto refs=root.FindChild(kReferenceContainerTag,true);for(TDF_ChildIterator it(refs);it.More();it.Next())writeInteger(it.Value(),1,0);for(size_t i=0;i<references.size();++i){const auto label=refs.FindChild((int)i+1,true);writeInteger(label,1,1);writeString(label,2,references[i].ownerFeatureId);writeString(label,3,references[i].topologyKind);writeString(label,4,references[i].semanticRole);const auto* owner=find(references[i].ownerFeatureId);if(owner==nullptr)continue;if(references[i].topologyKind=="edge"&&references[i].semanticRole=="box-bottom-x-edge"){TopoDS_Shape edge;if(!representativeBoxEdge(*owner,edge)){error="The supported persistent reference could not be mapped to current document geometry.";return false;}recordGeneratedOrModifiedAt(label.FindChild(kReferenceShapeTag,true).FindChild(kShapeTag,true),edge);}}
     // Face supports of sketches: one label per sketch holds the support feature, the face token and the current

@@ -155,6 +155,10 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadSketchEditing.cpp
     Source/CadSketchSolver.cpp
     Source/CadSketchSolverChecks.cpp
+    Source/CadSketchShapes.cpp
+    Source/CadSketchProfiles.cpp
+    Source/CadSketchPlanes.cpp
+    Source/CadSketchOrder2Checks.cpp
     Source/CadExport.h
     Source/CadExport.cpp
     Source/CadExportMesh.h

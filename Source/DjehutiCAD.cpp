@@ -78,6 +78,16 @@ std::string DjehutiCAD::runFaceCommand(const juce::Component::SafePointer<Djehut
         bool ok = false;
         if (name == "cad_list_faces") { ok = safe->cadService->listFacesJson(feature, value, error); if (ok) reply->setProperty("faces", juce::JSON::parse(value)); }
         else if (name == "cad_sketch_status") { juce::var status; ok = safe->cadService->sketchSolveStatus(parsed.getProperty("sketch", "").toString(), status, error); if (ok) reply->setProperty("status", status); }
+        else if (name == "cad_sketch_plane")
+        {
+            const auto action = parsed.getProperty("action", "").toString();
+            auto spec = parsed; if (spec.getDynamicObject() != nullptr) { spec.getDynamicObject()->removeProperty("action"); spec.getDynamicObject()->removeProperty("sketch"); }
+            const auto sketch = parsed.getProperty("sketch", "").toString();
+            if (action == "create") { ok = safe->cadService->createSketchPlane(spec, value, error); if (ok) { reply->setProperty("id", value); reply->setProperty("plane", safe->cadService->sketchPlaneInfo(value)); } }
+            else if (action == "set") { ok = safe->cadService->setSketchPlane(sketch, spec, error); if (ok) reply->setProperty("plane", safe->cadService->sketchPlaneInfo(sketch)); }
+            else if (action == "info") { const auto info = safe->cadService->sketchPlaneInfo(sketch); ok = (bool) info["ok"]; if (ok) reply->setProperty("plane", info); else error = info["error"].toString(); }
+            else error = "action is create, set or info.";
+        }
         else { ok = safe->cadService->createFaceSketch(feature, parsed.getProperty("face", "").toString(), value, error); if (ok) reply->setProperty("id", value); }
         reply->setProperty("ok", ok);
         if (!ok) reply->setProperty("error", error);
@@ -201,7 +211,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
         if (name == "cad_export") return runExportCommand(safeThis, arguments);
         if (name == "cad_layout") { if (safeThis->layoutWorkspace == nullptr) return std::string(R"({"ok":false,"error":"Manufacturing Layout is not available."})"); return juce::JSON::toString(safeThis->layoutWorkspace->command(parsedArgs), false, 17).toStdString(); }
         if (name == "cad_mesh") return juce::JSON::toString(safeThis->cadService->meshCommand(parsedArgs), false, 17).toStdString();
-        if (name == "cad_list_faces" || name == "cad_create_face_sketch" || name == "cad_sketch_status") return runFaceCommand(safeThis, name, arguments);
+        if (name == "cad_list_faces" || name == "cad_create_face_sketch" || name == "cad_sketch_status" || name == "cad_sketch_plane") return runFaceCommand(safeThis, name, arguments);
         if (name == "cad_component" || name == "cad_fixture" || name == "cad_catalog" || name == "cad_stock" || name.rfind("cad_material_", 0) == 0 || name.rfind("cad_analysis_", 0) == 0) return runEngineeringCommand(safeThis, name, arguments);
         if (const auto ik = ikCommandForTool(name); ik.isNotEmpty()) return runIkCommand(safeThis, ik, arguments);
         if (name == "cad_motion_status")
@@ -225,6 +235,28 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
                 else if (name == "cad_sketch_line") ok = safeThis->cadService->addSketchLine(parsed.getProperty("sketch", "").toString(), number("x1"), number("y1"), number("x2"), number("y2"), id, error);
                 else if (name == "cad_sketch_rectangle") ok = safeThis->cadService->addSketchRectangle(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), number("width"), number("height"), id, error);
                 else if(name=="cad_sketch_edit") {juce::StringArray selected,result;if(const auto* list=parsed["entities"].getArray())for(const auto& value:*list)selected.add(value.toString());ok=safeThis->cadService->document().editSketchGeometry(parsed["sketch"].toString(),selected,parsed["operation"].toString(),parsed.getProperty("parameters",juce::var(new juce::DynamicObject())),result,error);id=result.joinIntoString(",");}
+                else if (name == "cad_sketch_point") ok = safeThis->cadService->addSketchPoint(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), id, error);
+                else if (name == "cad_sketch_arc")
+                {
+                    const auto sketchId = parsed.getProperty("sketch", "").toString();
+                    if (parsed.hasProperty("xm")) ok = safeThis->cadService->document().addSketchArcThrough(sketchId, number("x1"), number("y1"), number("xm"), number("ym"), number("x2"), number("y2"), id, error, parsed.getProperty("startConnection", "").toString(), parsed.getProperty("endConnection", "").toString());
+                    else if (parsed.hasProperty("cx")) ok = safeThis->cadService->document().addSketchArc(sketchId, number("cx"), number("cy"), number("x1"), number("y1"), number("x2"), number("y2"), id, error, parsed.getProperty("startConnection", "").toString(), parsed.getProperty("endConnection", "").toString());
+                    else { ok = false; error = "An arc needs its centre (cx, cy) or a point on it (xm, ym)."; }
+                }
+                else if (name == "cad_sketch_polygon") ok = safeThis->cadService->addSketchPolygon(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), (int) number("sides"), number("radius"), number("rotation"), id, error);
+                else if (name == "cad_sketch_slot") ok = safeThis->cadService->addSketchSlot(parsed.getProperty("sketch", "").toString(), number("x1"), number("y1"), number("x2"), number("y2"), number("width"), id, error);
+                else if (name == "cad_sketch_spline")
+                {
+                    const auto sketchId = parsed.getProperty("sketch", "").toString();
+                    if (parsed.hasProperty("spline")) ok = safeThis->cadService->moveSketchSplinePoint(sketchId, parsed.getProperty("spline", "").toString(), (int) number("index"), number("x"), number("y"), error);
+                    else
+                    {
+                        std::vector<std::pair<double, double>> points; ok = true;
+                        if (const auto* list = parsed["points"].getArray()) for (const auto& p : *list) { if (p.getArray() == nullptr || p.size() != 2) { ok = false; error = "Each spline point is [x, y]."; break; } points.push_back({ (double) p[0], (double) p[1] }); }
+                        if (ok) ok = safeThis->cadService->document().addSketchSpline(sketchId, points, id, error, parsed.getProperty("startConnection", "").toString(), parsed.getProperty("endConnection", "").toString());
+                    }
+                }
+                else if (name == "cad_sketch_construction") { juce::StringArray ids; if (const auto* list = parsed["entities"].getArray()) for (const auto& v : *list) ids.add(v.toString()); ok = safeThis->cadService->setSketchConstruction(parsed.getProperty("sketch", "").toString(), ids, parsed.hasProperty("construction") ? (bool) parsed["construction"] : true, error); }
                 else if (name == "cad_sketch_circle") ok = safeThis->cadService->addSketchCircle(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), number("radius"), id, error);
                 else if (name == "cad_sketch_dimension") ok = safeThis->cadService->setSketchEntityDimension(parsed.getProperty("sketch", "").toString(), parsed.getProperty("entity", "").toString(), number("value"), error);
                 else if (name == "cad_sketch_position") ok = safeThis->cadService->setSketchEntityPosition(parsed.getProperty("sketch", "").toString(), parsed.getProperty("entity", "").toString(), number("x"), number("y"), error);

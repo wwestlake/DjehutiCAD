@@ -121,6 +121,8 @@ private:
     void syncLineProperties(bool polar);
     bool lineAnglesInRadians = false;
     bool lineClickAndDrag = false;
+    int polygonSides = 6;          // Polygon tool
+    double slotWidth = 10.0;       // Slot tool, mm
     void updateFloatingTools();
     void symmetryOperation(const juce::var&);
     bool pickingSymmetryCentre=false;

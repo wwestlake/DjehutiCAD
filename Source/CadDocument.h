@@ -121,6 +121,9 @@ struct CadSketchEntity
     double cx1 = 0.0, cy1 = 0.0, cx2 = 0.0, cy2 = 0.0;
     // Ellipse semiaxes and local rotation in radians; circles keep their original representation.
     double radiusY = 1.0, angle = 0.0;
+    // type "point": x1,y1. "arc": start x1,y1, end x2,y2, centre cx1,cy1, radius, counter-clockwise from start to end.
+    // "spline": fit-point spline through x1,y1, the interior points `fit` (x,y pairs) and x2,y2.
+    std::vector<double> fit;
 };
 
 struct CadSketchConstraint
@@ -142,9 +145,21 @@ struct CadSketch
     int schema = 2;
     juce::String id, plane = "XY";    // "XY", "XZ", "YZ", or "FACE" for a sketch attached to a model face
     double offset = 0.0;
+    // Planes beyond the three origin planes. "CUSTOM": the frame below, placed once (free, or aligned once to something;
+    // alignedTo says what, and the plane does not follow it). "REF": follows the construction plane/cs planeReference
+    // (associative). "FACE" and "REF" take offset (along the normal) and planeSpin (degrees about the normal).
+    std::array<double, 9> frame { 0, 0, 0, 1, 0, 0, 0, 0, 1 };   // CUSTOM: origin, +u, normal
+    juce::String planeReference, alignedTo;
+    double planeSpin = 0.0;
     // Face attachment: the planar face named by its construction token on supportFeature (see CadFaceOrigins).
     juce::String supportFeature, supportFace;
     bool onFace() const { return supportFeature.isNotEmpty(); }
+    bool usesSchema3() const
+    {
+        if (plane == "CUSTOM" || plane == "REF" || planeSpin != 0.0 || (plane == "FACE" && offset != 0.0)) return true;
+        for (const auto& e : entities) if (e.type == "point" || e.type == "arc" || e.type == "spline") return true;
+        return false;
+    }
     std::vector<CadSketchEntity> entities;
     std::vector<CadSketchConstraint> constraints;
     juce::String symmetryMode="off";double symmetryX=0,symmetryY=0;
@@ -245,6 +260,25 @@ public:
     bool addSketchLine(const juce::String& sketchId, double x1, double y1, double x2, double y2, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
     bool addSketchRectangle(const juce::String& sketchId, double x, double y, double width, double height, juce::String& groupId, juce::String& error);
     bool addSketchCircle(const juce::String& sketchId, double x, double y, double radius, juce::String& entityId, juce::String& error);
+    // Order 2 geometry (CadSketchShapes.cpp). Each call is one undoable command.
+    bool addSketchPoint(const juce::String& sketchId, double x, double y, juce::String& entityId, juce::String& error);
+    // Circular arc by centre, start point and end point (counter-clockwise from start to end; the radius is the start distance).
+    bool addSketchArc(const juce::String& sketchId, double cx, double cy, double startX, double startY, double endX, double endY, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
+    // Arc through three points (start, a point on it, end).
+    bool addSketchArcThrough(const juce::String& sketchId, double x1, double y1, double xm, double ym, double x2, double y2, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
+    // Regular polygon: `sides` lines in one group, joined by coincident constraints. circumradius is centre to vertex; rotation in degrees.
+    bool addSketchPolygon(const juce::String& sketchId, double cx, double cy, int sides, double circumradius, double rotationDegrees, juce::String& groupId, juce::String& error);
+    // Straight slot: two parallel lines closed by two semicircular arcs, between end-arc centres (x1,y1) and (x2,y2).
+    bool addSketchSlot(const juce::String& sketchId, double x1, double y1, double x2, double y2, double width, juce::String& groupId, juce::String& error);
+    // Fit-point spline through at least two points (a cubic through all of them; the ends are the first and last point).
+    bool addSketchSpline(const juce::String& sketchId, const std::vector<std::pair<double, double>>& points, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
+    // Moves one fit point of a spline (index 0 is the first point).
+    bool moveSketchSplinePoint(const juce::String& sketchId, const juce::String& splineId, int index, double x, double y, juce::String& error);
+    bool setSketchConstruction(const juce::String& sketchId, const juce::StringArray& entityIds, bool construction, juce::String& error);
+    // Sketch planes (CadSketchPlanes.cpp). spec: { mode: "free"|"align"|"through-points"|"reference", ... } (see docs/SKETCH_PLANES.md).
+    bool createSketchPlane(const juce::var& spec, juce::String& id, juce::String& error);
+    bool setSketchPlane(const juce::String& sketchId, const juce::var& spec, juce::String& error);
+    juce::var sketchPlaneInfo(const juce::String& sketchId) const;
     bool editSketchGeometry(const juce::String& sketchId, const juce::StringArray& selection,
                             const juce::String& operation, const juce::var& parameters,
                             juce::StringArray& resultIds, juce::String& error);
@@ -434,6 +468,11 @@ private:
     TopoDS_Shape place(const TopoDS_Shape& source, const CadFeature& feature, CadFaceOrigins* origins = nullptr) const;
     gp_Trsf placement(const CadFeature& feature) const;
     bool resolveSketchFrame(const CadSketch& sketch, CadSketchFrame& frame, juce::String& error, juce::StringArray& active);
+    // CadSketchPlanes.cpp: the frame of a placed plane (CUSTOM / REF); adjustFrame applies the offset and spin of a FACE or REF sketch.
+    bool resolvePlacedFrame(const CadSketch& sketch, CadSketchFrame& frame, juce::String& error) const;
+    static void adjustFrame(CadSketchFrame& frame, double offset, double spinDegrees);
+    // CadSketchPlanes.cpp: the plane a specification describes, as a new sketch's plane fields (nothing is created).
+    bool planeFromSpec(const juce::var& spec, CadSketch& plane, juce::String& error);
     bool supportFace(const CadFeature& feature, const juce::String& token, TopoDS_Face& face, juce::String& error) const;
     juce::String serialize() const;
     bool deserialize(const juce::String& json, juce::String& error);
@@ -559,6 +598,17 @@ public:
     bool setSketchEntityPosition(const juce::String& sketchId, const juce::String& entityId, double x, double y, juce::String& error) { return model.setSketchEntityPosition(sketchId, entityId, x, y, error); }
     bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error) { return model.addSketchConstraint(sketchId, type, firstEntity, secondEntity, value, constraintId, error); }
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const { return model.sketchSolveStatus(sketchId, status, error); }
+    bool addSketchPoint(const juce::String& s, double x, double y, juce::String& id, juce::String& error) { return model.addSketchPoint(s, x, y, id, error); }
+    bool addSketchArc(const juce::String& s, double cx, double cy, double x1, double y1, double x2, double y2, juce::String& id, juce::String& error) { return model.addSketchArc(s, cx, cy, x1, y1, x2, y2, id, error); }
+    bool addSketchArcThrough(const juce::String& s, double x1, double y1, double xm, double ym, double x2, double y2, juce::String& id, juce::String& error) { return model.addSketchArcThrough(s, x1, y1, xm, ym, x2, y2, id, error); }
+    bool addSketchPolygon(const juce::String& s, double cx, double cy, int sides, double radius, double rotation, juce::String& group, juce::String& error) { return model.addSketchPolygon(s, cx, cy, sides, radius, rotation, group, error); }
+    bool addSketchSlot(const juce::String& s, double x1, double y1, double x2, double y2, double width, juce::String& group, juce::String& error) { return model.addSketchSlot(s, x1, y1, x2, y2, width, group, error); }
+    bool addSketchSpline(const juce::String& s, const std::vector<std::pair<double, double>>& points, juce::String& id, juce::String& error) { return model.addSketchSpline(s, points, id, error); }
+    bool moveSketchSplinePoint(const juce::String& s, const juce::String& spline, int index, double x, double y, juce::String& error) { return model.moveSketchSplinePoint(s, spline, index, x, y, error); }
+    bool setSketchConstruction(const juce::String& s, const juce::StringArray& ids, bool construction, juce::String& error) { return model.setSketchConstruction(s, ids, construction, error); }
+    bool createSketchPlane(const juce::var& spec, juce::String& id, juce::String& error) { return model.createSketchPlane(spec, id, error); }
+    bool setSketchPlane(const juce::String& s, const juce::var& spec, juce::String& error) { return model.setSketchPlane(s, spec, error); }
+    juce::var sketchPlaneInfo(const juce::String& s) const { return model.sketchPlaneInfo(s); }
     bool editSketchEntity(const juce::String& sketchId, const juce::String& entityId, bool move, double x, double y, bool resize, double value, juce::String& error) { return model.editSketchEntity(sketchId, entityId, move, x, y, resize, value, error); }
     bool setSketchLineGeometry(const juce::String& sketchId, const juce::String& entityId, double x1, double y1, double x2, double y2, juce::String& error) { return model.setSketchLineGeometry(sketchId, entityId, x1, y1, x2, y2, error); }
     bool moveSketchPoint(const juce::String& sketchId, const juce::String& pointRef, double x, double y, juce::String& error) { return model.moveSketchPoint(sketchId, pointRef, x, y, error); }

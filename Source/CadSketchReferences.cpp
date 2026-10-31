@@ -1,3 +1,4 @@
+#include "CadSketchGeometry.h"
 #include "CadSketchReferences.h"
 #include <BRep_Tool.hxx>
 #include <BRepAlgoAPI_Section.hxx>
@@ -88,6 +89,14 @@ void SketchReferenceScene::rebuild(const CadDocument& document,const juce::Strin
             {
                 if(e.type=="circle")
                 {if(e.radius<=0)continue;addCurve(new Geom_Circle(gp_Ax2(world(e.x1,e.y1),frame.u.Crossed(frame.v),frame.u),e.radius),0,juce::MathConstants<double>::twoPi,plane,source,e.id,reference,false,false);}
+                else if(e.type=="point")addPoint(world(e.x1,e.y1),plane,source,e.id,"vertex",reference);
+                else if(e.type=="arc")
+                {
+                    addPoint(world(e.x1,e.y1),plane,source,e.id,"vertex",reference);addPoint(world(e.x2,e.y2),plane,source,e.id,"vertex",reference);
+                    const double a0=std::atan2(e.y1-e.cy1,e.x1-e.cx1),sweep=sketchgeom::arcSweep(e);
+                    addCurve(new Geom_Circle(gp_Ax2(world(e.cx1,e.cy1),frame.u.Crossed(frame.v),frame.u),std::hypot(e.x1-e.cx1,e.y1-e.cy1)),a0,a0+sweep,plane,source,e.id,reference,false,false);
+                }
+                else if(e.type=="spline"){addPoint(world(e.x1,e.y1),plane,source,e.id,"vertex",reference);addPoint(world(e.x2,e.y2),plane,source,e.id,"vertex",reference);}
                 else if(e.type=="line"||e.type=="bezier")
                 {
                     addPoint(world(e.x1,e.y1),plane,source,e.id,"vertex",reference);addPoint(world(e.x2,e.y2),plane,source,e.id,"vertex",reference);

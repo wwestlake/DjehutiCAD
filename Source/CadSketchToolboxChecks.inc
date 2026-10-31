@@ -9,7 +9,7 @@ bool runSketchToolboxCheck(juce::var& report)
     CadWorkspacePanel panel(service);panel.setSize(1500,950);panel.refreshFromDocument(true);panel.enterSketch(sketch);panel.selectSketchEntity(line,false);panel.handleUpdateNowIfNeeded();
     auto& drawing=*panel.sketchPalette;auto& selection=*panel.selectionPalette;
     const auto event=[](juce::Component& c,juce::Point<float> p,int mods,juce::Point<float> down){return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),p,juce::ModifierKeys(mods),1,0,0,0,0,&c,&c,juce::Time::getCurrentTime(),down,juce::Time::getCurrentTime(),1,true);};
-    const juce::StringArray keys{"sketchSelect","sketchBox","sketchCircleSelect","sketchFreehand","sketchMultiple","sketchCopy","sketchPaste","sketchRotate","sketchMirror","sketchSplit","ellipse"};
+    const juce::StringArray keys{"sketchSelect","sketchBox","sketchCircleSelect","sketchFreehand","sketchMultiple","sketchCopy","sketchPaste","sketchRotate","sketchMirror","sketchSplit","ellipse","sketchPoint","sketchArc","sketchPolygon","sketchSlot","sketchSpline"};
     // Verify real buttons retain their command identity, tooltip and compact bounds.
     for(const auto& key:keys){juce::Button* found=nullptr;for(auto* c:selection.getChildren())if(c->getName()==key)found=dynamic_cast<juce::Button*>(c);check(found&&found->isVisible()&&found->getTooltip().isNotEmpty()&&found->getWidth()<=48,"Icon and tooltip: "+key);}
     const auto actualCommand=selection.command;juce::String invoked;
@@ -48,6 +48,33 @@ bool runSketchToolboxCheck(juce::var& report)
     panel.executeUiCommand("selectionToolbox");check(!selection.isVisible(),"View menu can intentionally hide Selection toolbox");panel.executeUiCommand("selectionToolbox");check(selection.isVisible(),"View menu restores Selection toolbox without restarting");
     selection.keyPressed(juce::KeyPress(juce::KeyPress::returnKey));check(!selection.isCollapsed(),"Keyboard expands collapsed launcher");
     panel.executeUiCommand("line");panel.handleUpdateNowIfNeeded();check(panel.uiToolActive("line"),"Existing drawing command remains active");
+    {   // Advanced Sketching Order 2 tools, through the same canvas gesture path the API uses
+        juce::String s2;service->createSketch("XY",0,s2,error);panel.enterSketch(s2);panel.handleUpdateNowIfNeeded();
+        const auto gesture=[&](const char* phase,double x,double y){juce::String e2;auto* o=new juce::DynamicObject();o->setProperty("phase",phase);o->setProperty("x",x);o->setProperty("y",y);return panel.sketchCanvas->automateGesture(juce::var(o),e2);};
+        const auto countOf=[&](const char* type){int n=0;if(const auto* sk=service->document().findSketch(s2))for(const auto& en:sk->entities)if(en.type==type)++n;return n;};
+        panel.executeUiCommand("sketchPolygon");check(panel.sketchCanvas->tool()=="polygon"&&panel.uiToolActive("sketchPolygon"),"Polygon tool activates from its palette command");
+        check(gesture("begin",0,0)&&gesture("commit",10,0)&&countOf("line")==6,"Polygon drag creates a hexagon (six lines)");
+        panel.executeUiCommand("sketchSlot");check(panel.sketchCanvas->tool()=="slot","Slot tool activates from its palette command");
+        check(gesture("begin",40,0)&&gesture("commit",70,0)&&countOf("arc")==2&&countOf("line")==8,"Slot drag creates two lines and two arcs");
+        panel.executeUiCommand("sketchPoint");check(gesture("click",5,5)&&countOf("point")==1,"Point tool places a point on click");
+        panel.executeUiCommand("sketchArc");check(gesture("click",100,0)&&gesture("click",90,10)&&countOf("arc")==2,"Arc waits for three picks");
+        check(gesture("click",97,7)&&countOf("arc")==3,"and the third pick completes it");
+        panel.executeUiCommand("sketchSpline");check(gesture("click",120,0)&&gesture("click",130,8)&&gesture("click",145,2)&&countOf("spline")==0,"Spline collects fit points without creating anything yet");
+        check(gesture("finish",0,0)&&countOf("spline")==1,"and Finish creates the spline");
+        check(service->undo(error)&&countOf("spline")==0&&service->redo(error)&&countOf("spline")==1,"Each new tool's result is one undo step");
+        panel.executeUiCommand("sketchSelect");panel.handleUpdateNowIfNeeded();
+        panel.finishSketch();panel.handleUpdateNowIfNeeded();
+        // Create Sketch on a free plane, through the task form
+        const auto before=service->document().sketchData().size();
+        const auto act=[&](const char* action,const char* key,const char* value){auto* o=new juce::DynamicObject();o->setProperty("action",action);o->setProperty(std::string(action)=="click"?"button":"field",key);if(value)o->setProperty("value",value);return panel.automation(juce::var(o));};
+        panel.executeUiCommand("sketch");panel.handleUpdateNowIfNeeded();
+        act("click","planeFREE",nullptr);panel.handleUpdateNowIfNeeded();act("set","planeOz","50");act("set","planeRx","90");act("click","apply",nullptr);panel.handleUpdateNowIfNeeded();
+        const auto& all=service->document().sketchData();
+        const auto* placed=all.size()==before+1?&all.back():nullptr;
+        check(placed!=nullptr&&placed->plane=="CUSTOM"&&std::abs(placed->frame[2]-50.0)<1e-9,"Create Sketch on a free plane places it from the task form");
+        if(placed!=nullptr){const auto info=service->document().sketchPlaneInfo(placed->id);check(std::abs((double)info["normal"][1]+1.0)<1e-9&&!(bool)info["associative"],"and a 90 degree turn about X points its normal along -Y, not associative");}
+        panel.finishSketch();panel.enterSketch(sketch);panel.handleUpdateNowIfNeeded();
+    }
     const auto folder=juce::File::getCurrentWorkingDirectory().getChildFile("build/sketch-toolbox-check");folder.createDirectory();
     drawing.restore(juce::JSON::parse(R"({"visible":true,"docked":true})"));selection.restore(juce::JSON::parse(R"({"visible":true,"docked":true,"edge":"right"})"));panel.sketchCanvas->fitToContent();
     const auto capture=[&](const juce::String& name){const auto image=panel.createComponentSnapshot(panel.getLocalBounds());if(auto stream=folder.getChildFile(name).createOutputStream()){stream->setPosition(0);stream->truncate();juce::PNGImageFormat().writeImageToStream(image,*stream);}};

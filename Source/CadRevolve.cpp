@@ -236,16 +236,18 @@ TopoDS_Shape CadDocument::revolveSketch(const CadFeature& feature, const CadSket
     for (size_t i = 0; i < faces.size(); ++i)
     {
         if (depth[i] % 2 != 0) continue;
-        BRepBuilderAPI_MakeFace region(BRep_Tool::Surface(faces[i]), BRepTools::OuterWire(faces[i]), true);
+        BRepBuilderAPI_MakeFace region(faces[i]);   // the profile face already carries the holes nested inside it
+        bool added = false;
         for (size_t j = 0; j < faces.size(); ++j) if (parent[j] == (int)i)
         {
             auto hole = BRepTools::OuterWire(faces[j]);
             if (hole.Orientation() == BRepTools::OuterWire(faces[i]).Orientation()) hole.Reverse();
-            region.Add(hole);
+            region.Add(hole); added = true;
         }
-        if (!region.IsDone() || !BRepCheck_Analyzer(region.Face()).IsValid())
+        const TopoDS_Face regionFace = added ? region.Face() : faces[i];
+        if ((added && !region.IsDone()) || !BRepCheck_Analyzer(regionFace).IsValid())
         { error = "Unable to build a valid Revolve region with its holes."; return {}; }
-        BRepPrimAPI_MakeRevol operation(region.Face(), axis, p.angleDegrees * juce::MathConstants<double>::pi / 180.0, true);
+        BRepPrimAPI_MakeRevol operation(regionFace, axis, p.angleDegrees * juce::MathConstants<double>::pi / 180.0, true);
         operation.Build();
         if (!operation.IsDone() || operation.Shape().IsNull()) { error = "OCCT could not revolve the profile. Check its axis and closed boundaries."; return {}; }
         const auto solid = operation.Shape();
@@ -253,7 +255,7 @@ TopoDS_Shape CadDocument::revolveSketch(const CadFeature& feature, const CadSket
         for (TopExp_Explorer ex(faces[i], TopAbs_EDGE); ex.More() && loopKey.isEmpty(); ex.Next())
             for (const auto& entity : edgeEntities) if (entity.first.IsSame(ex.Current())) { loopKey = entity.second; break; }
         if (!full) { nameFace(origins, operation.FirstShape(), feature.id + "/start:" + loopKey); nameFace(origins, operation.LastShape(), feature.id + "/end:" + loopKey); }
-        for (TopExp_Explorer ex(region.Face(), TopAbs_EDGE); ex.More(); ex.Next())
+        for (TopExp_Explorer ex(regionFace, TopAbs_EDGE); ex.More(); ex.Next())
         {
             for (TopTools_ListIteratorOfListOfShape it(operation.Generated(ex.Current())); it.More(); it.Next())
             {

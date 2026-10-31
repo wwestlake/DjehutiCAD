@@ -16,7 +16,7 @@ constexpr double kTolerance = 1.0e-9;          // largest residual of a satisfie
 constexpr double kDependent = 1.0e-7;          // distance (between unit rows) below which a row follows from the earlier ones
 constexpr double kCollapsed = 1.0e-8;          // a line shorter than this is degenerate
 
-struct Slots { int x1 = -1, y1 = -1, x2 = -1, y2 = -1, r = -1, ry = -1, ang = -1, cx1 = -1, cy1 = -1, cx2 = -1, cy2 = -1; };
+struct Slots { int x1 = -1, y1 = -1, x2 = -1, y2 = -1, r = -1, ry = -1, ang = -1, cx1 = -1, cy1 = -1, cx2 = -1, cy2 = -1; std::vector<int> fit; };
 
 // Every coordinate of every entity the sketch owns (mirror-derived copies follow their source and are not unknowns).
 struct Model
@@ -29,7 +29,9 @@ struct Model
             Slots sl;
             const auto add = [&](double& v) { ptr.push_back(&v); x.push_back(v); return (int) ptr.size() - 1; };
             sl.x1 = add(e.x1); sl.y1 = add(e.y1);
-            if (e.type == "line" || e.type == "bezier") { sl.x2 = add(e.x2); sl.y2 = add(e.y2); }
+            if (e.type == "line" || e.type == "bezier" || e.type == "arc" || e.type == "spline") { sl.x2 = add(e.x2); sl.y2 = add(e.y2); }
+            if (e.type == "arc") { sl.cx1 = add(e.cx1); sl.cy1 = add(e.cy1); sl.r = add(e.radius); }
+            if (e.type == "spline") for (auto& v : e.fit) sl.fit.push_back(add(v));
             if (e.type == "bezier") { sl.cx1 = add(e.cx1); sl.cy1 = add(e.cy1); sl.cx2 = add(e.cx2); sl.cy2 = add(e.cy2); }
             if (e.type == "circle" || e.type == "ellipse") sl.r = add(e.radius);
             if (e.type == "ellipse") { sl.ry = add(e.radiusY); sl.ang = add(e.angle); }
@@ -57,6 +59,7 @@ struct Model
     {
         const auto& s = slots[(size_t) entity]; std::vector<int> v;
         for (const int i : { s.x1, s.y1, s.x2, s.y2, s.cx1, s.cy1, s.cx2, s.cy2, s.r, s.ry, s.ang }) if (i >= 0) v.push_back(i);
+        for (const int i : s.fit) v.push_back(i);
         return v;
     }
     CadSketch& sketch;
@@ -64,7 +67,7 @@ struct Model
     std::vector<CadSketchEntity*> ents; std::vector<Slots> slots; std::map<juce::String, int> byId;
 };
 
-enum Kind { kHorizontal, kVertical, kLength, kRadius, kCoincidentAxis, kHold, kRightAngle };
+enum Kind { kHorizontal, kVertical, kLength, kRadius, kCoincidentAxis, kHold, kRightAngle, kArcEnd };
 
 struct Equation
 {
@@ -72,7 +75,7 @@ struct Equation
     Kind kind = kHorizontal;
     int v[8] {}; int n = 0;
     double value = 0.0;
-    juce::String group;       // rectangle group, for kRightAngle
+    juce::String group;       // rectangle group (kRightAngle) or arc id (kArcEnd)
     bool fixedHold() const { return kind == kHold; }
 };
 
@@ -92,6 +95,13 @@ double evaluate(const Equation& q, const std::vector<double>& x, double* g)
             g[0] = -ux; g[1] = -uy; g[2] = ux; g[3] = uy;
             return d - q.value;
         }
+        case kArcEnd:   // an end of an arc stays on its circle: |p - c| = r
+        {
+            const double dx = x[(size_t) q.v[0]] - x[(size_t) q.v[2]], dy = x[(size_t) q.v[1]] - x[(size_t) q.v[3]], d = std::hypot(dx, dy);
+            const double ux = d > 1.0e-9 ? dx / d : 1.0, uy = d > 1.0e-9 ? dy / d : 0.0;
+            g[0] = ux; g[1] = uy; g[2] = -ux; g[3] = -uy; g[4] = -1.0;
+            return d - x[(size_t) q.v[4]];
+        }
         case kRightAngle:
         {
             const double ax = x[(size_t) q.v[2]] - x[(size_t) q.v[0]], ay = x[(size_t) q.v[3]] - x[(size_t) q.v[1]];
@@ -104,7 +114,7 @@ double evaluate(const Equation& q, const std::vector<double>& x, double* g)
     return 0.0;
 }
 
-juce::String groupLabel(const Equation& q) { return "rectangle " + q.group; }
+juce::String groupLabel(const Equation& q) { return q.kind == kArcEnd ? "arc " + q.group : "rectangle " + q.group; }
 
 // Builds the equations of a sketch. Strict: a constraint that names something missing is an error; otherwise it is skipped.
 bool build(Model& m, std::vector<Equation>& out, juce::String& error, bool strict)
@@ -132,7 +142,7 @@ bool build(Model& m, std::vector<Equation>& out, juce::String& error, bool stric
         else if (c.type == "radius" || c.type == "diameter")
         {
             const int e = m.find(c.firstEntity);
-            if (e < 0 || m.ents[(size_t) e]->type != "circle" || !(c.value > 0.0)) { if (!fail("Invalid circle radius constraint.")) return false; continue; }
+            if (e < 0 || (m.ents[(size_t) e]->type != "circle" && m.ents[(size_t) e]->type != "arc") || !(c.value > 0.0)) { if (!fail("Invalid circle radius constraint.")) return false; continue; }
             q.kind = kRadius; q.n = 1; q.v[0] = m.slots[(size_t) e].r; q.value = c.type == "diameter" ? c.value / 2.0 : c.value; out.push_back(q);
         }
         else if (c.type == "coincident")
@@ -147,6 +157,18 @@ bool build(Model& m, std::vector<Equation>& out, juce::String& error, bool stric
             const int e = m.find(c.firstEntity);
             if (e < 0) { if (!fail("Fixed constraint references missing entity: " + c.firstEntity)) return false; continue; }
             for (const int var : m.varsOf(e)) { Equation h; h.constraint = (int) i; h.kind = kHold; h.n = 1; h.v[0] = var; h.value = m.x[(size_t) var]; out.push_back(h); }
+        }
+    }
+    // An arc's two ends stay on its circle (its centre and radius are unknowns like any other).
+    for (size_t e = 0; e < m.ents.size(); ++e)
+    {
+        if (m.ents[e]->type != "arc") continue;
+        const auto& s = m.slots[e];
+        for (int end = 0; end < 2; ++end)
+        {
+            Equation q; q.kind = kArcEnd; q.n = 5; q.group = m.ents[e]->id;
+            q.v[0] = end == 0 ? s.x1 : s.x2; q.v[1] = end == 0 ? s.y1 : s.y2; q.v[2] = s.cx1; q.v[3] = s.cy1; q.v[4] = s.r;
+            out.push_back(q);
         }
     }
     // The Rectangle tool's four lines keep their right angles (a rotated rectangle has no horizontal/vertical constraints to say so).
@@ -411,7 +433,7 @@ CadSketchSolveReport analyze(const CadSketch& original)
                 CadSketchDiagnostic d; d.kind = kind; d.constraintIds.add(own); for (const auto& s : supporters) if (!d.constraintIds.contains(s)) d.constraintIds.add(s);
                 d.message = text; (kind == "redundant" ? report.redundant : report.conflicts).push_back(d);
             };
-            const auto name = q.constraint >= 0 ? describe(copy.constraints[(size_t) q.constraint]) : "The right angles of " + groupLabel(q);
+            const auto name = q.constraint >= 0 ? describe(copy.constraints[(size_t) q.constraint]) : q.kind == kArcEnd ? "The ends of " + groupLabel(q) + " on its circle" : "The right angles of " + groupLabel(q);
             if (norm < 1.0e-12)
             {
                 if (std::abs(residual) > 1.0e-6) issue("unsatisfied", {}, name + " cannot be satisfied here (it has no direction to act in).");
@@ -459,6 +481,7 @@ bool solve(CadSketch& sketch, const Options& options, juce::String& error, CadSk
             const auto differs = [&](int var, double was) { if (var >= 0 && std::abs(start[(size_t) var] - was) > 1.0e-12 * std::max(1.0, std::abs(was))) changed[(size_t) var] = 1; };
             differs(s.x1, old->x1); differs(s.y1, old->y1); differs(s.x2, old->x2); differs(s.y2, old->y2); differs(s.cx1, old->cx1); differs(s.cy1, old->cy1);
             differs(s.cx2, old->cx2); differs(s.cy2, old->cy2); differs(s.r, old->radius); differs(s.ry, old->radiusY); differs(s.ang, old->angle);
+            for (size_t k = 0; k < s.fit.size() && k < old->fit.size(); ++k) differs(s.fit[k], old->fit[k]);
         }
         for (const auto& q : eqs)
         {

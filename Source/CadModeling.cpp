@@ -1,3 +1,4 @@
+#include "CadSketchGeometry.h"
 #include "CadDocument.h"
 #include "CadGear.h"
 #include "CadDinRail.h"
@@ -234,6 +235,7 @@ TopoDS_Wire CadDocument::modelingPath(const juce::var& p,const CadSketchFrame* o
             if(e.type=="line")edges->Append(BRepBuilderAPI_MakeEdge(at(e.x1,e.y1),at(e.x2,e.y2)).Edge());
             else if(e.type=="circle")edges->Append(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(at(e.x1,e.y1),frame.normal,frame.u),e.radius)).Edge());
             else if(e.type=="bezier"){TColgp_Array1OfPnt poles(1,4);poles(1)=at(e.x1,e.y1);poles(2)=at(e.cx1,e.cy1);poles(3)=at(e.cx2,e.cy2);poles(4)=at(e.x2,e.y2);edges->Append(BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(new Geom_BezierCurve(poles))).Edge());}
+            else if(e.type=="arc"||e.type=="spline"){TopoDS_Edge built;if(!sketchgeom::makeSegmentEdge(e,frame,built,error))return {};edges->Append(built);}
             else {error="Unsupported path entity: "+e.type;return {};}
         }
         if(p["entities"].size()>0&&found.size()!=p["entities"].size()){error="A selected path entity no longer exists.";return {};}

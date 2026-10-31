@@ -58,7 +58,8 @@ undo/redo and save/reopen.
 
 ## Limits (for Order 3)
 
-- Only the seven existing constraint types exist; parallel, perpendicular, tangent, equal, midpoint, symmetric, concentric, collinear and angle are not
+- Order 2 added arcs (seven unknowns, two implicit rows keeping each end on its circle; radius, diameter, coincident and Fixed apply) and splines (fit points are
+  unknowns held by Fixed). See `SKETCH_GEOMETRY_AND_PLANES.md`. Only the seven existing constraint types exist; parallel, perpendicular, tangent, equal, midpoint, symmetric, concentric, collinear and angle are not
   implemented. Bezier ends take only coincident; ellipses take only Fixed (unverified for others).
 - The three Rectangle right angles are implicit equations, not user constraints; they are not listed or removable.
 - Redundancy and conflict are found by a linear (first-order) analysis at the current configuration; a conflict that exists only far from it is reported as
