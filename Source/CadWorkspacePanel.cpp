@@ -4,6 +4,7 @@
 #include "CadTSlot.h"
 #include "CadMaterialsManager.h"
 #include "CadWorkspacePanel.h"
+#include "CadSketchSolver.h"
 #include "CadExportDialog.h"
 #include "CadLayoutDialog.h"
 #include "SketchToolPalette.h"
@@ -407,6 +408,7 @@ public:
     using Point=juce::Point<double>;
 #include "CadSketchCanvasEditing.inc"
 #include "CadSketchConstraintGlyphs.inc"
+#include "CadSketchDimensionGlyphs.inc"
     friend bool runAdvancedSketchCheck(juce::var&);
     friend bool runSketchToolboxCheck(juce::var&);
     friend bool runSketchUsabilityCheck(juce::var&);
@@ -572,7 +574,7 @@ public:
             }
         }
 
-        if (sketch != nullptr) paintConstraints(g, pointDragActive ? draggedEntities(*sketch) : sketch->entities);
+        if (sketch != nullptr) { paintConstraints(g, pointDragActive ? draggedEntities(*sketch) : sketch->entities); paintDimensions(g, pointDragActive ? draggedEntities(*sketch) : sketch->entities); }
         paintEditing(g);
         if (!pending.empty() && (mode == "arc" || mode == "spline"))
         {
@@ -695,7 +697,16 @@ public:
         if (mode == "select")
         {
             const auto glyph = constraintAtPixel(e.position);
-            if (glyph.isNotEmpty()) { referenceClicked = true; owner.selectSketchConstraint(glyph); return; }
+            if (glyph.isNotEmpty())
+            {
+                referenceClicked = true;
+                if (isDimensionChip(glyph))   // a dimension label can be dragged to reposition the annotation
+                {
+                    const auto d = dimensionById(glyph);
+                    dimensionDrag = DimensionDrag { true, false, glyph, e.position, (double) d["labelU"], (double) d["labelV"], (double) d["labelU"], (double) d["labelV"] };
+                }
+                owner.selectSketchConstraint(glyph); return;
+            }
             // Pressing on a hovered vertex or handle starts a point drag; it commits on release (one undo step).
             updateHover(e.position);
             if (hoverRef.isNotEmpty() && e.mods.isShiftDown() && (hoverRef.endsWith(":p1") || hoverRef.endsWith(":p2"))) { referenceClicked = true; owner.addSketchVertexToSelection(hoverRef); return; }
@@ -725,6 +736,13 @@ public:
     void mouseDrag(const juce::MouseEvent& e) override
     {
         updateCursor(e.position);
+        if (dimensionDrag.active)
+        {
+            const auto delta = e.position - dimensionDrag.press;
+            if (delta.getDistanceFromOrigin() >= 3.0f) dimensionDrag.moved = true;
+            if (dimensionDrag.moved) { dimensionDrag.u = dimensionDrag.startU + delta.x / scale; dimensionDrag.v = dimensionDrag.startV - delta.y / scale; }
+            repaint(); return;
+        }
         if (panning) { panMoved=panMoved||e.position.getDistanceFrom(panPress)>=3; const auto d = e.position - panStart; panStart = e.position; centre.x -= d.x / scale; centre.y += d.y / scale; repaint(); return; }
         if(primitiveActive){primitiveMoved=primitiveMoved||e.position.getDistanceFrom(primitivePress)>=3;updatePrimitive(fromPoint(e.position));repaint();return;}
         if((mode=="rotate"||mode=="mirror")&&transformAnchor){transformDragged=transformDragged||e.position.getDistanceFrom(dragPress)>=3;repaint();return;}
@@ -748,6 +766,12 @@ public:
     }
     void mouseUp(const juce::MouseEvent& e) override
     {
+        if (dimensionDrag.active)
+        {
+            const auto drag = dimensionDrag; dimensionDrag = DimensionDrag {}; referenceClicked = false;
+            if (drag.moved) owner.setDimensionLabelFromCanvas(drag.id, drag.u, drag.v);
+            repaint(); return;
+        }
         if(primitiveActive){primitiveActive=false;if(!primitiveMoved)return;if(primitiveGroup.isEmpty())edit("resize_ellipse",values({{"rx",primitivePreview.radius},{"ry",primitivePreview.type=="ellipse"?primitivePreview.radiusY:primitivePreview.radius}}),{primitiveEntity.id});else edit("resize_rectangle",values({{"x",primitivePoint.x},{"y",primitivePoint.y},{"handle",(double)primitiveHandle}}),{primitiveEntity.id});return;}
         if(gestureActive&&mode.endsWith("_select")){current=fromPoint(e.position);gestureActive=false;finishAreaSelection(e.mods.isShiftDown()||e.mods.isCtrlDown());repaint();return;}
         if((mode=="rotate"||mode=="mirror")&&transformAnchor&&transformDragged)
@@ -2996,6 +3020,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             title = "Model"; instruction = "Select a body or sketch in the tree or the model view, or choose a command above.";
             showAccept = showCancel = false;
             form->addNote({}, "Create Sketch starts a sketch on an origin plane. Extrude turns a closed sketch into a body. Subtract removes a Tool body from a Target body.", 4);
+            addParameterSection();
             break;
         case Task::body:
         {
@@ -4148,6 +4173,10 @@ namespace
 {
 juce::String constraintTitle(const juce::String& type)
 {
+    if (type == "hdistance") return "Horizontal distance";
+    if (type == "vdistance") return "Vertical distance";
+    if (type == "pdistance") return "Aligned distance";
+    if (type == "linedistance") return "Distance to line";
     if (type == "equalLength") return "Equal length";
     if (type == "equalRadius") return "Equal radius";
     if (type == "pointOn") return "Point on";
@@ -4267,7 +4296,8 @@ bool CadWorkspacePanel::deleteSelectedConstraint()
 {
     if (sketchConstraintId.isEmpty()) return false;
     juce::String e; const auto id = sketchConstraintId;
-    if (!service->deleteSketchConstraint(editingSketchId, id, e)) { showError(e); return true; }
+    const bool ok = isReferenceDimension(id) ? service->deleteSketchDimension(editingSketchId, id, e) : service->deleteSketchConstraint(editingSketchId, id, e);
+    if (!ok) { showError(e); return true; }
     sketchConstraintId.clear();
     refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
     setMessage("Constraint " + id + " deleted. Ctrl+Z restores it.", 0);
@@ -4310,8 +4340,9 @@ void CadWorkspacePanel::addGeometricConstraintSection()
     for (const auto& r : relations)
         form->addButton(juce::String("relation_") + r.type, r.label, [this, type = juce::String(r.type)] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), type] { if (safe != nullptr) safe->addGeometricConstraint(type); }); }, r.tip);
 
+    addDimensionSection();
     const auto* items = list["constraints"].getArray();
-    if (items == nullptr || items->isEmpty()) { form->addNote({}, "No constraints yet. Pick geometry, then choose a relation.", 2); return; }
+    if (items == nullptr || items->isEmpty()) { form->addNote({}, "No constraints yet. Pick geometry, then choose a relation.", 2); addParameterSection(); return; }
     form->addHeader("Constraints (" + juce::String(items->size()) + ")");
     const juce::var* selected = nullptr;
     for (const auto& c : *items)
@@ -4326,7 +4357,7 @@ void CadWorkspacePanel::addGeometricConstraintSection()
                       [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->selectSketchConstraint(id); }); },
                       c["description"].toString() + ". Click to select; its geometry is highlighted.");
     }
-    if (selected == nullptr) return;
+    if (selected == nullptr) { addParameterSection(); return; }
     const auto id = (*selected)["id"].toString(), type = (*selected)["type"].toString(), cstate = (*selected)["state"].toString();
     form->addHeader("Selected constraint");
     juce::String info = (*selected)["description"].toString() + ".";
@@ -4334,19 +4365,269 @@ void CadWorkspacePanel::addGeometricConstraintSection()
         if (auto* diagnostics = status[key].getArray())
             for (const auto& d : *diagnostics) if (auto* ids = d["constraints"].getArray()) for (const auto& v : *ids) if (v.toString() == id) info << " " << d["message"].toString();
     form->addNote("constraintInfo", info, 5);
-    const bool dimensional = type == "length" || type == "distance" || type == "radius" || type == "diameter", angle = type == "angle";
-    if (dimensional || angle)
+    if (djehuti::cad::sketchsolver::isDimensionType(type))
     {
-        form->addNumber("constraintEdit", angle ? "Angle" : "Value", (double) (*selected)["value"], angle ? "deg" : "mm", "New value; the geometry is re-solved around the reference geometry.", 4);
+        const bool angle = type == "angle"; const double value = (double) (*selected)["value"]; const auto expression = (*selected)["expression"].toString();
+        const auto plain = juce::String(value, 4).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + (angle ? " deg" : " mm");
+        form->addText("constraintEdit", angle ? "Angle or formula" : "Value or formula", expression.isNotEmpty() ? expression : plain,
+                      "A number with a unit (12 mm, 1.5 in, 45 deg) or a formula over the named parameters (wallThickness * 2, sin(30 deg) * armLength). A bare number uses the display unit.");
         form->addButton("constraintApply", "Apply value", [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id]
         {
             if (safe == nullptr || safe->form == nullptr) return;
-            juce::String e; if (!safe->form->numberValid("constraintEdit")) { safe->showError("The value must be a number."); return; }
-            if (!safe->service->setSketchConstraintValue(safe->editingSketchId, id, safe->form->number("constraintEdit"), e)) { safe->showError(e); return; }
-            safe->refreshFromDocument(true); safe->rebuildTaskPanel(true); safe->sketchCanvas->repaint(); safe->setMessage("Constraint value changed.", 0);
-        }); }, "Change the constraint's value (one undo step). A value the other constraints cannot satisfy is refused and nothing changes.");
+            juce::String e;
+            if (!safe->service->setDimensionExpression(safe->editingSketchId, id, safe->form->text("constraintEdit"), e)) { safe->showError(e); return; }
+            safe->refreshFromDocument(true); safe->rebuildTaskPanel(true); safe->sketchCanvas->repaint(); safe->setMessage("Dimension changed.", 0);
+        }); }, "Change the dimension's value or formula (one undo step). A value the other constraints cannot satisfy is refused and nothing changes.");
+        form->addButton("dimensionMode", "Make reference (measure only)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->toggleSelectedDimensionMode(); }); },
+                        "Turn this driving dimension into a reference dimension: it keeps measuring but no longer controls the geometry, which stays where it is.");
     }
     form->addButton("constraintDelete", "Delete constraint", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->deleteSelectedConstraint(); }); }, "Remove this constraint (Delete key); Ctrl+Z restores it.");
+    addParameterSection();
+}
+
+// ---- Order 4: dimensions and parameters --------------------------------------------------------------------------------------------------------------
+namespace
+{
+juce::String dimensionTitle(const juce::String& type)
+{
+    if (type == "hdistance") return "Horizontal distance";
+    if (type == "vdistance") return "Vertical distance";
+    if (type == "pdistance") return "Aligned distance";
+    if (type == "linedistance") return "Distance to line";
+    if (type == "length" || type == "distance") return "Length";
+    return type.substring(0, 1).toUpperCase() + type.substring(1);
+}
+}
+
+bool CadWorkspacePanel::isReferenceDimension(const juce::String& id) const
+{
+    juce::var list; juce::String err;
+    if (!service->document().sketchDimensionList(editingSketchId, list, err)) return false;
+    if (auto* items = list["dimensions"].getArray()) for (const auto& d : *items) if (d["id"].toString() == id) return d["mode"].toString() == "reference";
+    return false;
+}
+
+// Reads the picked geometry as the dimension it implies (or the one chosen in the panel), or says what to pick.
+bool CadWorkspacePanel::dimensionTokens(juce::String& type, juce::String& first, juce::String& second, juce::String& problem) const
+{
+    const auto* sketch = service->document().findSketch(editingSketchId);
+    if (sketch == nullptr) { problem = "No sketch is open."; return false; }
+    const auto typeOf = [&](const juce::String& id) { for (const auto& e : sketch->entities) if (e.id == id) return e.type; return juce::String(); };
+    const auto ownerOf = [](const juce::String& token) { return token.upToFirstOccurrenceOf(":", false, false); };
+    juce::StringArray points, lines, curves, arcs;
+    for (const auto& ref : sketchVertexRefs) points.add(ref);
+    for (const auto& id : sketchPicks)
+    {
+        const auto t = typeOf(id);
+        if (t == "line") lines.add(id); else if (t == "circle" || t == "arc") curves.add(id);
+        if (t == "arc") arcs.add(id + ":c1");
+        if (t == "point" || t == "circle" || t == "ellipse") points.add(id);
+    }
+    static const char* const kinds[] = { "", "length", "radius", "diameter", "angle", "hdistance", "vdistance", "pdistance", "linedistance" };
+    type = kinds[juce::jlimit(0, 8, form != nullptr ? juce::jmax(0, form->choice("dimType")) : 0)];
+    const auto lineApart = [&]() -> juce::String { for (const auto& l : lines) { bool owns = false; for (const auto& p : points) if (ownerOf(p) == l) owns = true; if (!owns) return l; } return {}; };
+    if (type.isEmpty())
+    {
+        if (points.size() >= 2) type = "pdistance";
+        else if (points.size() == 1 && lineApart().isNotEmpty()) type = "linedistance";
+        else if (lines.size() >= 2) type = "angle";
+        else if (lines.size() == 1) type = "length";
+        else if (!curves.isEmpty()) type = "radius";
+        else { problem = "Pick what to dimension: a line (length), a circle or arc (radius), two lines (angle), two points (Shift-click vertices) or a point and a line."; return false; }
+    }
+    first = second = {};
+    if (type == "length") { if (lines.isEmpty()) { problem = "Pick a line to dimension its length."; return false; } first = lines[0]; return true; }
+    if (type == "radius" || type == "diameter") { if (curves.isEmpty()) { problem = "Pick a circle or an arc."; return false; } first = curves[0]; return true; }
+    if (type == "angle")
+    {
+        if (lines.size() >= 2) { first = lines[0]; second = lines[1]; return true; }
+        if (lines.size() == 1) { first = lines[0]; return true; }
+        for (const auto& id : curves) if (typeOf(id) == "arc") { first = id; return true; }
+        problem = "Pick a line (angle to the horizontal), two lines or an arc (its sweep)."; return false;
+    }
+    if (type == "linedistance")
+    {
+        const auto line = lineApart();
+        if (points.isEmpty() || line.isEmpty()) { problem = "Pick a point (Shift-click a vertex, or pick a point or circle) and a line that does not own it."; return false; }
+        first = points[0]; second = line; return true;
+    }
+    for (const auto& a : arcs) if (points.size() < 2) points.add(a);
+    if (points.size() < 2) { problem = "Pick two points: Shift-click two vertices, or pick points, circles or arcs (their centres)."; return false; }
+    first = points[0]; second = points[1]; return true;
+}
+
+void CadWorkspacePanel::placeDimension(bool reference)
+{
+    juce::String type, first, second, problem, id, e;
+    if (!dimensionTokens(type, first, second, problem)) { showError(problem); return; }
+    const auto text = form != nullptr ? form->text("dimExpr") : juce::String();
+    if (!service->addSketchDimension(editingSketchId, type, first, second, reference ? juce::String() : text, reference, id, e)) { showError(e); return; }
+    sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchVertexRef.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    sketchCanvas->setSelectedPoint({}); sketchCanvas->setSelection({}, {});
+    task = Task::sketchEdit; sketchConstraintId = id;
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    juce::var status; juce::String ignored; service->sketchSolveStatus(editingSketchId, status, ignored);
+    setMessage(dimensionTitle(type) + (reference ? " reference dimension added (it only measures). " : " dimension added. ") + status["summary"].toString(), 0);
+}
+
+void CadWorkspacePanel::toggleSelectedDimensionMode()
+{
+    if (sketchConstraintId.isEmpty()) return;
+    const bool makeDriving = isReferenceDimension(sketchConstraintId); juce::String e;
+    if (!service->setDimensionMode(editingSketchId, sketchConstraintId, makeDriving, e)) { showError(e); return; }
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    setMessage(makeDriving ? "The dimension now drives the geometry." : "The dimension now only measures; the geometry stayed where it was.", 0);
+}
+
+void CadWorkspacePanel::setDimensionLabelFromCanvas(const juce::String& id, double u, double v)
+{
+    juce::String e;
+    if (!service->setDimensionLabel(editingSketchId, id, u, v, e)) { showError(e); return; }
+    refreshFromDocument(true); sketchCanvas->repaint();
+}
+
+void CadWorkspacePanel::addDimensionSection()
+{
+    if (form == nullptr || editingSketchId.isEmpty()) return;
+    juce::var list; juce::String err;
+    if (!service->document().sketchDimensionList(editingSketchId, list, err)) return;
+    form->addHeader("Dimensions");
+    form->addChoice("dimType", "Dimension", { "Auto (from selection)", "Length", "Radius", "Diameter", "Angle", "Horizontal distance", "Vertical distance", "Aligned distance", "Distance to line" }, 0,
+                    "Auto picks the dimension from what is selected: a line gives its length, a circle or arc its radius, two lines an angle, two vertices a distance, a vertex and a line a perpendicular distance.");
+    form->addText("dimExpr", "Value or formula", "", "Leave empty to dimension the current size. A number with a unit (12 mm, 1.5 in, 45 deg) or a formula over the named parameters (wallThickness * 2, holeDiameter / 2).");
+    {
+        juce::String type, a, b, problem;
+        const bool ok = dimensionTokens(type, a, b, problem);
+        form->addNote("dimensionHint", ok ? "Ready: " + dimensionTitle(type) + (b.isNotEmpty() ? " between " + friendlyEntity(a.upToFirstOccurrenceOf(":", false, false)) + " and " + friendlyEntity(b.upToFirstOccurrenceOf(":", false, false)) : " of " + friendlyEntity(a.upToFirstOccurrenceOf(":", false, false))) + "."
+                                         : problem, 3);
+    }
+    form->addButton("dimPlace", "Dimension (driving)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->placeDimension(false); }); },
+                    "Add a driving dimension for the selected geometry. It takes part in the solve; type another value or a formula later to change it.");
+    form->addButton("dimReference", "Reference dimension (measure only)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->placeDimension(true); }); },
+                    "Add a dimension that only measures the selected geometry. It follows the geometry, is shown in parentheses and never moves anything.");
+    const auto* items = list["dimensions"].getArray(); if (items == nullptr) return;
+    int references = 0; for (const auto& d : *items) if (d["mode"].toString() == "reference") ++references;
+    if (references > 0) form->addHeader("Reference dimensions (" + juce::String(references) + ")");
+    for (const auto& d : *items)
+    {
+        if (d["mode"].toString() != "reference") continue;
+        const auto id = d["id"].toString(); const bool active = id == sketchConstraintId;
+        juce::String label = dimensionTitle(d["type"].toString()) + ": " + friendlyEntity(d["first"].toString().upToFirstOccurrenceOf(":", false, false));
+        if (d["second"].toString().isNotEmpty()) label << " / " << friendlyEntity(d["second"].toString().upToFirstOccurrenceOf(":", false, false));
+        form->addSlot("dimension_" + id, label, d["text"].toString(), d["state"].toString() == "ok" ? juce::Colour(0xff9aa7ad) : juce::Colour(0xffe5605a), active,
+                      [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->selectSketchConstraint(id); }); },
+                      "A reference dimension: it measures the geometry and never changes it. Click to select.");
+        if (active)
+        {
+            form->addNote("dimensionInfo", "Reference dimension " + id + ": " + d["text"].toString() + ". It measures only; make it driving to control the geometry with it.", 3);
+            form->addButton("dimensionMode", "Make driving", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->toggleSelectedDimensionMode(); }); },
+                            "Let this dimension control the geometry at its current value. Refused when the sketch is already fully constrained there.");
+            form->addButton("dimensionDelete", "Delete dimension", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->deleteSelectedConstraint(); }); }, "Remove this reference dimension (Delete key); Ctrl+Z restores it.");
+        }
+    }
+}
+
+void CadWorkspacePanel::selectParameter(const juce::String& name)
+{
+    selectedParameter = name; rebuildTaskPanel(false);
+}
+
+void CadWorkspacePanel::applyDisplaySettings()
+{
+    if (form == nullptr) return;
+    djehuti::cad::CadDisplaySettings settings = service->displaySettings(); juce::String e;
+    static const char* const lengthUnits[] = { "mm", "cm", "m", "in", "ft" };
+    settings.lengthUnit = lengthUnits[juce::jlimit(0, 4, juce::jmax(0, form->choice("dispLength")))];
+    settings.angleUnit = form->choice("dispAngle") == 1 ? "rad" : "deg";
+    if (!form->numberValid("dispLenDec") || !form->numberValid("dispAngDec")) { showError("The number of decimals must be a whole number from 0 to 9."); return; }
+    settings.lengthDecimals = (int) form->number("dispLenDec"); settings.angleDecimals = (int) form->number("dispAngDec");
+    if (!service->setDisplaySettings(settings, e)) { showError(e); return; }
+    refreshFromDocument(true); rebuildTaskPanel(false); if (sketchCanvas != nullptr) sketchCanvas->repaint();
+    setMessage("Display units changed. The geometry and every formula keep their meaning.", 0);
+}
+
+void CadWorkspacePanel::parameterAction(const juce::String& action)
+{
+    if (form == nullptr) return;
+    const auto name = form->text("paramName"), expression = form->text("paramExpr"), description = form->text("paramDesc");
+    juce::String e;
+    const auto finished = [&](const juce::String& message)
+    {
+        refreshFromDocument(true); rebuildTaskPanel(false); if (sketchCanvas != nullptr) sketchCanvas->repaint(); setMessage(message, 0);
+    };
+    if (action == "check")
+    {
+        const auto result = service->evaluateExpression(expression);
+        form->setCaption("paramResult", (bool) result["ok"] ? "= " + result["text"].toString() + " (" + result["kind"].toString() + ")" : result["error"].toString());
+        return;
+    }
+    if (action == "add") { if (!service->addParameter(name, expression, description, e)) { showError(e); return; } selectedParameter = name; finished("Parameter " + name + " added."); return; }
+    if (action == "clear") { selectedParameter.clear(); rebuildTaskPanel(false); return; }
+    if (selectedParameter.isEmpty()) { showError("Select a parameter in the list first."); return; }
+    if (action == "delete")
+    {
+        const auto old = selectedParameter;
+        if (!service->deleteParameter(old, e)) { showError(e); return; }
+        selectedParameter.clear(); finished("Parameter " + old + " deleted. Ctrl+Z restores it."); return;
+    }
+    if (action == "update")
+    {
+        bool renamed = false;
+        if (name != selectedParameter)
+        {
+            if (!service->renameParameter(selectedParameter, name, e)) { showError(e); return; }
+            renamed = true;
+        }
+        if (!service->setParameter(name, expression, description, e))
+        {
+            if (renamed) { juce::String ignored; service->undo(ignored); }   // the rename and the edit are one change: neither stays
+            showError(e); return;
+        }
+        selectedParameter = name; finished("Parameter " + name + " updated; everything that uses it was recalculated."); return;
+    }
+}
+
+void CadWorkspacePanel::addParameterSection()
+{
+    if (form == nullptr) return;
+    const auto report = service->parameterReport();
+    const auto* items = report["parameters"].getArray();
+    form->addHeader("Parameters (" + juce::String(items != nullptr ? items->size() : 0) + ")");
+    const auto& display = service->displaySettings();
+    form->addChoice("dispLength", "Display length in", { "mm", "cm", "m", "in", "ft" }, juce::StringArray { "mm", "cm", "m", "in", "ft" }.indexOf(display.lengthUnit),
+                    "How lengths are shown. The stored geometry is always millimetres; changing this changes no dimension.");
+    form->addChoice("dispAngle", "Display angles in", { "deg", "rad" }, display.angleUnit == "rad" ? 1 : 0, "How angles are shown.");
+    form->addText("dispLenDec", "Length decimals", juce::String(display.lengthDecimals), "Displayed precision only; values are stored in full precision.");
+    form->addText("dispAngDec", "Angle decimals", juce::String(display.angleDecimals), "Displayed precision only.");
+    form->addButton("dispApply", "Apply display settings", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->applyDisplaySettings(); }); }, "Change how quantities are displayed (one undo step).");
+    juce::var selected;
+    if (items != nullptr)
+        for (const auto& p : *items)
+        {
+            const auto name = p["name"].toString(); const bool active = name == selectedParameter; if (active) selected = p;
+            form->addSlot("param_" + name, name, (bool) p["ok"] ? p["text"].toString() : juce::String("Error"), (bool) p["ok"] ? targetColour : juce::Colour(0xffe5605a), active,
+                          [this, name] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), name] { if (safe != nullptr) safe->selectParameter(name); }); },
+                          p["expression"].toString() + (p["description"].toString().isNotEmpty() ? "  -  " + p["description"].toString() : juce::String()) + ". Click to edit.");
+        }
+    form->addText("paramName", "Name", selected.isObject() ? selected["name"].toString() : juce::String(), "Letters, digits and underscores, starting with a letter: wallThickness.");
+    form->addText("paramExpr", "Value or formula", selected.isObject() ? selected["expression"].toString() : juce::String(), "3 mm, 45 deg, or a formula such as wallThickness * 2 or sin(30 deg) * armLength. Functions: sin cos tan asin acos atan atan2 sqrt abs min max round floor ceil pow exp ln log10 hypot; constants pi, e.");
+    form->addText("paramDesc", "Description", selected.isObject() ? selected["description"].toString() : juce::String(), "What the parameter is for (optional).");
+    juce::String note = "Type a name and a value such as 3 mm, or a formula such as wallThickness * 2, then Add parameter.";
+    if (selected.isObject())
+    {
+        note = (bool) selected["ok"] ? "= " + selected["text"].toString() + " (" + selected["kind"].toString() + ")" : "Error: " + selected["error"].toString();
+        juce::StringArray users; if (auto* u = selected["usedBy"].getArray()) for (const auto& v : *u) users.add(v.toString());
+        note << (users.isEmpty() ? juce::String(". Nothing uses it yet.") : ". Used by " + users.joinIntoString(", ") + ".");
+    }
+    form->addNote("paramResult", note, 4);
+    form->addButton("paramAdd", "Add parameter", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("add"); }); }, "Create a named parameter from the fields above (one undo step).");
+    form->addButton("paramCheck", "Check expression", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("check"); }); }, "Evaluate the expression without storing it, and show its value or what is wrong.");
+    if (selected.isObject())
+    {
+        form->addButton("paramUpdate", "Update selected (rename / edit)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("update"); }); }, "Apply the name, formula and description to the selected parameter. Renaming rewrites every formula that uses it; every dependent dimension, sketch and solid is recalculated, or nothing changes.");
+        form->addButton("paramDelete", "Delete selected", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("delete"); }); }, "Remove the selected parameter. Refused while a formula or dimension still uses it.");
+        form->addButton("paramClear", "Clear selection", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("clear"); }); }, "Deselect the parameter to enter a new one.");
+    }
 }
 
 void CadWorkspacePanel::sketchGeometryAdded(const juce::String& what,const juce::String& entityOrGroup)

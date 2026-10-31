@@ -19,6 +19,9 @@
 //                           spline end - line / circle / arc / spline end: the stored unit end direction is parallel to the line, perpendicular to the radius, parallel
 //   concentric / equalLength / equalRadius, midpoint (point at the middle of a line), symmetric (two points about a line, "axis:x" or "axis:y")
 //   angle                   line against the horizontal, directed angle between two lines, or the sweep of an arc, in degrees
+//   hdistance / vdistance   x2 - x1 = +-value, y2 - y1 = +-value       (two points; the direction they were drawn in is kept)
+//   pdistance               |p2 - p1| = value                          (two points, aligned)
+//   linedistance            signed distance of a point from a line = +-value   (first: point, second: line; the side it was drawn on is kept)
 //   pointOn                 point on a line (infinite), circle or arc (its full circle), ellipse, or Bezier curve
 // plus, implicitly, the three right angles of a Rectangle-tool group (four lines sharing a groupId).
 namespace djehuti::cad
@@ -61,6 +64,14 @@ CadSketchSolveReport analyze(const CadSketch& sketch);
 
 // True for the Order 3 geometric relations (parallel, perpendicular, collinear, tangent, concentric, equalLength, equalRadius, midpoint, symmetric, angle, pointOn).
 bool isGeometricType(const juce::String& type);
+
+// True for the driving dimension types: length / distance (a line), radius, diameter, angle, hdistance / vdistance (between two points, along the sketch
+// axes), pdistance (aligned, between two points) and linedistance (a point to a line, perpendicular).
+bool isDimensionType(const juce::String& type);
+
+// The value a dimension has in the sketch as it is now (millimetres, or degrees for angle), without changing anything. Used for reference dimensions and to
+// start a new driving dimension at the current size. False with a reason when the named geometry cannot take that dimension.
+bool measure(const CadSketch& sketch, const CadSketchConstraint& dimension, double& value, juce::String& error);
 
 // "Length 25 mm on line-5 (constraint-7)"
 juce::String describe(const CadSketchConstraint& constraint);

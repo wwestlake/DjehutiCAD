@@ -116,7 +116,7 @@ inline Dual arctan(const Dual& y, const Dual& x)
 enum Kind { kHorizontal, kVertical, kLength, kRadius, kCoincidentAxis, kHold, kRightAngle, kArcEnd,
             // generic kinds (value and gradient from residualOf)
             kParallel, kPerpendicular, kPointOnLine, kTangentLineCircle, kTangentCircles, kEqualLength, kPointOnCircle, kPointOnEllipse, kPointOnBezier,
-            kAngleLines, kAngleLine, kUnit, kTanParallel, kTanRadial, kTanTan, kSymPerp, kSymMid, kLinear };
+            kAngleLines, kAngleLine, kUnit, kTanParallel, kTanRadial, kTanTan, kSymPerp, kSymMid, kLinear, kPointLineDist };
 
 struct Equation
 {
@@ -230,6 +230,11 @@ template <class T> T residualOf(const Equation& q, const T* a)
             const T dx = a[6] - a[4], dy = a[7] - a[5];
             const T mx = (a[0] + a[2]) * 0.5 - a[4], my = (a[1] + a[3]) * 0.5 - a[5];
             return (dx * my - dy * mx) / lengthOf(dx, dy, a);
+        }
+        case kPointLineDist:       // signed distance of P (a0,a1) from the line a2..a5 on the side it was dimensioned on, minus the value
+        {
+            const T dx = a[4] - a[2], dy = a[5] - a[3];
+            return q.w[0] * ((dx * (a[1] - a[3]) - dy * (a[0] - a[2])) / lengthOf(dx, dy, a)) - q.value;
         }
         case kLinear:
         {
@@ -554,6 +559,27 @@ bool build(Model& m, std::vector<Equation>& out, juce::String& error, bool stric
             const auto& s = m.slots[(size_t) e];
             q.kind = kLength; q.n = 4; q.v[0] = s.x1; q.v[1] = s.y1; q.v[2] = s.x2; q.v[3] = s.y2; q.value = c.value; out.push_back(q);
         }
+        else if (c.type == "hdistance" || c.type == "vdistance" || c.type == "pdistance")
+        {
+            int ax = 0, ay = 0, bx = 0, by = 0;
+            if (!m.point(c.firstEntity, ax, ay) || !m.point(c.secondEntity, bx, by) || !(c.value > 0.0) || !std::isfinite(c.value)) { if (!fail("Invalid distance dimension between " + c.firstEntity + " and " + c.secondEntity + ".")) return false; continue; }
+            if (c.type == "pdistance") { q.kind = kLength; q.n = 4; q.v[0] = ax; q.v[1] = ay; q.v[2] = bx; q.v[3] = by; q.value = c.value; out.push_back(q); }
+            else
+            {
+                // The distance along one axis keeps the direction it was drawn in (first point to second).
+                const bool horizontal = c.type == "hdistance"; const double span = m.x[(size_t) (horizontal ? bx : by)] - m.x[(size_t) (horizontal ? ax : ay)], sign = span < 0.0 ? -1.0 : 1.0;
+                q.kind = kLinear; q.n = 2; q.v[0] = horizontal ? ax : ay; q.v[1] = horizontal ? bx : by; q.w[0] = -sign; q.w[1] = sign; q.value = c.value; out.push_back(q);
+            }
+        }
+        else if (c.type == "linedistance")
+        {
+            int px = 0, py = 0; const int le = m.find(c.secondEntity);
+            if (!m.point(c.firstEntity, px, py) || le < 0 || m.ents[(size_t) le]->type != "line" || m.find(c.firstEntity) == le || !(c.value > 0.0) || !std::isfinite(c.value)) { if (!fail("Invalid point-to-line distance between " + c.firstEntity + " and " + c.secondEntity + ".")) return false; continue; }
+            const auto& ls = m.slots[(size_t) le];
+            const double dx = m.x[(size_t) ls.x2] - m.x[(size_t) ls.x1], dy = m.x[(size_t) ls.y2] - m.x[(size_t) ls.y1];
+            const double side = dx * (m.x[(size_t) py] - m.x[(size_t) ls.y1]) - dy * (m.x[(size_t) px] - m.x[(size_t) ls.x1]);
+            q.kind = kPointLineDist; q.n = 6; q.v[0] = px; q.v[1] = py; q.v[2] = ls.x1; q.v[3] = ls.y1; q.v[4] = ls.x2; q.v[5] = ls.y2; q.w[0] = side < 0.0 ? -1.0 : 1.0; q.value = c.value; out.push_back(q);
+        }
         else if (c.type == "radius" || c.type == "diameter")
         {
             const int e = m.find(c.firstEntity);
@@ -803,6 +829,10 @@ juce::String label(const CadSketchConstraint& c)
     if (c.type == "vertical") return "Vertical";
     if (c.type == "fixed") return "Fixed";
     if (c.type == "length" || c.type == "distance") return "Length";
+    if (c.type == "hdistance") return "Horizontal distance";
+    if (c.type == "vdistance") return "Vertical distance";
+    if (c.type == "pdistance") return "Distance";
+    if (c.type == "linedistance") return "Distance to line";
     if (c.type == "radius") return "Radius";
     if (c.type == "diameter") return "Diameter";
     if (isGeometric(c.type)) return displayName(c.type);
@@ -843,14 +873,19 @@ juce::String listOf(const CadSketch& sketch, const juce::StringArray& ids)
 }
 
 bool isGeometricType(const juce::String& type) { return isGeometric(type); }
+bool isDimensionType(const juce::String& type)
+{
+    return type == "length" || type == "distance" || type == "radius" || type == "diameter" || type == "angle" || type == "hdistance" || type == "vdistance" || type == "pdistance" || type == "linedistance";
+}
 
 juce::String describe(const CadSketchConstraint& c)
 {
     juce::String s = label(c);
-    if (c.type == "length" || c.type == "distance" || c.type == "radius" || c.type == "diameter") s << " " << number(c.value) << " mm";
-    if (c.type == "angle") s << " " << number(c.value) << " deg";
+    if (c.type == "length" || c.type == "distance" || c.type == "radius" || c.type == "diameter" || c.type == "hdistance" || c.type == "vdistance" || c.type == "pdistance" || c.type == "linedistance")
+        s << " " << (c.expression.isNotEmpty() ? c.expression + " = " : juce::String()) << number(c.value) << " mm";
+    if (c.type == "angle") s << " " << (c.expression.isNotEmpty() ? c.expression + " = " : juce::String()) << number(c.value) << " deg";
     s << " on " << c.firstEntity.upToFirstOccurrenceOf(":", false, false);
-    if (c.secondEntity.isNotEmpty() && (c.type == "coincident" || isGeometric(c.type))) s << " and " << c.secondEntity.upToFirstOccurrenceOf(":", false, false);
+    if (c.secondEntity.isNotEmpty() && (c.type == "coincident" || isGeometric(c.type) || c.type == "hdistance" || c.type == "vdistance" || c.type == "pdistance" || c.type == "linedistance")) s << " and " << c.secondEntity.upToFirstOccurrenceOf(":", false, false);
     if (c.thirdEntity.isNotEmpty()) s << " about " << c.thirdEntity;
     return s + " (" + c.id + ")";
 }
@@ -1012,6 +1047,7 @@ bool solve(CadSketch& sketch, const Options& options, juce::String& error, CadSk
             const auto pinAll = [&](const juce::String& token) { const int e = m.find(token); if (e >= 0) for (const int var : m.varsOf(e)) soft[(size_t) var] = 1; };
             const auto pinReference = [&](const CadSketchConstraint& c)
             {
+                if (c.type == "linedistance") { pinAll(c.secondEntity); return true; }   // the line is the reference; the dimensioned point follows
                 if (!isGeometric(c.type) || (c.type == "angle" && c.secondEntity.isEmpty())) return false;
                 if (c.type == "midpoint" || c.type == "pointOn") pinAll(c.secondEntity);
                 else if (c.type == "symmetric") { pinAll(c.firstEntity); pinAll(c.thirdEntity); }
@@ -1025,7 +1061,7 @@ bool solve(CadSketch& sketch, const Options& options, juce::String& error, CadSk
                 int xv = 0, yv = 0;
                 if (pinReference(c)) continue;
                 if (c.type != "fixed" && m.point(c.firstEntity, xv, yv)) { soft[(size_t) xv] = 1; soft[(size_t) yv] = 1; }
-                if ((c.type == "length" || c.type == "distance" || c.type == "radius" || c.type == "diameter") && m.point(c.firstEntity, xv, yv)) dimensionAnchors.push_back({ xv, yv });
+                if ((c.type == "length" || c.type == "distance" || c.type == "radius" || c.type == "diameter" || c.type == "hdistance" || c.type == "vdistance" || c.type == "pdistance") && m.point(c.firstEntity, xv, yv)) dimensionAnchors.push_back({ xv, yv });
             }
             // A dimension that was just set or changed decides the geometry connected to it: only its anchor point stays where the edit put it, however many
             // coordinates the same edit moved (an edit that translates a whole rectangle and widens it, for one).

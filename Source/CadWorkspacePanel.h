@@ -117,6 +117,17 @@ private:
     // Order 3 constraint workflow: relations are created from the picked geometry, listed with their state, inspected, re-valued and deleted.
     void addGeometricConstraint(const juce::String& type);
     void addGeometricConstraintSection();
+    // Order 4: dimensions (the Dimension tool in the panel) and the document-level parameter editor.
+    void addDimensionSection();
+    void addParameterSection();
+    bool dimensionTokens(juce::String& type, juce::String& first, juce::String& second, juce::String& problem) const;
+    void placeDimension(bool reference);
+    void toggleSelectedDimensionMode();
+    bool isReferenceDimension(const juce::String& id) const;
+    void setDimensionLabelFromCanvas(const juce::String& id, double u, double v);
+    void selectParameter(const juce::String& name);
+    void parameterAction(const juce::String& action);
+    void applyDisplaySettings();
     bool constraintTokens(const juce::String& type, juce::String& first, juce::String& second, juce::String& third, double& value, juce::String& problem) const;
     double measuredRelationAngle() const;
     void selectSketchConstraint(const juce::String& id);
@@ -292,7 +303,7 @@ private:
     Task task = Task::none;
     juce::String booleanKind, sketchPlane, formContext;
     juce::StringArray sketchSelection;
-    juce::String selectedId, editingSketchId, sketchEntityId, sketchSecondEntityId, sketchVertexRef, sketchConstraintId;
+    juce::String selectedId, editingSketchId, sketchEntityId, sketchSecondEntityId, sketchVertexRef, sketchConstraintId, selectedParameter;
     juce::StringArray sketchPicks, sketchVertexRefs;   // geometry as clicked (groups are expanded in sketchSelection); selected vertices
     juce::String profileId, targetId, toolId;
     std::vector<int> filletEdges;

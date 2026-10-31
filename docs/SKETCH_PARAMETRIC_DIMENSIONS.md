@@ -1,0 +1,117 @@
+# Parametric dimensions, named parameters and expressions (Advanced Sketching, Order 4)
+
+Everything here belongs to the main modeling sketcher and its document. Dimensions are equations of the Order 1 simultaneous solver; parameters live in the
+CAD document and flow through the one existing `CadDocument::mutate` transaction (evaluate, solve, rebuild solids, write OCAF), so there is no second history
+or regeneration system.
+
+## Units and precision
+
+* Stored geometry is always millimetres; stored angles are degrees on constraints and radians inside expression values. Existing documents are unchanged.
+* The expression engine (`CadExpression.h/.cpp`) tracks physical dimensions: every value is a quantity with exponents of length and angle. `3 mm * 2` is a
+  length, `3 mm * 2 mm` an area, `sin(30 deg)` a plain number, and `3 mm + 2 deg` is an *invalid units* error.
+* Length units: `um mm cm m in ft mil`. Angle units: `deg rad` (and the degree sign). A unit follows a number or a parenthesised value (`(a + b) mm`).
+* A plain number is read in the consuming dimension's default unit (millimetres for a length, degrees for an angle).
+* Display settings (`CadDisplaySettings`: length unit mm cm m in ft, angle unit deg rad, decimals for each) change only how values are shown. A bare number
+  typed in the UI or API is written with the display unit before it is stored (`5` while inches are shown is stored as `5 in`), so switching the display unit
+  never changes the meaning of anything already stored, and displayed precision is independent of stored precision (full `double`).
+
+## Expressions
+
+Grammar, lowest to highest precedence: `a + b`, `a - b`; `a * b`, `a / b`; unary `-`/`+`; `a ^ b` (right associative); number [unit], parameter name,
+`function(args)`, `(expr) [unit]`. Constants: `pi`, `e`, `tau`. Functions: `sin cos tan` (angle argument), `asin acos atan` (plain number, give an angle),
+`atan2 hypot min max` (same-kind arguments), `sqrt abs round floor ceil sign pow exp ln log log10`.
+
+Diagnostics (plain language, with the character position where there is one; nothing is substituted for a failed expression):
+unknown parameter / function, circular dependency (the cycle is named: `a -> b -> a`), division by zero, invalid units (adding a length and an angle, a
+non-integer power of a dimensioned value, `sin(30)`), non-finite results, domain errors (`sqrt` of a negative number, `asin(2)`, `ln(0)`), syntax errors,
+and values that make an invalid dimension (zero or negative length, radius below 1e-6 mm, angle outside -360..360).
+
+## Named parameters
+
+`CadParameter { name, expression, description }`, stored in the document (`parameters` in the JSON form, container tag 13 in OCAF, so undo/redo and
+save/reopen include them). Names are letters, digits and underscores, start with a letter or underscore, and cannot be a unit, function or constant.
+`CadDocument` API (each one undoable command; a failure changes nothing):
+
+| call | effect |
+| --- | --- |
+| `addParameter(name, expression, description)` | new parameter; evaluated with everything else |
+| `setParameter(name, expression, description)` | edit; every dependent dimension is re-evaluated, sketches re-solved, solids rebuilt |
+| `renameParameter(name, newName)` | rewrites every parameter expression and dimension expression that uses it |
+| `deleteParameter(name)` | refused while a parameter or dimension uses it (the users are named) |
+| `parameterReport()` | values (mm / radians / number), kind, display text, error, `usedBy`, and the evaluation order |
+| `evaluateExpression(text, as)` | checks an expression without storing it |
+| `setDisplaySettings(...)` | display units and decimals only |
+
+Evaluation order is deterministic: definition order, with each parameter evaluated after everything it uses (depth first). Dependencies are tracked by the
+names an expression uses.
+
+## Dimensions
+
+Driving dimensions are sketch constraints (`CadSketchConstraint`) of these types; `expression` (optional) is the authority and `value` its last result:
+
+| type | geometry | equation |
+| --- | --- | --- |
+| `length` (`distance`) | a line | length = value |
+| `radius`, `diameter` | circle or arc (slot caps, polygon construction circle) | r = value, r = value / 2 |
+| `angle` | a line (to the horizontal), two lines, an arc (its sweep) | directed angle = value |
+| `hdistance`, `vdistance` | two points (line ends `line-3:p1`, centres `arc-2:c1`, points, circle centres) | x2 - x1 = +-value, y2 - y1 = +-value; the drawn direction is kept |
+| `pdistance` | two points | aligned distance = value |
+| `linedistance` | a point and a line | signed perpendicular distance = +-value on the drawn side; the line is the reference, the point moves |
+
+Slots are dimensioned by the radius of an end cap (width) and an aligned distance between the cap centres (length); polygons by the diameter of their
+construction circle, or the length of a side; rectangles by their width and height distances (existing numeric dimensions keep working and accept formulas).
+All of it is solved in sketch-local coordinates, so XY, XZ, YZ and free planes behave identically.
+
+Reference dimensions (`CadSketch::referenceDimensions`) never enter the solver. Their value is always measured from the geometry on demand (`sketchsolver::measure`),
+so they update by themselves, are drawn in parentheses with a grey dashed style, and survive save/reopen and regeneration. A reference dimension cannot be given a value.
+
+Switching mode: driving to reference is always allowed and leaves the geometry where it is. Reference to driving takes the measured value; it is refused
+(`over-constrain` message, nothing changed) when the sketch is already determined there. For the same reason a new driving dimension that would be redundant is
+refused with the advice to add it as a reference dimension.
+
+A numeric edit through the older paths (`setSketchEntityDimension`, `setSketchConstraintValue`, the entity panel) replaces the dimension's expression by the
+typed number. A value typed as a plain literal (`12 mm`, `45 deg`) is stored as a number; anything else is stored as an expression.
+
+## Propagation and transactions
+
+`applyParameters` runs inside the `mutate` of every parameter or dimension edit: parameters are evaluated in order; each dimension expression is evaluated and
+range checked; each sketch whose values changed is re-solved with the previous state as the edit baseline (so the reference geometry stays put and the solver
+moves the least); the usual rebuild then regenerates dependent solids. Any failure (evaluation, validation, solver conflict, rebuild) restores items,
+sketches, parameters and display settings and aborts the OCAF command, so geometry and solids are exactly as before and undo/redo stay one step per edit.
+
+## Persistence
+
+Sketch schema 3 is written when a sketch has reference dimensions, a dimension expression or a moved label (older builds refuse it with a clear message).
+Constraint JSON gains `expression`, `labelU`, `labelV` (only when set); sketches gain `referenceDimensions`; the document gains `parameters`
+`{ version, parameters: [{ name, expression, description }], display }`. Documents from before Order 4 load unchanged.
+
+## User interface
+
+* **Dimensions** (Select tool panel): choose a dimension type or leave *Auto*, type a value or formula (empty = the current size), press *Dimension (driving)* or
+  *Reference dimension*. Auto reads the selection: a line gives its length, a circle or arc its radius, two lines an angle, two Shift-clicked vertices (or
+  points, circle/arc centres) an aligned distance, a vertex and a line a perpendicular distance. The panel states what it will create or what is missing.
+* **Annotations** on the canvas: extension lines, dimension lines with arrowheads, radius/diameter leaders, angle arcs, and a label pill. Driving labels are
+  teal (amber redundant, red conflicting), reference labels grey in parentheses, a formula is marked `fx`, the selected one orange. They are computed in
+  sketch coordinates and drawn upright in screen space, so they stay legible on rotated planes. Dragging a label repositions the annotation (stored as an
+  offset, one undo step).
+* Selecting a dimension (label or list row) shows its value or formula, *Apply value*, *Make reference / Make driving* and *Delete* (also the Delete key).
+* **Parameters** (Model panel and Select tool panel): display units and decimals; the list of parameters with values (errors in red); name / formula /
+  description fields; *Add*, *Check expression*, *Update selected (rename / edit)*, *Delete selected*. The selected parameter's value, kind and everything that uses it
+  are shown.
+* Automation: `cad_parameters` and `cad_sketch_dimensions` agent tools; `CadCommandService` passthroughs for every call above.
+
+## Checks
+
+`djehuti_cad --cad-sketch-order4-check` covers the expression engine, parameters and diagnostics, every dimension type, reference dimensions and mode switching,
+regeneration of an extruded solid, transactional failure, undo/redo, save/reopen (native and JSON), display units, free rotated planes and the Order 2 geometry.
+
+## Remaining work (actionable)
+
+* Dimension annotations are drawn and dragged, but a dedicated canvas Dimension tool (click geometry, drag to place, type the value in place) is not built; the
+  panel's Dimension section is the tool today. In-canvas typing of a value on the label is also future work.
+* Parameters are limited to dimensions and other parameters; extrude depth, revolve angle, hole and pattern values could take parameters through the same
+  `applyParameters` pass.
+* Parameter units are fixed to the quantity kinds in `CadExpression` (length and angle); area/volume parameters evaluate but only length and angle consumers exist.
+* Symmetric/diameter-through-point dimensions, dimension of a spline's length or an ellipse's axes, arc length dimensions.
+* Spreadsheet-style parameter tables, import/export, groups and unit-aware plain `mm/s` style compound units.
+* Carried forward from Orders 2 and 3: advanced curve constraints (point on spline, G2), persistent references, viewport plane manipulation, spline editing, solver scalability.

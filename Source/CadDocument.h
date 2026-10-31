@@ -22,6 +22,7 @@
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 
+#include "CadExpression.h"
 #include "CadMechanics.h"
 #include "CadConstruction.h"
 #include "CadMaterials.h"
@@ -134,6 +135,26 @@ struct CadSketchConstraint
     // symmetric constraint ("line-3" or "axis:x" / "axis:y"); `value` is the angle in degrees for angle constraints.
     juce::String id, type, firstEntity, secondEntity, thirdEntity;
     double value = 0.0;
+    // Order 4: a dimension (length, distance, radius, diameter, angle, hdistance, vdistance, pdistance, linedistance) may be driven by an expression over
+    // the document's named parameters; `value` is then its last evaluated result (mm, or degrees for angle) and the expression is the authority.
+    // labelU / labelV place the annotation as an offset (sketch units) from its default position; labelSet is false until the user moves it.
+    juce::String expression;
+    double labelU = 0.0, labelV = 0.0;
+    bool labelSet = false;
+};
+
+// A named document-level parameter (Order 4). `expression` is the authority ("3 mm", "wallThickness * 2"); the evaluated value is derived.
+struct CadParameter
+{
+    juce::String name, expression, description;
+};
+
+// How quantities are shown. Never affects stored geometry (always millimetres) or the meaning of any expression.
+struct CadDisplaySettings
+{
+    juce::String lengthUnit = "mm", angleUnit = "deg";
+    int lengthDecimals = 3, angleDecimals = 2;
+    bool isDefault() const { return lengthUnit == "mm" && angleUnit == "deg" && lengthDecimals == 3 && angleDecimals == 2; }
 };
 
 struct CadSketchMirror
@@ -162,12 +183,17 @@ struct CadSketch
     {
         if (plane == "CUSTOM" || plane == "REF" || planeSpin != 0.0 || (plane == "FACE" && offset != 0.0)) return true;
         for (const auto& e : entities) if (e.type == "point" || e.type == "arc" || e.type == "spline") return true;
+        if (!referenceDimensions.empty()) return true;
+        for (const auto& c : constraints)
+            if (c.expression.isNotEmpty() || c.labelSet) return true;
         for (const auto& c : constraints)
             if (c.type != "coincident" && c.type != "horizontal" && c.type != "vertical" && c.type != "fixed" && c.type != "length" && c.type != "distance" && c.type != "radius" && c.type != "diameter") return true;
         return false;
     }
     std::vector<CadSketchEntity> entities;
     std::vector<CadSketchConstraint> constraints;
+    // Order 4: reference (non-driving) dimensions. They measure the geometry and never take part in the solve; their value is always measured on demand.
+    std::vector<CadSketchConstraint> referenceDimensions;
     juce::String symmetryMode="off";double symmetryX=0,symmetryY=0;
     std::vector<CadSketchMirror> mirrors;
     // Display only: features, other sketches and assembly instances shown as background references while this
@@ -299,6 +325,30 @@ public:
     bool setSketchConstraintValue(const juce::String& sketchId, const juce::String& constraintId, double value, juce::String& error);
     // Every constraint with its description, state ("ok", "redundant" or "conflict") and the geometry it acts on, plus the sketch's solve report.
     bool sketchConstraintList(const juce::String& sketchId, juce::var& list, juce::String& error) const;
+
+    // ---- Order 4: parametric dimensions, named parameters and expressions (CadParameters.cpp, docs/SKETCH_PARAMETRIC_DIMENSIONS.md) ----
+    // Every call is one undoable command; evaluation, solving and the rebuild of dependent solids are one transaction, so a failure changes nothing.
+    const std::vector<CadParameter>& namedParameters() const { return parameters; }
+    const CadDisplaySettings& displaySettings() const { return display; }
+    bool addParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error);
+    bool setParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error);
+    bool renameParameter(const juce::String& name, const juce::String& newName, juce::String& error);      // expressions that use it are rewritten
+    bool deleteParameter(const juce::String& name, juce::String& error);                                   // refused while anything uses it
+    bool setDisplaySettings(const CadDisplaySettings& settings, juce::String& error);
+    // { parameters: [{ name, expression, description, value, kind, text, error, usedBy: [...] }], display, ok }. Never changes the document.
+    juce::var parameterReport() const;
+    // Evaluates an expression against the current parameters without storing it: { ok, value (mm / rad / number), kind, text, error, references }.
+    juce::var evaluateExpression(const juce::String& expression, const juce::String& as = {}) const;
+    // Adds a dimension. `expression` empty = the current measured value; driving dimensions join the solve, reference ones only measure.
+    bool addSketchDimension(const juce::String& sketchId, const juce::String& type, const juce::String& first, const juce::String& second, const juce::String& expression, bool reference, juce::String& dimensionId, juce::String& error);
+    bool setDimensionExpression(const juce::String& sketchId, const juce::String& dimensionId, const juce::String& expression, juce::String& error);
+    bool setDimensionMode(const juce::String& sketchId, const juce::String& dimensionId, bool driving, juce::String& error);
+    bool deleteSketchDimension(const juce::String& sketchId, const juce::String& dimensionId, juce::String& error);
+    bool setDimensionLabel(const juce::String& sketchId, const juce::String& dimensionId, double offsetU, double offsetV, juce::String& error);
+    // Driving and reference dimensions of a sketch with their current values, expressions, states and display text.
+    bool sketchDimensionList(const juce::String& sketchId, juce::var& list, juce::String& error) const;
+    // Which dimension kind a pick suggests: "length", "radius", "angle", "pdistance", "linedistance", or empty. `entities` are constraint tokens.
+    juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const;
     // Degrees of freedom and constraint state of a sketch: { state: fullyConstrained | underConstrained | redundant | conflicting, degreesOfFreedom, redundant: [...], conflicts: [...], summary }.
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const;
     // Interactive editing; each call is one undoable command.
@@ -489,6 +539,15 @@ private:
     juce::String serialize() const;
     bool deserialize(const juce::String& json, juce::String& error);
     juce::String serializeSketches() const;
+    juce::String serializeParameters() const;
+    bool deserializeParameters(const juce::var& data, juce::String& error);
+    bool restoreParametersFromOCAF(juce::String& error);
+    // Evaluates every parameter in dependency order (a parameter is evaluated after everything it uses; ties keep definition order).
+    struct ParameterValue { expr::Quantity quantity; bool ok = false; juce::String error; };
+    bool evaluateParameters(const std::vector<CadParameter>& list, std::map<juce::String, ParameterValue>& values, juce::StringArray& order) const;
+    // Re-evaluates every dimension expression with the current parameters and re-solves the sketches whose values changed. Used inside mutate().
+    bool applyParameters(juce::String& error);
+    bool evaluateDimension(const CadSketchConstraint& c, const std::map<juce::String, ParameterValue>& values, double& value, juce::String& error) const;
     bool deserializeSketches(const juce::String& json, juce::String& error);
     bool restoreMechanicsFromOCAF(juce::String& error);
     bool restoreMaterialsFromOCAF(juce::String& error);
@@ -553,6 +612,9 @@ private:
     CadMaterials materials;
     mfg::ManufacturingData manufacturing;
     std::uint64_t manufacturingSerial = 0;
+    std::vector<CadParameter> parameters;
+    juce::String forcedSketch;   // applyParameters re-solves this sketch even when no expression value changed
+    CadDisplaySettings display;
     CadSheetStocks sheetStocks;
     CadAnalysisCases analysisCases;
     std::optional<kit::CadCraftKitMetadata> kitMetadata;
@@ -612,6 +674,23 @@ public:
     bool deleteSketchConstraint(const juce::String& sketchId, const juce::String& constraintId, juce::String& error) { return model.deleteSketchConstraint(sketchId, constraintId, error); }
     bool setSketchConstraintValue(const juce::String& sketchId, const juce::String& constraintId, double value, juce::String& error) { return model.setSketchConstraintValue(sketchId, constraintId, value, error); }
     bool sketchConstraintList(const juce::String& sketchId, juce::var& list, juce::String& error) const { return model.sketchConstraintList(sketchId, list, error); }
+    // Order 4: parameters, expressions and dimensions (see CadDocument)
+    const std::vector<CadParameter>& namedParameters() const { return model.namedParameters(); }
+    const CadDisplaySettings& displaySettings() const { return model.displaySettings(); }
+    bool addParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error) { return model.addParameter(name, expression, description, error); }
+    bool setParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error) { return model.setParameter(name, expression, description, error); }
+    bool renameParameter(const juce::String& name, const juce::String& newName, juce::String& error) { return model.renameParameter(name, newName, error); }
+    bool deleteParameter(const juce::String& name, juce::String& error) { return model.deleteParameter(name, error); }
+    bool setDisplaySettings(const CadDisplaySettings& settings, juce::String& error) { return model.setDisplaySettings(settings, error); }
+    juce::var parameterReport() const { return model.parameterReport(); }
+    juce::var evaluateExpression(const juce::String& expression, const juce::String& as = {}) const { return model.evaluateExpression(expression, as); }
+    bool addSketchDimension(const juce::String& sketchId, const juce::String& type, const juce::String& first, const juce::String& second, const juce::String& expression, bool reference, juce::String& dimensionId, juce::String& error) { return model.addSketchDimension(sketchId, type, first, second, expression, reference, dimensionId, error); }
+    bool setDimensionExpression(const juce::String& sketchId, const juce::String& dimensionId, const juce::String& expression, juce::String& error) { return model.setDimensionExpression(sketchId, dimensionId, expression, error); }
+    bool setDimensionMode(const juce::String& sketchId, const juce::String& dimensionId, bool driving, juce::String& error) { return model.setDimensionMode(sketchId, dimensionId, driving, error); }
+    bool deleteSketchDimension(const juce::String& sketchId, const juce::String& dimensionId, juce::String& error) { return model.deleteSketchDimension(sketchId, dimensionId, error); }
+    bool setDimensionLabel(const juce::String& sketchId, const juce::String& dimensionId, double offsetU, double offsetV, juce::String& error) { return model.setDimensionLabel(sketchId, dimensionId, offsetU, offsetV, error); }
+    bool sketchDimensionList(const juce::String& sketchId, juce::var& list, juce::String& error) const { return model.sketchDimensionList(sketchId, list, error); }
+    juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const { return model.suggestDimension(sketchId, tokens); }
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const { return model.sketchSolveStatus(sketchId, status, error); }
     bool addSketchPoint(const juce::String& s, double x, double y, juce::String& id, juce::String& error) { return model.addSketchPoint(s, x, y, id, error); }
     bool addSketchArc(const juce::String& s, double cx, double cy, double x1, double y1, double x2, double y2, juce::String& id, juce::String& error) { return model.addSketchArc(s, cx, cy, x1, y1, x2, y2, id, error); }

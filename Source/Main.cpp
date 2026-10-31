@@ -34,7 +34,7 @@ bool runSketchUsabilityCheck(juce::var&);
 bool runCadWorkflowUiCheck(juce::var&);
 bool runSketchLineRepairCheck(juce::var&);
 namespace djehuti::cad { bool runCadSurfaceCreationCheck(juce::var&); bool runCadSurfacePhase2Check(juce::var&); }
-namespace djehuti::cad { bool runCadSketchSolverCheck(juce::var&); bool runCadSketchOrder2Check(juce::var&); bool runCadSketchOrder3Check(juce::var&); bool runCadLayoutSourceCheck(juce::var&); bool runCadMeshCheck(juce::var&); bool runCadTextCheck(juce::var&, int); bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
+namespace djehuti::cad { bool runCadSketchSolverCheck(juce::var&); bool runCadSketchOrder2Check(juce::var&); bool runCadSketchOrder3Check(juce::var&); bool runCadSketchOrder4Check(juce::var&); bool runCadLayoutSourceCheck(juce::var&); bool runCadMeshCheck(juce::var&); bool runCadTextCheck(juce::var&, int); bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
 
 #include <BRepBndLib.hxx>
 #include <Poly_Triangulation.hxx>
@@ -2505,6 +2505,15 @@ public:
             {
                 juce::var report; const bool ok = djehuti::cad::runCadSketchOrder2Check(report);
                 juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-sketch-order2-check.result.json").replaceWithText(juce::JSON::toString(report, false));
+                setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
+            });
+        }
+        if (commandLine.startsWith("--cad-sketch-order4-check"))
+        {
+            juce::MessageManager::callAsync([this]
+            {
+                juce::var report; const bool ok = djehuti::cad::runCadSketchOrder4Check(report);
+                juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-sketch-order4-check.result.json").replaceWithText(juce::JSON::toString(report, false));
                 setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
             });
         }

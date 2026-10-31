@@ -95,7 +95,7 @@
         g.setFont(juce::Font(11.0f, juce::Font::bold));
         for (const auto& c : *list)
         {
-            const auto type = c["type"].toString(); if (type == "coincident") continue;
+            const auto type = c["type"].toString(); if (type == "coincident" || djehuti::cad::sketchsolver::isDimensionType(type)) continue;   // dimensions have their own annotations
             const auto first = c["first"].toString(), second = c["second"].toString(), third = c["third"].toString();
             std::vector<Point> anchors; Point p, q;
             const bool centres = type == "concentric";
