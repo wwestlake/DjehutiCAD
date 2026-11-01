@@ -105,7 +105,15 @@ std::string DjehutiCAD::runFaceCommand(const juce::Component::SafePointer<Djehut
                 ok = safe->cadService->setDisplaySettings(settings, error);
             }
             else if (action == "feature_list") { const auto list = safe->cadService->featurePropertyList(parsed.getProperty("feature", "").toString(), error); ok = error.isEmpty(); if (ok) reply->setProperty("properties", list); }
-            else if (action == "feature_set") ok = safe->cadService->setFeatureExpression(parsed.getProperty("feature", "").toString(), parsed.getProperty("property", "").toString(), expression, error);
+            else if (action == "feature_set")
+            {
+                // `properties` [{property, expression}] applies several fields in one transaction; otherwise the single property/expression pair.
+                std::vector<std::pair<juce::String, juce::String>> edits;
+                if (auto* many = parsed.getProperty("properties", juce::var()).getArray())
+                    for (const auto& item : *many) edits.push_back({ item.getProperty("property", "").toString(), item.getProperty("expression", "").toString() });
+                else edits.push_back({ parsed.getProperty("property", "").toString(), expression });
+                ok = safe->cadService->setFeatureExpressions(parsed.getProperty("feature", "").toString(), edits, error);
+            }
             else error = "action is list, add, set, rename, delete, evaluate, display, feature_list or feature_set.";
             if (ok && action != "list" && action != "evaluate") reply->setProperty("report", safe->cadService->parameterReport());
         }

@@ -142,3 +142,9 @@ with plain numeric features load and behave exactly as before; the expression is
 
 Not parameterized: box/cylinder/fillet/chamfer sizes, mirror (no numeric property), through-all hole depth (ignored), revolve axis, hole position through the sketch system
 (holes are positioned by face U/V, which accept expressions but are not sketch dimensions), sweep/loft/gear/other modeling features.
+
+## Order 6: sketch-positioned holes, atomic edits, JSON interchange
+
+- **Sketch-positioned holes.** A hole may carry `sketch` + `sketchEntity` (a point, circle, arc or ellipse centre of a solved sketch that lies in the hole's face plane, e.g. a sketch attached to that face). The centre is re-read from the solved sketch at every regeneration, so sketch dimensions and parameters move the hole. U/V remain the default; U/V expressions are refused while a sketch drives the position, and clearing the reference (`sketch:""`, `sketchEntity:""`) freezes the hole where the sketch put it. The sketch cannot be deleted while a hole uses it. Unresolved or off-plane references are rejected without changing the document.
+- **Atomic apply.** `setFeatureExpressions(feature, edits)` (inspector *Apply parameters*, agent `feature_set` with `properties`) applies all edited fields in one transaction: one undo step, whole-edit rejection on any failure, unchanged expressions preserved.
+- **JSON interchange.** The versioned JSON carries the `parameters` block (parameter definitions, `featureExpressions` as feature/property/expression, display settings) plus the hole sketch reference. Import runs through the normal load path, validates the expressions, and a rejected import leaves the open document (and its OCAF application) untouched.

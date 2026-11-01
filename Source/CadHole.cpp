@@ -51,17 +51,18 @@ CadFaceOrigins toolNames(const TopoDS_Shape& shape,const juce::String& owner,con
 
 juce::var holeParametersToJson(const CadHoleParameters& p)
 {
-    auto* o=new juce::DynamicObject();o->setProperty("face",p.face);o->setProperty("style",p.style);o->setProperty("u",p.u);o->setProperty("v",p.v);o->setProperty("diameter",p.diameter);o->setProperty("depth",p.depth);o->setProperty("throughAll",p.throughAll);o->setProperty("headDiameter",p.headDiameter);o->setProperty("headDepth",p.headDepth);o->setProperty("countersinkAngleDegrees",p.countersinkAngleDegrees);return o;
+    auto* o=new juce::DynamicObject();o->setProperty("face",p.face);o->setProperty("style",p.style);if(p.sketch.isNotEmpty()){o->setProperty("sketch",p.sketch);o->setProperty("sketchEntity",p.sketchEntity);}o->setProperty("u",p.u);o->setProperty("v",p.v);o->setProperty("diameter",p.diameter);o->setProperty("depth",p.depth);o->setProperty("throughAll",p.throughAll);o->setProperty("headDiameter",p.headDiameter);o->setProperty("headDepth",p.headDepth);o->setProperty("countersinkAngleDegrees",p.countersinkAngleDegrees);return o;
 }
 
 bool readHoleParameters(const juce::var& args,CadHoleParameters& p,juce::String& error)
 {
     if(!args.isObject()){error="Hole parameters must be an object.";return false;}auto copy=p;
-    for(const auto& prop:args.getDynamicObject()->getProperties())if(!juce::StringArray{"face","style","u","v","diameter","depth","throughAll","headDiameter","headDepth","countersinkAngleDegrees"}.contains(prop.name.toString())){error="Unknown Hole parameter: "+prop.name.toString();return false;}
+    for(const auto& prop:args.getDynamicObject()->getProperties())if(!juce::StringArray{"face","style","sketch","sketchEntity","u","v","diameter","depth","throughAll","headDiameter","headDepth","countersinkAngleDegrees"}.contains(prop.name.toString())){error="Unknown Hole parameter: "+prop.name.toString();return false;}
     for(const auto& item:std::vector<std::pair<const char*,double*>>{{"u",&copy.u},{"v",&copy.v},{"diameter",&copy.diameter},{"depth",&copy.depth},{"headDiameter",&copy.headDiameter},{"headDepth",&copy.headDepth},{"countersinkAngleDegrees",&copy.countersinkAngleDegrees}})
         if(args.hasProperty(item.first)){const auto v=args[item.first];if(!numeric(v)||!std::isfinite((double)v)){error=juce::String(item.first)+" must be a finite number.";return false;}*item.second=(double)v;}
-    for(const auto* key:{"face","style"})if(args.hasProperty(key))
-    {if(!args[key].isString()){error=juce::String(key)+" must be a string.";return false;}if(juce::String(key)=="face")copy.face=args[key].toString();else copy.style=args[key].toString();}
+    for(const auto* key:{"face","style","sketch","sketchEntity"})if(args.hasProperty(key))
+    {if(!args[key].isString()){error=juce::String(key)+" must be a string.";return false;}const juce::String k(key);if(k=="face")copy.face=args[key].toString();else if(k=="style")copy.style=args[key].toString();else if(k=="sketch")copy.sketch=args[key].toString();else copy.sketchEntity=args[key].toString();}
+    if(copy.sketch.isEmpty()!=copy.sketchEntity.isEmpty()){error="A sketch-positioned hole needs both a sketch and a sketch entity (point, circle, arc or ellipse).";return false;}
     if(args.hasProperty("throughAll")){if(!args["throughAll"].isBool()){error="throughAll must be a boolean.";return false;}copy.throughAll=(bool)args["throughAll"];}
     if(copy.face.isEmpty()){error="Choose a persistently named planar face.";return false;}
     if(!juce::StringArray{"plain","counterbore","countersink"}.contains(copy.style)){error="Hole style must be plain, counterbore or countersink.";return false;}
@@ -120,10 +121,29 @@ TopoDS_Shape makeHoleCutter(const CadHoleParameters& p,const CadSketchFrame& fra
     return tool;
 }
 
+bool CadDocument::holeSketchCentre(const CadHoleParameters& p,const CadSketchFrame& support,double& u,double& v,juce::String& error,juce::StringArray& active)
+{
+    const auto* sketch=findSketch(p.sketch);
+    if(sketch==nullptr){error="Hole position references sketch "+p.sketch+", which does not exist.";return false;}
+    const CadSketchEntity* entity=nullptr;for(const auto& e:sketch->entities)if(e.id==p.sketchEntity){entity=&e;break;}
+    if(entity==nullptr){error="Hole position references "+p.sketchEntity+", which is not in sketch "+p.sketch+".";return false;}
+    double x=0,y=0;
+    if(entity->type=="point"||entity->type=="circle"||entity->type=="ellipse"){x=entity->x1;y=entity->y1;}
+    else if(entity->type=="arc"){x=entity->cx1;y=entity->cy1;}
+    else{error="Hole position needs a point, circle, arc or ellipse; "+p.sketchEntity+" is a "+entity->type+".";return false;}
+    if(!std::isfinite(x)||!std::isfinite(y)){error="Sketch entity "+p.sketchEntity+" has no solved position.";return false;}
+    CadSketchFrame frame;if(!resolveSketchFrame(*sketch,frame,error,active))return false;
+    const auto world=frame.origin.Translated(gp_Vec(frame.u)*x+gp_Vec(frame.v)*y);
+    const gp_Vec delta(support.origin,world);
+    if(std::abs(delta.Dot(gp_Vec(support.normal)))>1e-6*std::max(1.0,delta.Magnitude())+1e-4){error="Sketch entity "+p.sketchEntity+" does not lie on the hole's support face plane; the sketch must be on or parallel-coincident with that face.";return false;}
+    u=delta.Dot(gp_Vec(support.u));v=delta.Dot(gp_Vec(support.v));return true;
+}
+
 TopoDS_Shape CadDocument::drillShape(const CadFeature& feature,const TopoDS_Shape& source,const CadFaceOrigins& sourceNames,CadFaceOrigins& origins,juce::String& error,juce::StringArray& active)
 {
     CadHoleParameters p=feature.hole;if(!readHoleParameters(holeParametersToJson(p),p,error))return {};
     CadSketchFrame frame;TopoDS_Face face;if(!holeSupport(feature.targetFeatureId,p.face,frame,face,error,active))return {};
+    if(p.sketch.isNotEmpty()&&!holeSketchCentre(p,frame,p.u,p.v,error,active))return {};
     const auto centre=frame.origin.Translated(gp_Vec(frame.u)*p.u+gp_Vec(frame.v)*p.v);
     BRepClass_FaceClassifier classifier(face,centre,1e-7);
     if(classifier.State()!=TopAbs_IN){error="Hole centre is outside the selected face or lies on an edge/existing opening. Adjust U/V positioning.";return {};}
@@ -182,11 +202,21 @@ juce::var CadDocument::holeCommand(const juce::var& args)
         }
         auto definition=juce::JSON::parse(juce::JSON::toString(params,false,17));definition.getDynamicObject()->removeProperty("target");
         if(!readHoleParameters(definition,p,error))return fail("invalid_arguments",error);
+        if(action=="update"&&feature->hole.sketch.isNotEmpty()&&p.sketch.isEmpty()&&!params.hasProperty("u")&&!params.hasProperty("v"))
+        {   // releasing a sketch reference freezes the hole where the sketch currently puts it
+            CadSketchFrame frame;TopoDS_Face face;juce::StringArray active;
+            if(!holeSupport(target,p.face,frame,face,error,active)||!holeSketchCentre(feature->hole,frame,p.u,p.v,error,active))return fail("invalid_reference",error);
+        }
+        if(p.sketch.isNotEmpty())
+        {
+            CadSketchFrame frame;TopoDS_Face face;juce::StringArray active;if(!holeSupport(target,p.face,frame,face,error,active))return fail("invalid_face",error);
+            if(!holeSketchCentre(p,frame,p.u,p.v,error,active))return fail("invalid_reference",error);
+        }
         auto created=id;
         const bool ok=mutate([&](juce::String&)
         {
             if(action=="create"){CadFeature f;f.id=newId("hole",nextNumber++);f.name="Hole "+juce::String(nextNumber-1);f.type="hole";items.push_back(f);created=f.id;}
-            for(auto& f:items)if(f.id==created){const CadFeature before=f;f.targetFeatureId=target;f.firstOperand=target;f.hole=p;releaseEditedFeatureExpressions(before);}
+            for(auto& f:items)if(f.id==created){const CadFeature before=f;f.targetFeatureId=target;f.firstOperand=target;f.hole=p;releaseEditedFeatureExpressions(before);if(p.sketch.isNotEmpty())std::erase_if(featureExpressions,[&](const auto& fe){return fe.feature==created&&(fe.property=="u"||fe.property=="v");});}
             for(auto& f:items)if(f.id==target)f.visible=false;return true;
         },error);
         if(!ok)return fail("modeling_failed",error);id=created;feature=find(id);

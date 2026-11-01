@@ -69,6 +69,8 @@ juce::String latheStationsText(const juce::var& stations);
 struct CadHoleParameters
 {
     juce::String face, style = "plain";
+    // Optional sketch-driven centre (Order 6): a point/circle/arc/ellipse entity of `sketch`. When set, U/V are derived from it at regeneration.
+    juce::String sketch, sketchEntity;
     double u = 0, v = 0, diameter = 6, depth = 10;
     bool throughAll = false;
     double headDiameter = 12, headDepth = 3, countersinkAngleDegrees = 90;
@@ -359,6 +361,8 @@ public:
     juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const;
     // Feature properties driven by expressions (Order 5). An empty expression releases the property; featurePropertyList lists what a feature offers.
     bool setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error);
+    // Several properties of one feature in ONE transaction (one undo step; any failure rolls all of them back).
+    bool setFeatureExpressions(const juce::String& featureId, const std::vector<std::pair<juce::String, juce::String>>& edits, juce::String& error);
     juce::var featurePropertyList(const juce::String& featureId, juce::String& error) const;
     // Degrees of freedom and constraint state of a sketch: { state: fullyConstrained | underConstrained | redundant | conflicting, degreesOfFreedom, redundant: [...], conflicts: [...], summary }.
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const;
@@ -585,6 +589,8 @@ private:
     bool sketchProfiles(const CadSketch& sketch, const CadSketchFrame& frame, std::vector<TopoDS_Face>& faces, juce::String& error, std::vector<std::pair<TopoDS_Shape, juce::String>>* edgeEntities = nullptr) const;
     TopoDS_Shape extrudeSketch(const CadSketch& sketch, const CadSketchFrame& frame, double depth, bool reverse, juce::String& error, CadFaceOrigins* origins = nullptr, const juce::String& owner = {}) const;
     TopoDS_Shape revolveSketch(const CadFeature&, const CadSketch&, const CadSketchFrame&, CadFaceOrigins&, juce::String& error);
+    // Order 6: face-local (u,v) of the sketch entity a hole references, via the solved sketch and the hole support frame.
+    bool holeSketchCentre(const CadHoleParameters& p, const CadSketchFrame& support, double& u, double& v, juce::String& error, juce::StringArray& active);
     bool holeSupport(const juce::String& target, const juce::String& face, CadSketchFrame&, TopoDS_Face&, juce::String& error, juce::StringArray& active);
     TopoDS_Shape drillShape(const CadFeature&, const TopoDS_Shape& target, const CadFaceOrigins&, CadFaceOrigins&, juce::String& error, juce::StringArray& active);
     TopoDS_Shape replicateShape(const CadFeature&, CadFaceOrigins&, juce::String& error, juce::StringArray& active);
@@ -707,6 +713,7 @@ public:
     bool sketchDimensionList(const juce::String& sketchId, juce::var& list, juce::String& error) const { return model.sketchDimensionList(sketchId, list, error); }
     juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const { return model.suggestDimension(sketchId, tokens); }
     bool setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error) { return model.setFeatureExpression(featureId, property, expression, error); }
+    bool setFeatureExpressions(const juce::String& featureId, const std::vector<std::pair<juce::String, juce::String>>& edits, juce::String& error) { return model.setFeatureExpressions(featureId, edits, error); }
     juce::var featurePropertyList(const juce::String& featureId, juce::String& error) const { return model.featurePropertyList(featureId, error); }
     bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const { return model.sketchSolveStatus(sketchId, status, error); }
     bool addSketchPoint(const juce::String& s, double x, double y, juce::String& id, juce::String& error) { return model.addSketchPoint(s, x, y, id, error); }

@@ -673,17 +673,32 @@ void CadDocument::releaseEditedFeatureExpressions(const CadFeature& before)
 
 bool CadDocument::setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error)
 {
+    return setFeatureExpressions(featureId, { { property, expression } }, error);
+}
+
+// All edits of one feature are applied in a single mutate: one validation/regeneration pass, one undo step, and any failure rolls every edit back.
+bool CadDocument::setFeatureExpressions(const juce::String& featureId, const std::vector<std::pair<juce::String, juce::String>>& edits, juce::String& error)
+{
+    if (edits.empty()) return true;
     return mutate([&](juce::String& e)
     {
         const auto* feature = find(featureId);
         if (feature == nullptr || feature->type == "sketch") { e = "Unknown feature: " + featureId; return false; }
-        const auto* def = propDef(feature->type, property);
-        if (def == nullptr) { e = feature->name + " has no parameterizable property '" + property + "'."; return false; }
-        std::erase_if(featureExpressions, [&](const auto& fe) { return fe.feature == featureId && fe.property == property; });
-        if (expression.trim().isNotEmpty())
+        for (size_t i = 0; i < edits.size(); ++i)
+            for (size_t j = i + 1; j < edits.size(); ++j)
+                if (edits[i].first == edits[j].first) { e = "Property '" + edits[i].first + "' is edited twice in one apply."; return false; }
+        for (const auto& edit : edits)
         {
-            const auto text = def->kind == PropKind::count ? expression.trim() : expr::canonicalEntry(expression, def->kind == PropKind::angle, display.lengthUnit, display.angleUnit);
-            featureExpressions.push_back({ featureId, property, text });
+            const auto* def = propDef(feature->type, edit.first);
+            if (def == nullptr) { e = feature->name + " has no parameterizable property '" + edit.first + "'."; return false; }
+            if (feature->type == "hole" && (edit.first == "u" || edit.first == "v") && feature->hole.sketch.isNotEmpty())
+            { e = feature->name + " is positioned by sketch geometry (" + feature->hole.sketch + " / " + feature->hole.sketchEntity + "); clear that reference to use U/V."; return false; }
+            std::erase_if(featureExpressions, [&](const auto& fe) { return fe.feature == featureId && fe.property == edit.first; });
+            if (edit.second.trim().isNotEmpty())
+            {
+                const auto text = def->kind == PropKind::count ? edit.second.trim() : expr::canonicalEntry(edit.second, def->kind == PropKind::angle, display.lengthUnit, display.angleUnit);
+                featureExpressions.push_back({ featureId, edit.first, text });
+            }
         }
         return applyParameters(e);   // an empty expression just releases the property; it keeps its current number
     }, error);

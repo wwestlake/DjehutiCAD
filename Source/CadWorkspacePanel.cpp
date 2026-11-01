@@ -4611,7 +4611,7 @@ void CadWorkspacePanel::applyFeatureExpressionFields(const juce::String& feature
 {
     if (form == nullptr) return;
     juce::String err; const auto list = service->featurePropertyList(featureId, err); const auto* props = list.getArray(); if (props == nullptr) { showError(err); return; }
-    int applied = 0;
+    std::vector<std::pair<juce::String, juce::String>> edits; std::vector<juce::String> labels;
     for (const auto& p : *props)
     {
         const auto key = "fx_" + p["property"].toString(); const auto text = form->text(key).trim();
@@ -4620,9 +4620,11 @@ void CadWorkspacePanel::applyFeatureExpressionFields(const juce::String& feature
         const bool numericShown = p["expression"].toString().isEmpty();
         // a field that was showing the plain value and is cleared simply stays a number
         if (text.isEmpty() && numericShown) continue;
-        if (!service->setFeatureExpression(featureId, p["property"].toString(), text, err)) { showError(p["label"].toString() + ": " + err); refreshFromDocument(true); rebuildTaskPanel(false); return; }
-        ++applied;
+        edits.push_back({ p["property"].toString(), text }); labels.push_back(p["label"].toString());
     }
+    const int applied = (int) edits.size();
+    // One transaction for every edited field: one undo step, and any invalid field rejects the whole apply.
+    if (applied > 0 && !service->setFeatureExpressions(featureId, edits, err)) { showError(err + " Nothing was changed."); refreshFromDocument(true); rebuildTaskPanel(false); return; }
     refreshFromDocument(true); rebuildTaskPanel(false);
     setMessage(applied == 0 ? juce::String("No parameter fields were changed.") : "Applied " + juce::String(applied) + " parameter field(s); dependent geometry was rebuilt.", 0);
 }
