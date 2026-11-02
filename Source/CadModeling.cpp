@@ -540,7 +540,7 @@ juce::var CadDocument::modelingCommand(const juce::String& type,const juce::var&
                 {items.erase(std::remove_if(items.begin(),items.end(),[&](const CadFeature& child){return available.contains(child.id);}),items.end());
                  auto& assigned=materials.assignments;assigned.erase(std::remove_if(assigned.begin(),assigned.end(),[&](const CadMaterialAssignment& value){return available.contains(value.featureId);}),assigned.end());}
             }
-            for(auto& value:items)if(value.id==created){value.modeling=p;value.firstOperand=isSurfaceType(type)?(modelingDependencies(p).isEmpty()?juce::String():modelingDependencies(p)[0]):type=="loft"?p["sections"][0].toString():type=="sweep"?p["profile"].toString():p["target"].toString();value.targetFeatureId=p["target"].toString();}
+            for(auto& value:items)if(value.id==created){const CadFeature before=value;value.modeling=p;releaseEditedFeatureExpressions(before);value.firstOperand=isSurfaceType(type)?(modelingDependencies(p).isEmpty()?juce::String():modelingDependencies(p)[0]):type=="loft"?p["sections"][0].toString():type=="sweep"?p["profile"].toString():p["target"].toString();value.targetFeatureId=p["target"].toString();}
             for(auto& value:items)
             {
                 const bool target=value.id==p["target"].toString();

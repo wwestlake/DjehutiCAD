@@ -573,7 +573,8 @@ constexpr PropDef kPropDefs[] = {
     { "hole", "countersinkAngle", "Countersink angle", PropKind::angle }, { "hole", "u", "Position U", PropKind::length }, { "hole", "v", "Position V", PropKind::length },
     { "linearPattern", "count1", "Count 1", PropKind::count }, { "linearPattern", "count2", "Count 2", PropKind::count },
     { "linearPattern", "spacing1", "Spacing 1", PropKind::length }, { "linearPattern", "spacing2", "Spacing 2", PropKind::length },
-    { "circularPattern", "count", "Count", PropKind::count }, { "circularPattern", "angle", "Total angle", PropKind::angle } };
+    { "circularPattern", "count", "Count", PropKind::count }, { "circularPattern", "angle", "Total angle", PropKind::angle },
+    { "sweep", "rollDegrees", "Profile roll", PropKind::angle }, { "sweep", "twistDegrees", "Twist along path", PropKind::angle } };
 
 const PropDef* propDef(const juce::String& type, const juce::String& name)
 {
@@ -588,6 +589,7 @@ double featureValue(const CadFeature& f, const juce::String& p)
     if (f.type == "hole")
         return p == "diameter" ? f.hole.diameter : p == "depth" ? f.hole.depth : p == "headDiameter" ? f.hole.headDiameter : p == "headDepth" ? f.hole.headDepth
              : p == "countersinkAngle" ? f.hole.countersinkAngleDegrees : p == "u" ? f.hole.u : f.hole.v;
+    if (f.type == "sweep") return (double) f.modeling.getProperty(p, juce::var());
     return (double) f.replication.getProperty(p == "angle" ? juce::String("angleDegrees") : p, juce::var());
 }
 
@@ -601,6 +603,12 @@ void setFeatureValue(CadFeature& f, const juce::String& p, double v, PropKind ki
         double& slot = p == "diameter" ? f.hole.diameter : p == "depth" ? f.hole.depth : p == "headDiameter" ? f.hole.headDiameter : p == "headDepth" ? f.hole.headDepth
                      : p == "countersinkAngle" ? f.hole.countersinkAngleDegrees : p == "u" ? f.hole.u : f.hole.v;
         slot = v; return;
+    }
+    if (f.type == "sweep")
+    {
+        auto copy = juce::JSON::parse(juce::JSON::toString(f.modeling, false, 17));
+        if (auto* o = copy.getDynamicObject()) o->setProperty(p, v);
+        f.modeling = copy; return;
     }
     auto copy = juce::JSON::parse(juce::JSON::toString(f.replication, false, 17));
     if (auto* o = copy.getDynamicObject())
@@ -621,6 +629,7 @@ bool validFeature(const CadFeature& f, juce::String& why)
     }
     if (f.type == "revolve") { CadRevolveParameters tmp; return readRevolveParameters(revolveParametersToJson(f.revolve), tmp, why); }
     if (f.type == "hole") { CadHoleParameters tmp; return readHoleParameters(holeParametersToJson(f.hole), tmp, why); }
+    if (f.type == "sweep") return validateModeling(f.type, f.modeling, why);
     return validateReplication(f.type, f.replication, why);
 }
 }

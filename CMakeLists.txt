@@ -161,6 +161,7 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadSketchOrder4Checks.cpp
     Source/CadFeatureParametersChecks.cpp
     Source/CadParametricCompletionChecks.cpp
+    Source/CadSweepChecks.cpp
     Source/CadSketchProfiles.cpp
     Source/CadSketchPlanes.cpp
     Source/CadSketchOrder2Checks.cpp
