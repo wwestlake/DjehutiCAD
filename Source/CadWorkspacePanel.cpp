@@ -1218,7 +1218,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
     modelView.wantsBodyPick = [this] { return isCommandTask() && task != Task::hole && task != Task::fillet && task != Task::chamfer && (selection == nullptr || selection->mode() == djehuti::cad::CadSelection::Mode::body); };
     modelView.faceSnapEnabled=[this]{return faceSnapAvailable()&&snapPreferences->enabled&&snapPreferences->modes[6];};
     modelView.refineFaceSnap=[this](auto& pick){return refineFaceSnap(pick);};
-    modelView.wantsSketchPick=[this]{return task==Task::lathe||(task==Task::modeling&&((modelingKind=="surface"&&phaseOneSurface(modelingSettings))||((modelingKind=="surface_trim"||modelingKind=="surface_split"||modelingKind=="surface_extend")&&(modelingPick=="tool"||modelingPick=="toward"))));};
+    modelView.wantsSketchPick=[this]{return task==Task::lathe||(task==Task::modeling&&((modelingKind=="surface"&&phaseOneSurface(modelingSettings))||(modelingKind=="sweep"&&(modelingPick=="profile"||modelingPick=="path"))||((modelingKind=="surface_trim"||modelingKind=="surface_split"||modelingKind=="surface_extend")&&(modelingPick=="tool"||modelingPick=="toward"))));};
     modelView.onTargetDragged = [this](const juce::String& targetId, const std::array<float, 3>& point, bool finished) { ikTargetDragged(targetId, point, finished); };
 
     side.addAndMakeVisible(taskTitle); side.addAndMakeVisible(taskInstruction); side.addAndMakeVisible(taskViewport); side.addAndMakeVisible(messageLabel);
@@ -1395,6 +1395,8 @@ void CadWorkspacePanel::parentHierarchyChanged()
 
 bool CadWorkspacePanel::keyPressed(const juce::KeyPress& key)
 {
+    if(key==juce::KeyPress::escapeKey&&task==Task::modeling&&modelingKind=="sweep"&&(modelingPick=="profile"||modelingPick=="path")&&editingSketchId.isEmpty())
+    {modelingPick={};juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();rebuildTaskPanel(false);showModelingSources();setMessage("Selection cancelled; the existing references are unchanged.",0);return true;}
     if(editingSketchId.isEmpty()&&handleModelKey(key))return true;
     if (handleHistoryKey(key)) return true;
     if(editingSketchId.isNotEmpty())return handleSketchKey(key);
@@ -2207,9 +2209,11 @@ void CadWorkspacePanel::addModelingFields()
     if(modelingKind=="text"){addTextFields();return;}
     if(djehuti::cad::tslot::isTSlotType(modelingKind)){addTSlotFields();return;}
     const auto p=modelingSettings;const auto beginPick=[this](const juce::String& role,djehuti::cad::CadSelection::Mode mode)
-    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();modelingPick=role;if(selection!=nullptr)selection->setMode(mode);showModelingSources();setMessage(role=="path"?"Choose a path sketch in the tree, or click connected edges in a model view.":"Choose the "+role+" in the tree or model view.",0);};
+    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();modelingPick=role;if(selection!=nullptr)selection->setMode(mode);showModelingSources();const bool sweepRole=modelingKind=="sweep"&&(role=="path"||role=="profile");if(sweepRole){rebuildTaskPanel(false);showModelingSources();}setMessage(sweepRole?(role=="path"?"Selecting the PATH: select a sketch in the viewport or model tree (or click model edges) - Esc to cancel.":"Selecting the PROFILE: select a sketch in the viewport or model tree - Esc to cancel."):role=="path"?"Choose a path sketch in the tree, or click connected edges in a model view.":"Choose the "+role+" in the tree or model view.",0);};
     const auto slot=[&](const char* key,const char* label,const juce::String& id,const char* role)
-    {form->addSlot(key,label,id.isEmpty()?juce::String("Choose ")+label:featureName(id),accentColour,id.isEmpty(),[beginPick,role]{beginPick(role,juce::String(role)=="path"?djehuti::cad::CadSelection::Mode::edge:djehuti::cad::CadSelection::Mode::body);},"Choose the referenced source geometry.");};
+    {const bool picking=modelingKind=="sweep"&&modelingPick==role&&(juce::String(role)=="profile"||juce::String(role)=="path");
+        auto& button=form->addSlot(key,picking&&id.isNotEmpty()?juce::String(label)+" (replacing "+featureName(id)+")":juce::String(label),picking?juce::String(juce::String(role)=="path"?"Select a path sketch or edges":"Select a profile sketch")+" - Esc to cancel":id.isEmpty()?juce::String("Choose ")+label:featureName(id),accentColour,id.isEmpty()||picking,[beginPick,role]{beginPick(role,juce::String(role)=="path"?djehuti::cad::CadSelection::Mode::edge:djehuti::cad::CadSelection::Mode::body);},picking?"Selection mode is active: select a sketch in the viewport or model tree. Esc cancels without changing the reference.":"Choose the referenced source geometry.");
+        if(picking){button.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff1f7fa8));button.setColour(juce::TextButton::textColourOffId,juce::Colours::white);}};
     const bool surface=djehuti::cad::isSurfaceType(modelingKind);const auto geometryKind=modelingKind=="surface"?p["method"].toString():modelingKind;
     if(surface){addSurfaceFields();if(geometryKind!="sweep"&&geometryKind!="loft")return;}
     if(!surface)slot("advTarget","Target body",p["target"].toString(),"target");
@@ -2655,7 +2659,7 @@ void CadWorkspacePanel::editLoftSection(int index,int action)
 
 void CadWorkspacePanel::pickModeling(const djehuti::cad::CadPick& pick)
 {
-    if(modelingKind=="gear"||!pick.valid()||pick.featureId==editingModelingId)return;if(djehuti::cad::isSurfaceType(modelingKind)&&pickSurface(pick))return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;auto* o=modelingSettings.getDynamicObject();const auto* sketch=service->document().findSketch(pick.featureId);
+    if(modelingKind=="gear"||!pick.valid()||pick.featureId==editingModelingId)return;if(modelingKind=="sweep"&&modelingPick!="profile"&&modelingPick!="path")return;if(djehuti::cad::isSurfaceType(modelingKind)&&pickSurface(pick))return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;auto* o=modelingSettings.getDynamicObject();const auto* sketch=service->document().findSketch(pick.featureId);
     if(modelingPick=="profile"||modelingPick=="region"||modelingPick=="sections")
     {
         if(sketch==nullptr){showError("Choose a sketch in the feature tree.");return;}
@@ -2673,7 +2677,8 @@ void CadWorkspacePanel::pickModeling(const djehuti::cad::CadPick& pick)
         {auto* args=new juce::DynamicObject();args->setProperty("action","edges");args->setProperty("target",pick.featureId);const auto list=service->chamferCommand(args);if(!(bool)list["ok"]||pick.edge>=list["edges"].size())return;auto path=modelingSettings["path"];if(path["feature"].toString()!=pick.featureId){path=juce::var(new juce::DynamicObject());path.getDynamicObject()->setProperty("feature",pick.featureId);path.getDynamicObject()->setProperty("edges",juce::Array<juce::var>());path.getDynamicObject()->setProperty("reverse",false);}auto edges=path["edges"];const auto token=list["edges"][pick.edge]["reference"];bool present=false;for(const auto& v:*edges.getArray())if(v==token)present=true;if(!present)edges.append(token);path.getDynamicObject()->setProperty("edges",edges);o->setProperty("path",path);}
         else {showError("Choose a path sketch or a model edge.");return;}
     }
-    clearModelingView();rebuildTaskPanel(false);showModelingSources();
+    const bool sweepDone=modelingKind=="sweep"&&sketch!=nullptr&&(modelingPick=="profile"||modelingPick=="path");const auto doneRole=modelingPick;if(sweepDone)modelingPick={}; // A chosen sketch ends selection mode.
+    clearModelingView();rebuildTaskPanel(false);showModelingSources();if(sweepDone)setMessage(juce::String(doneRole=="path"?"Path":"Profile")+" set to "+featureName(pick.featureId)+". Press the "+(doneRole=="path"?"Path":"Profile")+" button to change it.",0);
 }
 
 void CadWorkspacePanel::previewModeling()
@@ -6543,7 +6548,18 @@ bool runCadWorkflowUiCheck(juce::var& report)
     const auto controls=panel.modifyPalette->state()["controls"];check(controls.size()==22,"Modify toolbar exposes every existing Modify command");
     for(const auto& v:*controls.getArray())
     {const auto name=v["command"].toString();check(panel.modifyPalette->invoke(name)&&panel.uiToolActive(name),"Modify icon dispatch and active indicator: "+name);panel.cancelTask();}
-    panel.workspaceMenu.invoke(44);check(panel.task==CadWorkspacePanel::Task::modeling&&panel.modelingKind=="sweep","Original Modify menu retains shared dispatch");panel.cancelTask();
+    panel.workspaceMenu.invoke(44);check(panel.task==CadWorkspacePanel::Task::modeling&&panel.modelingKind=="sweep","Original Modify menu retains shared dispatch");
+    {
+        juce::String s1,s2;service->createSketch("XY",0,s1,error);service->createSketch("YZ",0,s2,error);const auto esc=juce::KeyPress(juce::KeyPress::escapeKey);
+        check(panel.modelingPick=="profile","Sweep opens with Profile selection active");
+        panel.pickModeling({s1,s1,-1,-1});check(panel.modelingSettings["profile"].toString()==s1&&panel.modelingPick.isEmpty(),"Sweep profile pick sets the field and ends selection mode");
+        panel.pickModeling({s2,s2,-1,-1});check(panel.modelingSettings["profile"].toString()==s1,"Later clicks do not replace the Sweep profile");
+        panel.modelingPick="path";panel.keyPressed(esc);check(panel.modelingPick.isEmpty()&&panel.modelingSettings["path"]["sketch"].toString().isEmpty(),"Esc ends Sweep path selection without changing the reference");
+        panel.modelingPick="path";panel.pickModeling({s2,s2,-1,-1});check(panel.modelingSettings["path"]["sketch"].toString()==s2&&panel.modelingPick.isEmpty()&&panel.modelingSettings["profile"].toString()==s1,"Sweep path pick sets only the path and ends selection mode");
+        panel.modelingPick="profile";panel.modelingPick="path";panel.pickModeling({s1,s1,-1,-1});check(panel.modelingSettings["profile"].toString()==s1&&panel.modelingSettings["path"]["sketch"].toString()==s1,"Switching roles deactivates the previous one");
+        panel.cancelTask();service->undo(error);service->undo(error);error.clear();
+    }
+    panel.cancelTask();
     check((bool)call(R"({"action":"toolbar","field":"modify","value":{"horizontal":false,"docked":true,"edge":"right","x":24,"y":36}})")["ok"]&&panel.modifyPalette->isDocked()&&!panel.modifyPalette->isHorizontal(),"Modify vertical docking and position preferences");
     call(R"({"action":"toolbar","field":"snap","value":{"docked":true,"edge":"bottom","visible":false}})");const auto prefs=panel.viewState();
     {CadWorkspacePanel restored(service);restored.setSize(1500,950);restored.restoreViewState(prefs);check(restored.modifyPalette->isDocked()&&!restored.modifyPalette->isHorizontal()&&!restored.snapPalette->visiblePreference(),"Toolbar preferences round-trip through existing application settings");}
