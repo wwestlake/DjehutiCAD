@@ -21,6 +21,7 @@
 #include "CadFixturesPanel.h"
 #include "CadWorkspacePanel.h"
 namespace djehuti::cad { bool runCadSweepCheck(juce::var& report); }
+namespace djehuti::cad { bool runCadLoftCheck(juce::var& report); }
 bool runAdvancedSketchCheck(juce::var&);
 bool runSketchToolboxCheck(juce::var&);
 bool runSketchReferenceCheck(juce::var&);
@@ -2524,6 +2525,15 @@ public:
             {
                 juce::var report; const bool ok = djehuti::cad::runCadParametricCompletionCheck(report);
                 juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-parametric-completion-check.result.json").replaceWithText(juce::JSON::toString(report, false));
+                setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
+            });
+        }
+        if (commandLine.startsWith("--cad-loft-check"))
+        {
+            juce::MessageManager::callAsync([this]
+            {
+                juce::var report; const bool ok = djehuti::cad::runCadLoftCheck(report);
+                juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-loft-check.result.json").replaceWithText(juce::JSON::toString(report, false));
                 setApplicationReturnValue(ok ? 0 : 1); juce::MessageManager::callAsync([this] { quit(); });
             });
         }

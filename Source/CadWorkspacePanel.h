@@ -18,7 +18,7 @@ class CadFloatingToolbar;
 class CadSketchSymmetryControls;
 namespace djehuti::cad::ui { struct SnapPreferences;struct ReferenceInput; }
 bool runSketchUsabilityCheck(juce::var& report);
-namespace djehuti::cad { bool runCadLatheCheck(juce::var&); }
+namespace djehuti::cad { bool runCadLatheCheck(juce::var&); bool runCadLoftCheck(juce::var&); }
 
 class CadWorkspacePanel final : public juce::Component,
                                 private juce::KeyListener,
@@ -84,6 +84,7 @@ private:
     friend bool runAdvancedSketchCheck(juce::var&);
     friend bool runSketchUsabilityCheck(juce::var&);
     friend bool djehuti::cad::runCadLatheCheck(juce::var&);
+    friend bool djehuti::cad::runCadLoftCheck(juce::var&);
     friend bool runSketchLineRepairCheck(juce::var&);
     friend bool runCadWorkflowUiCheck(juce::var&);
     class SketchEntityItem;
