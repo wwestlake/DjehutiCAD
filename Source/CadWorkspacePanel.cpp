@@ -1218,7 +1218,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
     modelView.wantsBodyPick = [this] { return isCommandTask() && task != Task::hole && task != Task::fillet && task != Task::chamfer && (selection == nullptr || selection->mode() == djehuti::cad::CadSelection::Mode::body); };
     modelView.faceSnapEnabled=[this]{return faceSnapAvailable()&&snapPreferences->enabled&&snapPreferences->modes[6];};
     modelView.refineFaceSnap=[this](auto& pick){return refineFaceSnap(pick);};
-    modelView.wantsSketchPick=[this]{return task==Task::lathe||(task==Task::modeling&&((modelingKind=="surface"&&phaseOneSurface(modelingSettings))||(modelingKind=="sweep"&&(modelingPick=="profile"||modelingPick=="path"))||((modelingKind=="surface_trim"||modelingKind=="surface_split"||modelingKind=="surface_extend")&&(modelingPick=="tool"||modelingPick=="toward"))));};
+    modelView.wantsSketchPick=[this]{return task==Task::lathe||(task==Task::modeling&&((modelingKind=="surface"&&phaseOneSurface(modelingSettings))||(modelingKind=="sweep"&&(modelingPick=="profile"||modelingPick=="path"))||(modelingKind=="loft"&&modelingPick=="sections")||((modelingKind=="surface_trim"||modelingKind=="surface_split"||modelingKind=="surface_extend")&&(modelingPick=="tool"||modelingPick=="toward"))));};
     modelView.onTargetDragged = [this](const juce::String& targetId, const std::array<float, 3>& point, bool finished) { ikTargetDragged(targetId, point, finished); };
 
     side.addAndMakeVisible(taskTitle); side.addAndMakeVisible(taskInstruction); side.addAndMakeVisible(taskViewport); side.addAndMakeVisible(messageLabel);
@@ -1397,6 +1397,8 @@ bool CadWorkspacePanel::keyPressed(const juce::KeyPress& key)
 {
     if(key==juce::KeyPress::escapeKey&&task==Task::modeling&&modelingKind=="sweep"&&(modelingPick=="profile"||modelingPick=="path")&&editingSketchId.isEmpty())
     {modelingPick={};juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();rebuildTaskPanel(false);showModelingSources();setMessage("Selection cancelled; the existing references are unchanged.",0);return true;}
+    if(key==juce::KeyPress::escapeKey&&task==Task::modeling&&modelingKind=="loft"&&modelingPick=="sections"&&editingSketchId.isEmpty())
+    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;if(loftSessionStart.isObject())for(const auto* k:{"sections","offsets","reverseSections","seamAngles"})modelingSettings.getDynamicObject()->setProperty(k,loftSessionStart[k]);modelingPick={};clearModelingView();rebuildTaskPanel(false);showModelingSources();setMessage("Section selection cancelled; the section list is restored.",0);return true;}
     if(editingSketchId.isEmpty()&&handleModelKey(key))return true;
     if (handleHistoryKey(key)) return true;
     if(editingSketchId.isNotEmpty())return handleSketchKey(key);
@@ -1955,6 +1957,7 @@ void CadWorkspacePanel::startTask(Task next, const juce::String& kind)
         }
         if(kind=="surface"&&phaseOneSurface(modelingSettings))modelingPick="surfaceSource";
         if(kind=="surface_hollow")modelingPick="target";
+        if(kind=="loft")captureLoftSessionStart();
         if(selection!=nullptr)selection->setMode(kind=="surface"&&phaseOneSurface(modelingSettings)?djehuti::cad::CadSelection::Mode::edge:kind=="text"?djehuti::cad::CadSelection::Mode::face:djehuti::cad::CadSelection::Mode::body);
     }
     if(next==Task::gearPair)
@@ -2209,7 +2212,7 @@ void CadWorkspacePanel::addModelingFields()
     if(modelingKind=="text"){addTextFields();return;}
     if(djehuti::cad::tslot::isTSlotType(modelingKind)){addTSlotFields();return;}
     const auto p=modelingSettings;const auto beginPick=[this](const juce::String& role,djehuti::cad::CadSelection::Mode mode)
-    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();modelingPick=role;if(selection!=nullptr)selection->setMode(mode);showModelingSources();const bool sweepRole=modelingKind=="sweep"&&(role=="path"||role=="profile");if(sweepRole){rebuildTaskPanel(false);showModelingSources();}setMessage(sweepRole?(role=="path"?"Selecting the PATH: select a sketch in the viewport or model tree (or click model edges) - Esc to cancel.":"Selecting the PROFILE: select a sketch in the viewport or model tree - Esc to cancel."):role=="path"?"Choose a path sketch in the tree, or click connected edges in a model view.":"Choose the "+role+" in the tree or model view.",0);};
+    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();modelingPick=role;if(selection!=nullptr)selection->setMode(mode);showModelingSources();const bool sweepRole=modelingKind=="sweep"&&(role=="path"||role=="profile");const bool loftRole=modelingKind=="loft"&&role=="sections";if(loftRole)captureLoftSessionStart();if(sweepRole||loftRole){rebuildTaskPanel(false);showModelingSources();}setMessage(loftRole?juce::String("Selecting LOFT SECTIONS: select sketches in the viewport or model tree - Done to finish, Esc to cancel selection."):sweepRole?(role=="path"?"Selecting the PATH: select a sketch in the viewport or model tree (or click model edges) - Esc to cancel.":"Selecting the PROFILE: select a sketch in the viewport or model tree - Esc to cancel."):role=="path"?"Choose a path sketch in the tree, or click connected edges in a model view.":"Choose the "+role+" in the tree or model view.",0);};
     const auto slot=[&](const char* key,const char* label,const juce::String& id,const char* role)
     {const bool picking=modelingKind=="sweep"&&modelingPick==role&&(juce::String(role)=="profile"||juce::String(role)=="path");
         auto& button=form->addSlot(key,picking&&id.isNotEmpty()?juce::String(label)+" (replacing "+featureName(id)+")":juce::String(label),picking?juce::String(juce::String(role)=="path"?"Select a path sketch or edges":"Select a profile sketch")+" - Esc to cancel":id.isEmpty()?juce::String("Choose ")+label:featureName(id),accentColour,id.isEmpty()||picking,[beginPick,role]{beginPick(role,juce::String(role)=="path"?djehuti::cad::CadSelection::Mode::edge:djehuti::cad::CadSelection::Mode::body);},picking?"Selection mode is active: select a sketch in the viewport or model tree. Esc cancels without changing the reference.":"Choose the referenced source geometry.");
@@ -2236,7 +2239,8 @@ void CadWorkspacePanel::addModelingFields()
     }
     if(geometryKind=="loft")
     {
-        form->addSlot("advSections","Ordered sections",juce::String(p["sections"].size())+" selected",accentColour,p["sections"].size()<2,[beginPick]{beginPick("sections",djehuti::cad::CadSelection::Mode::body);},"Click sketches in the desired section order.");
+        {const bool picking=modelingPick=="sections";auto& sections=form->addSlot("advSections",picking?"Selecting loft section sketches":"Ordered sections",juce::String(p["sections"].size())+" selected"+(picking?" - Done to finish, Esc to cancel":""),accentColour,picking||p["sections"].size()<2,[beginPick]{beginPick("sections",djehuti::cad::CadSelection::Mode::body);},picking?"Selection mode is active: select sketches in the viewport or model tree in section order. Done accepts; Esc restores the list from before this session.":"Click sketches in the desired section order.");
+            if(picking){sections.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff1f7fa8));sections.setColour(juce::TextButton::textColourOffId,juce::Colours::white);form->addButton("advSectionsDone","Done",[this]{postUiAction([safe=juce::Component::SafePointer<CadWorkspacePanel>(this)]{if(safe!=nullptr)safe->finishLoftSelection();});},"Accept the current ordered sections and leave selection mode.");}}
         form->addToggle("adv_ruled","Ruled transitions",(bool)p["ruled"],"Use ruled segments; disable for smooth OCCT transitions.");form->addChoice("advAlignment","Correspondence",{"Automatic","Manual"},p["alignment"].toString()=="auto"?0:1,"Manual requires matching edge counts and honors per-section edge/seam choices.");
         for(int i=0;i<p["sections"].size();++i)
         {
@@ -2651,6 +2655,16 @@ bool CadWorkspacePanel::pickSurface(const djehuti::cad::CadPick& pick)
     clearModelingView();rebuildTaskPanel(false);showModelingSources();if(surfacePreviewWanted){surfacePreviewDue=juce::Time::getMillisecondCounterHiRes()+250;wakeFrames();}return true;
 }
 
+void CadWorkspacePanel::captureLoftSessionStart()
+{
+    auto* snapshot=new juce::DynamicObject();for(const auto* key:{"sections","offsets","reverseSections","seamAngles"}){auto values=modelingSettings[key];snapshot->setProperty(key,values.isArray()?juce::var(*values.getArray()):juce::var(juce::Array<juce::var>()));}loftSessionStart=juce::var(snapshot);
+}
+
+void CadWorkspacePanel::finishLoftSelection()
+{
+    if(modelingKind!="loft"||modelingPick!="sections")return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;modelingPick={};clearModelingView();rebuildTaskPanel(false);showModelingSources();setMessage(juce::String(modelingSettings["sections"].size())+" loft section"+(modelingSettings["sections"].size()==1?"":"s")+" selected. Press Ordered sections to add more.",0);
+}
+
 void CadWorkspacePanel::editLoftSection(int index,int action)
 {
     juce::String ignored;auto p=readModelingForm(ignored);if(!p.isObject()||index<0||index>=p["sections"].size())return;const int next=index+action;if(action!=0&&(next<0||next>=p["sections"].size()))return;
@@ -2659,7 +2673,7 @@ void CadWorkspacePanel::editLoftSection(int index,int action)
 
 void CadWorkspacePanel::pickModeling(const djehuti::cad::CadPick& pick)
 {
-    if(modelingKind=="gear"||!pick.valid()||pick.featureId==editingModelingId)return;if(modelingKind=="sweep"&&modelingPick!="profile"&&modelingPick!="path")return;if(djehuti::cad::isSurfaceType(modelingKind)&&pickSurface(pick))return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;auto* o=modelingSettings.getDynamicObject();const auto* sketch=service->document().findSketch(pick.featureId);
+    if(modelingKind=="gear"||!pick.valid()||pick.featureId==editingModelingId)return;if(modelingKind=="sweep"&&modelingPick!="profile"&&modelingPick!="path")return;if(modelingKind=="loft"&&modelingPick!="sections")return;if(djehuti::cad::isSurfaceType(modelingKind)&&pickSurface(pick))return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;auto* o=modelingSettings.getDynamicObject();const auto* sketch=service->document().findSketch(pick.featureId);
     if(modelingPick=="profile"||modelingPick=="region"||modelingPick=="sections")
     {
         if(sketch==nullptr){showError("Choose a sketch in the feature tree.");return;}
@@ -6558,6 +6572,34 @@ bool runCadWorkflowUiCheck(juce::var& report)
         panel.modelingPick="path";panel.pickModeling({s2,s2,-1,-1});check(panel.modelingSettings["path"]["sketch"].toString()==s2&&panel.modelingPick.isEmpty()&&panel.modelingSettings["profile"].toString()==s1,"Sweep path pick sets only the path and ends selection mode");
         panel.modelingPick="profile";panel.modelingPick="path";panel.pickModeling({s1,s1,-1,-1});check(panel.modelingSettings["profile"].toString()==s1&&panel.modelingSettings["path"]["sketch"].toString()==s1,"Switching roles deactivates the previous one");
         panel.cancelTask();service->undo(error);service->undo(error);error.clear();
+    }
+    panel.cancelTask();
+    panel.workspaceMenu.invoke(45);
+    {
+        juce::String l1,l2,l3;service->createSketch("XY",0,l1,error);service->createSketch("XY",10,l2,error);service->createSketch("XY",20,l3,error);const auto esc=juce::KeyPress(juce::KeyPress::escapeKey);
+        const auto count=[&]{return panel.modelingSettings["sections"].size();};const auto idAt=[&](int i){return panel.modelingSettings["sections"][i].toString();};
+        check(panel.task==CadWorkspacePanel::Task::modeling&&panel.modelingKind=="loft"&&panel.modelingPick=="sections","Loft opens with section selection mode active");
+        check(panel.modelView.wantsSketchPick!=nullptr&&panel.modelView.wantsSketchPick(),"Loft selection mode enables viewport sketch picking");
+        panel.modelingPick={};panel.modelingPick="sections";panel.captureLoftSessionStart();
+        check(panel.modelingPick=="sections","Pressing Ordered sections enters Loft selection mode");
+        panel.pickModeling({l1,l1,-1,-1});panel.pickModeling({l2,l2,-1,-1});panel.pickModeling({l1,l1,-1,-1});
+        check(count()==2&&idAt(0)==l1&&idAt(1)==l2&&panel.modelingPick=="sections","Loft picks add sections in order, ignore duplicates and stay armed");
+        panel.finishLoftSelection();
+        check(panel.modelingPick.isEmpty()&&count()==2,"Done ends Loft selection and keeps the ordered list");
+        panel.pickModeling({l3,l3,-1,-1});check(count()==2,"Clicks after Done do not change the Loft sections");
+        panel.keyPressed(esc);check(panel.task!=CadWorkspacePanel::Task::modeling,"Esc outside selection mode still cancels the Loft task");
+    }
+    panel.cancelTask();panel.workspaceMenu.invoke(45);
+    {
+        juce::String l1,l2,l3;const auto& doc=service->document();juce::ignoreUnused(doc);
+        const auto esc=juce::KeyPress(juce::KeyPress::escapeKey);const auto ids=[&]{juce::StringArray a;for(const auto& f:service->document().features())if(f.type=="sketch")a.add(f.id);return a;}();
+        l1=ids[ids.size()-3];l2=ids[ids.size()-2];l3=ids[ids.size()-1];
+        const auto count=[&]{return panel.modelingSettings["sections"].size();};
+        panel.pickModeling({l1,l1,-1,-1});panel.pickModeling({l2,l2,-1,-1});panel.finishLoftSelection();
+        panel.modelingPick="sections";panel.captureLoftSessionStart();panel.pickModeling({l3,l3,-1,-1});check(count()==3,"A second Loft session appends a section");
+        panel.keyPressed(esc);check(panel.modelingPick.isEmpty()&&count()==2&&panel.task==CadWorkspacePanel::Task::modeling,"Esc restores the pre-session Loft list and keeps the task open");
+        panel.editLoftSection(0,1);check(panel.modelingSettings["sections"][0].toString()==l2,"Loft section reorder still works");
+        panel.editLoftSection(0,0);check(count()==1,"Loft section removal still works");
     }
     panel.cancelTask();
     check((bool)call(R"({"action":"toolbar","field":"modify","value":{"horizontal":false,"docked":true,"edge":"right","x":24,"y":36}})")["ok"]&&panel.modifyPalette->isDocked()&&!panel.modifyPalette->isHorizontal(),"Modify vertical docking and position preferences");

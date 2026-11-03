@@ -312,6 +312,7 @@ private:
     std::vector<int> filletEdges;
     double filletRadius = 2.0;
     juce::String modelingKind,editingModelingId,modelingPick;
+    juce::var loftSessionStart; // Section lists when the current Loft selection session began; Esc restores them.
     juce::var modelingSettings;
     bool modelingPreviewActive=false,modelingSourcesActive=false;
     std::uint64_t modelingRevision=0;
@@ -325,6 +326,8 @@ private:
     juce::var readModelingForm(juce::String& error) const;
     void pickModeling(const djehuti::cad::CadPick&);
     void editLoftSection(int index,int action);
+    void captureLoftSessionStart();
+    void finishLoftSelection();
     void previewModeling();
     void clearModelingView();
     void showModelingSources();
