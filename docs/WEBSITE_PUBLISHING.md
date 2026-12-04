@@ -79,22 +79,23 @@ Do not modify other products' rows.
 - Website code and deploys live in `D:\000 LLM Data System\djehuti`; deploys go only through its GitHub Actions pipeline
   (`develop` to `main` by PR merged by the owner). Release publishing needs **no website deploy**.
 
-## 4a. Prerequisites for the CI build (not yet in place)
+## 4a. Prerequisites for the CI build (in place as of 2026-12-04)
 
-`release.yml` mirrors Station's workflow. It restores big dependencies from the S3 bucket `creation-suite-build-cache`
-(region us-east-2) instead of building them. These do not exist yet for DjehutiCAD:
+`release.yml` mirrors Station's workflow and restores big dependencies from the S3 bucket `creation-suite-build-cache`
+(region us-east-2) instead of building them:
 
-1. Repository secrets on `wwestlake/DjehutiCAD`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (same values Station uses; the
-   S3 section of the credentials file). `gh secret set NAME --repo wwestlake/DjehutiCAD`.
-2. `dcad-deps/occt-win64-release.tar`: Open CASCADE headers (`inc`) and Release libraries (`win64/vc14/lib`) from
-   `deps/occt-build` (about 240 MB uncompressed), tar rooted so extracting into `deps\occt-build` recreates `inc\` and `win64\vc14\lib\`.
-3. `dcad-deps/lib3mf-sdk.tar`: the lib3mf SDK (`deps/lib3mf-sdk`, about 29 MB), rooted so extraction into `deps\lib3mf-sdk` works.
+1. Repository secrets on `wwestlake/DjehutiCAD`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` - **set**. GitHub has no
+   account-level Actions secrets for a personal account, so every app repo holds its own copy. The documented way to set
+   them is `DjehutiSuite\scripts\Sync-GitHubSecrets.ps1` (values come from `CREDENTIALS-MASTER.txt`, never printed):
+   `Sync-GitHubSecrets.ps1 -Repo DjehutiCAD`. (Its multi-repo discovery mode is not working yet; use `-Repo`.)
+2. `dcad-deps/occt-win64-release.tar` (Open CASCADE `inc` + `win64/vc14/lib`, 247 MB) - **uploaded**.
+3. `dcad-deps/lib3mf-sdk.tar` (lib3mf SDK, 30 MB) - **uploaded**.
 4. The LLVM archive `vcpkg-cache/llvm-vcpkg-x64-windows.tar` already exists (shared with Station and Engine). Never rebuild LLVM.
 
-There is no `aws` CLI on the development machine; upload from a machine that has it, or with the AWS SDK.
-Until these exist the workflow fails at the "Restore prebuilt dependencies" step with a message naming the missing item.
-The Release configuration of DjehutiCAD has not yet been built on a runner or locally (daily work uses Debug),
-so expect first-run fixes in "Configure CMake", "Build app" and "Stage release package" (runtime file set).
+There is no `aws` CLI on the development machine. Archives were uploaded with `curl --aws-sigv4` (signed PUT,
+`x-amz-content-sha256: UNSIGNED-PAYLOAD`) using the credentials file, never printing the values.
+The workflow itself has still never run on a GitHub runner, and the Release configuration of DjehutiCAD has not yet been
+built (daily work uses Debug), so expect first-run fixes in "Configure CMake", "Build app" and "Stage release package".
 
 ## 5. Releasing
 
