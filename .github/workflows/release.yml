@@ -1,0 +1,156 @@
+name: Build and Release
+
+# Tag-triggered release for DjehutiCAD, modelled on Djehuti Station's workflow.
+# Pushing a tag named djehuti-cad-vX.Y.Z[-channel] builds a Release package and publishes a GitHub release;
+# the lagdaemon.com webhook (configured on this repo) then lists the release and its downloads automatically.
+# Operating notes, prerequisites and troubleshooting: docs/WEBSITE_PUBLISHING.md
+#
+# STATUS: the website half (webhook, product registration, publish/resync scripts) is verified. The BUILD half of this
+# workflow has not yet run on a GitHub runner. It needs the S3 dependency archives and the repository secrets listed in
+# docs/WEBSITE_PUBLISHING.md ("Prerequisites for the CI build"); until they exist it stops at the first restore step
+# with a clear message. scripts/publishing/Publish-Release.ps1 publishes a locally built package through the same webhook.
+
+on:
+  push:
+    tags:
+      - "djehuti-cad-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Classify release
+        id: classify
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^djehuti-cad-v(?<version>\d+\.\d+\.\d+)(?:-(?<channel>[0-9A-Za-z.-]+))?$') {
+            throw "Tag '$tag' must look like djehuti-cad-v1.2.3 or djehuti-cad-v1.2.3-beta."
+          }
+          $versionText = $Matches.version
+          $channel = "stable"; $prerelease = "false"
+          if ($Matches.channel) { $channel = $Matches.channel; $prerelease = "true" }
+          else {
+            $parts = $versionText.Split('.')
+            if ([int]$parts[0] -eq 0) { $prerelease = "true"; if ([int]$parts[1] -lt 5) { $channel = "alpha" } else { $channel = "beta" } }
+          }
+          $suffix = ""; if ($channel -ne "stable") { $suffix = " ($channel)" }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$versionText"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "channel=$channel"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "prerelease=$prerelease"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "suffix=$suffix"
+
+      - name: Checkout DjehutiCAD at the release tag
+        uses: actions/checkout@v4
+
+      - name: Checkout FrustLang (CMake add_subdirectory source)
+        uses: actions/checkout@v4
+        with:
+          repository: wwestlake/FrustLang
+          path: FrustLang
+
+      - name: Fetch JUCE
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch 8.0.7 https://github.com/juce-framework/JUCE.git "$env:RUNNER_TEMP\JUCE"
+
+      - name: Restore prebuilt dependencies from S3 (LLVM, Open CASCADE, lib3mf)
+        shell: pwsh
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-east-2
+        run: |
+          if (-not $env:AWS_ACCESS_KEY_ID) { throw "Repository secrets AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not set (docs/WEBSITE_PUBLISHING.md)." }
+          # Same prebuilt LLVM archive Station and Engine restore (FRust needs it). Never built here.
+          foreach ($item in @(
+            @{ key = "vcpkg-cache/llvm-vcpkg-x64-windows.tar"; dest = "." },
+            @{ key = "dcad-deps/occt-win64-release.tar";      dest = "deps\occt-build" },
+            @{ key = "dcad-deps/lib3mf-sdk.tar";              dest = "deps\lib3mf-sdk" })) {
+            New-Item -ItemType Directory -Force -Path $item.dest | Out-Null
+            aws s3 cp "s3://creation-suite-build-cache/$($item.key)" "$env:RUNNER_TEMP\dep.tar"
+            if ($LASTEXITCODE -ne 0) { throw "Missing S3 archive $($item.key). See docs/WEBSITE_PUBLISHING.md, 'Prerequisites for the CI build'." }
+            tar -xf "$env:RUNNER_TEMP\dep.tar" -C $item.dest
+            if ($LASTEXITCODE -ne 0) { throw "Could not extract $($item.key)." }
+            Remove-Item "$env:RUNNER_TEMP\dep.tar" -Force
+          }
+          if (-not (Test-Path "vcpkg_installed\x64-windows")) { throw "vcpkg_installed\x64-windows missing after extraction." }
+          if (-not (Test-Path "deps\occt-build\inc\TopoDS_Shape.hxx")) { throw "Open CASCADE headers missing after extraction." }
+          if (-not (Test-Path "deps\lib3mf-sdk\Bindings\Cpp\lib3mf_implicit.hpp")) { throw "lib3mf SDK missing after extraction." }
+
+      - name: Satisfy LLVM's baked-in DIA SDK path
+        shell: pwsh
+        run: |
+          $expected = "D:\Program Files\Microsoft Visual Studio\2022\Enterprise\DIA SDK\lib\amd64\diaguids.lib"
+          if (-not (Test-Path $expected)) {
+            $found = Get-ChildItem -Path "C:\Program Files*\Microsoft Visual Studio" -Recurse -Filter "diaguids.lib" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { throw "Could not find diaguids.lib on this runner." }
+            New-Item -ItemType Directory -Force -Path (Split-Path $expected) | Out-Null
+            Copy-Item -Path $found.FullName -Destination $expected -Force
+          }
+
+      - name: Install WinFlexBison (prebuilt binary, no compile)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $release = $null
+          for ($attempt = 1; $attempt -le 5 -and -not $release; $attempt++) {
+            try { $release = Invoke-RestMethod -Uri "https://api.github.com/repos/lexxmark/winflexbison/releases/latest" -Headers $headers }
+            catch { Write-Host "Attempt $attempt failed: $($_.Exception.Message)"; if ($attempt -eq 5) { throw }; Start-Sleep -Seconds (5 * $attempt) }
+          }
+          $asset = $release.assets | Where-Object { $_.name -like "*win_flex_bison*.zip" } | Select-Object -First 1
+          if (-not $asset) { throw "Could not find a WinFlexBison release zip asset." }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\winflexbison.zip"
+          New-Item -ItemType Directory -Force -Path "C:\tools\winflexbison" | Out-Null
+          Expand-Archive -Path "$env:RUNNER_TEMP\winflexbison.zip" -DestinationPath "C:\tools\winflexbison" -Force
+          if (-not (Test-Path "C:\tools\winflexbison\win_bison.exe")) { throw "win_bison.exe missing after extraction." }
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 `
+            -DJUCE_PATH="$env:RUNNER_TEMP\JUCE" `
+            -DFRUSTLANG_ROOT="$PWD\FrustLang" `
+            -DFRUST_VCPKG_INSTALLED_DIR="$PWD\vcpkg_installed\x64-windows" `
+            -DFRUST_WINFLEXBISON_DIR="C:\tools\winflexbison"
+
+      - name: Build app
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target DjehutiCAD -- /m:1
+
+      - name: Stage release package
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.classify.outputs.tag }}"
+          $stage = Join-Path $PWD "artifacts\stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $exe = Join-Path $PWD "bin\Release\djehuti_cad.exe"
+          if (-not (Test-Path $exe)) { throw "bin\Release\djehuti_cad.exe was not produced." }
+          Copy-Item $exe $stage
+          Get-ChildItem "bin\Release" -Filter *.dll | Copy-Item -Destination $stage
+          Copy-Item "Resources" (Join-Path $stage "Resources") -Recurse
+          foreach ($f in "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md") { if (Test-Path $f) { Copy-Item $f $stage } }
+          Get-ChildItem $stage -Recurse -File | ForEach-Object { Write-Host "PACKAGED: $($_.FullName.Substring($stage.Length + 1))" }
+          $zip = Join-Path $PWD "artifacts\$tag.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-djehuti-cad
+          path: artifacts/*.zip
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: DjehutiCAD ${{ steps.classify.outputs.version }}${{ steps.classify.outputs.suffix }}
+          prerelease: ${{ steps.classify.outputs.prerelease }}
+          files: artifacts/*.zip
