@@ -31,7 +31,7 @@ bool runSketchUsabilityCheck(juce::var&);
 bool runCadWorkflowUiCheck(juce::var&);
 bool runSketchLineRepairCheck(juce::var&);
 namespace djehuti::cad { bool runCadSurfaceCreationCheck(juce::var&); bool runCadSurfacePhase2Check(juce::var&); }
-namespace djehuti::cad { bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
+namespace djehuti::cad { bool runCadGearCheck(juce::var&); bool runCadStockCheck(juce::var&); bool runCadEngineAssetCheck(juce::var&); bool runCadRevolveCheck(juce::var&); bool runCadLatheCheck(juce::var&); bool runCadChamferCheck(juce::var&); bool runCadModelingCheck(juce::var&); bool runCadSurfaceCheck(juce::var&); bool runCadReplicationCheck(juce::var&); bool runCadHoleCheck(juce::var&); bool runCadRevolveUiCheck(juce::var&); }
 
 #include <BRepBndLib.hxx>
 #include <Poly_Triangulation.hxx>
@@ -1806,6 +1806,13 @@ public:
             juce::var report;
             const bool ok = runCadGeometryCheck(report);
             juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-geometry-check.result.json").replaceWithText(juce::JSON::toString(report, false));
+            std::exit(ok ? 0 : 1);
+        }
+        if (commandLine.startsWith("--cad-engine-asset-check"))
+        {
+            juce::var report;
+            const bool ok = djehuti::cad::runCadEngineAssetCheck(report);
+            juce::File::getCurrentWorkingDirectory().getChildFile("build/cad-engine-asset-check.result.json").replaceWithText(juce::JSON::toString(report, false));
             std::exit(ok ? 0 : 1);
         }
         if (commandLine.startsWith("--cad-stock-check"))

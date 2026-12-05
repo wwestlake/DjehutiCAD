@@ -21,7 +21,8 @@ All of them go through `CadCommandService::planExport` / `runExport` (`Source/Ca
   "chordal_mm": 0.02, "angular_deg": 10,
   "units": "mm" | "cm" | "m" | "in",
   "up_axis": "z" | "y",
-  "overwrite": false }
+  "overwrite": false,
+  "djehuti_asset_id": "asset:<uuid>" }
 ```
 
 - `parts`: omit for the visible modeled assembly.
@@ -119,6 +120,30 @@ Geometry is never repaired or reshaped: holes and dimensions are kept as modeled
   file chooser.
 - The dialog runs meshing and writing on a worker thread, with progress and Cancel. Planning (part
   resolution and geometry copies) runs on the message thread; the worker never touches the live document.
+
+## Djehuti Engine asset id (glTF/GLB)
+
+The Djehuti Bridge (Creation-Engine `docs/DJEHUTI_BRIDGE_PROTOCOL.md`, section 5) re-imports a file as a new
+version of an existing Engine asset when the file carries that asset's id in `asset.extras.djehuti_asset_id`.
+DjehutiCAD writes that key into every glTF/GLB export that has an id, and never invents one: the Engine mints the
+id on the first import and returns it in `Imports/.results/<file>.json`.
+
+- **Where the id is kept.** The document stores one link per export scope (OCAF label 12, and `engineAssets` in
+  the JSON form), saved with the document and undoable. The scope is `assembly` when no parts are chosen (the
+  whole visible model, one link per project) or the sorted, comma-joined body/instance ids of the parts exported
+  (so a single-part export has its own link).
+- **Recording it.** `cad_engine_asset` with `action: "set"` and either `asset_id` or `bridge_result` (the result
+  JSON text, `{"ok":true,"assetId":"asset:..."}`); `parts` as for `cad_export`, or `scope` with the exact key that
+  `cad_export` reported. `get`, `clear` and `list` (with `parts_exist` for stale scopes) complete the tool. In the
+  Export dialog the **Engine asset** field shows the scope's link; pasting an id or the Bridge result there and
+  exporting stores it, and clearing the field removes the link.
+- **Exporting.** `djehuti_asset_id` in `cad_export` overrides the link for one export without storing it. The
+  result reports `djehuti_asset_scope`, `djehuti_asset_id` (null when none was written) and
+  `djehuti_asset_source` (`document` or `settings`). Other formats ignore links and refuse `djehuti_asset_id`.
+- **Check.** `djehuti_cad.exe --cad-engine-asset-check` writes `build/cad-engine-asset-check.result.json`
+  (files under `build/engine-asset-check/`).
+- **Not covered.** DjehutiCAD has no VFS client, so it does not PUT files to the Bridge or read the result itself;
+  the id is recorded by the agent, the user or the tool that performed the send.
 
 ## Focused check
 

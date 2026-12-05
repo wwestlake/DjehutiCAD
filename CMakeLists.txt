@@ -145,6 +145,9 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadSketchEditing.cpp
     Source/CadExport.h
     Source/CadExport.cpp
+    Source/CadEngineAsset.cpp
+    Source/CadEngineAsset.h
+    Source/CadEngineAssetChecks.cpp
     Source/CadExportMesh.h
     Source/CadExportMesh.cpp
     Source/CadInterference.h
