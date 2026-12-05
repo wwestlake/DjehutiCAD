@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "CadEngineAsset.h"
 #include <TopoDS_Shape.hxx>
 #include <gp_Trsf.hxx>
 
@@ -36,6 +37,9 @@ struct CadExportSettings
     bool overwrite = false;
     CadExportUnit units = CadExportUnit::millimetre;   // ignored by glTF/GLB (always metres)
     bool yUp = false;            // Y-up instead of CAD Z-up for STL, OBJ and PLY; glTF/GLB are always Y-up; 3MF and STEP always Z-up
+    // glTF/GLB only: Djehuti Engine asset id written to asset.extras.djehuti_asset_id (CadEngineAsset.h). Empty = use
+    // the id the document has linked to this export's scope, if any. Ignored by the other formats.
+    juce::String djehutiAssetId;
 };
 
 // One exported part: a copy of a source body and the placement applied to it exactly once.
@@ -66,6 +70,9 @@ struct CadExportPlan
     std::vector<CadExportPart> parts;
     double min[3] {}, max[3] {};
     juce::Array<juce::File> outputs;   // destination per part for STL, else one file
+    // glTF/GLB: the Engine asset id written into the file (empty = none, the Engine mints one on first import), the
+    // document scope key it is linked under, and where it came from: "settings", "document" or empty.
+    juce::String djehutiAssetId, djehutiAssetScope, djehutiAssetSource;
 };
 
 struct CadExportPartReport
@@ -103,7 +110,7 @@ bool qualityPreset(const juce::String& name, CadMeshQuality& quality, juce::Stri
 bool validateQuality(const CadMeshQuality& quality, juce::String& error);
 // Arguments shared by the agent tool, FRust and nodes:
 // { format, path, parts: [ids] or "a,b", quality: low|standard|fine|custom, chordal_mm, angular_deg, units: mm|cm|m|in,
-//   up_axis: "z"|"y", overwrite }
+//   up_axis: "z"|"y", overwrite, djehuti_asset_id: "asset:<uuid>" (glTF/GLB only) }
 bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::String& error);
 // Message thread. Resolves the parts, copies their geometry and computes placed bounds and destinations.
 // With no output file it only previews the parts and bounds (outputs stays empty).

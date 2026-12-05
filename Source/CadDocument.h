@@ -374,6 +374,10 @@ public:
     const CadAnalysisCases& analysisData() const { return analysisCases; }
     const std::optional<kit::CadCraftKitMetadata>& kitData() const { return kitMetadata; }
     bool setKitMetadata(const kit::CadCraftKitMetadata& meta, juce::String& error);
+    // Djehuti Engine asset ids linked to glTF/GLB export scopes (CadEngineAsset.h). One undoable command each; an
+    // empty assetId removes the link. Exports read these in exporting::plan; nothing else changes.
+    const CadEngineAssetLinks& engineAssetLinksData() const { return engineAssetLinks; }
+    bool setEngineAssetLink(const juce::String& scope, const juce::String& assetId, juce::String& error);
     juce::var componentData() const;
     const juce::var* componentFor(const juce::String& feature) const;
     bool insertComponent(const juce::var& record,const CadFrame& placement,juce::String& instance,juce::String& error);
@@ -430,6 +434,7 @@ private:
     bool restoreAuthoredFromOCAF(juce::String& error);
     bool restoreAnalysisFromOCAF(juce::String& error);
     bool restoreKitFromOCAF(juce::String& error);
+    bool restoreEngineAssetsFromOCAF(juce::String& error);
     bool readComponentData(const juce::var&,juce::String& error);
     bool restoreComponentsFromOCAF(juce::String& error);
     void writeComponentsToOCAF();
@@ -485,6 +490,7 @@ private:
     CadSheetStocks sheetStocks;
     CadAnalysisCases analysisCases;
     std::optional<kit::CadCraftKitMetadata> kitMetadata;
+    CadEngineAssetLinks engineAssetLinks;
     std::vector<CadComponentDefinition> componentDefinitions;
     static constexpr int componentContainerTag=9;
     std::vector<CadPersistentReference> references;
@@ -615,6 +621,8 @@ public:
     void setCatalogFile(const juce::File& file) { engineeringCatalog.setFile(file); }
     // Analysis-case tools (cad_analysis_list/create/update/delete); each listed case carries status and problems.
     juce::var analysisCommand(const juce::String& tool, const juce::var& args);
+    // cad_engine_asset: list, get, set or clear the Djehuti Engine asset id linked to a glTF/GLB export scope.
+    juce::var engineAssetCommand(const juce::var& args);
     bool undo(juce::String& error) { return model.undo(error); }
     bool redo(juce::String& error) { return model.redo(error); }
     bool makeRepresentativeReference(const juce::String& id, CadPersistentReference& reference, juce::String& error) { return model.makeRepresentativeReference(id, reference, error); }

@@ -42,8 +42,8 @@ class ExportDialog final : public juce::Component, private juce::Timer
 public:
     ExportDialog(std::shared_ptr<CadCommandService> serviceIn, const juce::StringArray& preselected) : service(std::move(serviceIn))
     {
-        for (auto* l : { &formatLabel, &partsLabel, &unitsLabel, &placementLabel, &qualityLabel, &outputLabel, &fileUnitsLabel }) { l->setColour(juce::Label::textColourId, kDim); addAndMakeVisible(*l); }
-        for (auto* l : { &summary, &placementNote, &formatNote, &status }) { l->setColour(juce::Label::textColourId, kText); l->setJustificationType(juce::Justification::topLeft); addAndMakeVisible(*l); }
+        for (auto* l : { &formatLabel, &partsLabel, &unitsLabel, &placementLabel, &qualityLabel, &outputLabel, &fileUnitsLabel, &assetLabel }) { l->setColour(juce::Label::textColourId, kDim); addAndMakeVisible(*l); }
+        for (auto* l : { &summary, &placementNote, &formatNote, &assetNote, &status }) { l->setColour(juce::Label::textColourId, kText); l->setJustificationType(juce::Justification::topLeft); addAndMakeVisible(*l); }
         placementNote.setText("Reference configuration: authored body and instance placements. Simulation and IK poses are not exported.", juce::dontSendNotification);
 
         format.addItem("3MF - preferred for 3-D printing", 1);
@@ -101,6 +101,11 @@ public:
         const auto folder = file.existsAsFile() ? file.getParentDirectory() : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
         path.setText(folder.getChildFile(file.existsAsFile() ? file.getFileNameWithoutExtension() : juce::String("model")).withFileExtension(".3mf").getFullPathName(), juce::dontSendNotification);
         addAndMakeVisible(path);
+        // Djehuti Engine asset id for glTF/GLB (Bridge protocol section 5): shows the id linked to the chosen scope; a
+        // pasted asset id or Bridge result JSON is linked on export, and clearing the field removes the link.
+        assetId.setTextToShowWhenEmpty("none yet - the Engine assigns one on first import", kDim);
+        assetId.onTextChange = [this] { updateAssetNote(); };
+        addAndMakeVisible(assetId);
         chooseButton.onClick = [this] { choose(false); };
         exportButton.onClick = [this] { startExport(); };
         closeButton.onClick = [this] { if (job != nullptr) { job->cancel = true; status.setText("Cancelling...", juce::dontSendNotification); } else close(); };
@@ -109,7 +114,7 @@ public:
         bar.setVisible(false);
         qualityChanged();
         formatChanged();
-        setSize(620, 680);
+        setSize(620, 750);
     }
 
     ~ExportDialog() override { stopTimer(); job.reset(); }
@@ -135,6 +140,8 @@ public:
         auto tolerances = area.removeFromTop(26).withTrimmedLeft(110); area.removeFromTop(8);
         chordal.setBounds(tolerances.removeFromLeft(60)); chordalUnit.setBounds(tolerances.removeFromLeft(150));
         angular.setBounds(tolerances.removeFromLeft(60)); angularUnit.setBounds(tolerances);
+        assetId.setBounds(row(assetLabel, 26));
+        assetNote.setBounds(area.removeFromTop(30).withTrimmedLeft(110)); area.removeFromTop(4);
         auto out = row(outputLabel, 26);
         chooseButton.setBounds(out.removeFromRight(90)); out.removeFromRight(6); path.setBounds(out);
         auto bottom = area.removeFromBottom(30);
@@ -193,6 +200,7 @@ private:
         if (gltf) { unitsBox.setSelectedId(3, juce::dontSendNotification); upBox.setSelectedId(2, juce::dontSendNotification); }
         else if (f == CadExportFormat::threeMF || f == CadExportFormat::step) upBox.setSelectedId(1, juce::dontSendNotification);
         updateFileControls();
+        for (juce::Component* c : { (juce::Component*) &assetLabel, (juce::Component*) &assetId, (juce::Component*) &assetNote }) c->setVisible(gltf);
         for (juce::Component* c : { (juce::Component*) &quality, (juce::Component*) &qualityLabel, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &chordalUnit, (juce::Component*) &angularUnit }) c->setVisible(mesh);
         formatNote.setText(f == CadExportFormat::threeMF ? "Millimetre units; one named object per part, placed by its build transform. Slicer settings stay in the slicer."
                            : f == CadExportFormat::stl ? "Binary STL has no units: coordinates are millimetres. Several parts give one file per part (<name>-<part>.stl); use 3MF to keep an assembly in one file."
@@ -240,6 +248,30 @@ private:
                         + " x " + juce::String(preview.max[2] - preview.min[2], 2) + " mm (X x Y x Z).", juce::dontSendNotification);
         status.setText({}, juce::dontSendNotification);
         exportButton.setEnabled(true);
+        // A different scope (parts or format) shows that scope's own linked id; edits within one scope are kept.
+        const auto scope = isGltf(s.format) ? preview.djehutiAssetScope : juce::String();
+        if (scope != assetScope) { assetScope = scope; assetId.setText(preview.djehutiAssetId, juce::dontSendNotification); }
+        updateAssetNote();
+    }
+
+    static bool isGltf(CadExportFormat f) { return f == CadExportFormat::glb || f == CadExportFormat::gltf; }
+
+    juce::String linkedAssetId() const { return assetScope.isEmpty() ? juce::String() : service->document().engineAssetLinksData().find(assetScope); }
+
+    void updateAssetNote()
+    {
+        if (assetScope.isEmpty()) { assetNote.setText({}, juce::dontSendNotification); return; }
+        const auto text = assetId.getText().trim();
+        juce::String error;
+        const auto id = text.isEmpty() ? juce::String() : engineasset::parseIdOrBridgeResult(text, error);
+        const auto linked = linkedAssetId();
+        assetNote.setColour(juce::Label::textColourId, error.isNotEmpty() ? kError : kDim);
+        assetNote.setText(error.isNotEmpty() ? error
+                          : id.isEmpty() ? (linked.isEmpty() ? "No Engine asset id: the first Bridge import creates the asset. Paste the assetId from Imports/.results/<file>.json here."
+                                                             : "Clearing removes the stored link; the Engine will then create a new asset.")
+                          : id == linked ? "Written to asset.extras.djehuti_asset_id: a re-send updates the same Engine asset."
+                                         : "Linked to this export scope on export and written to asset.extras.djehuti_asset_id.",
+                          juce::dontSendNotification);
     }
 
     void choose(bool thenExport)
@@ -265,6 +297,15 @@ private:
         s.output = juce::File(text);
         s.overwrite = true;   // existing destinations are listed and confirmed below
         CadExportPlan plan; juce::String error;
+        if (isGltf(s.format) && assetScope.isNotEmpty())
+        {
+            // Store the id shown (or its removal) as the scope's link first, so the file and the document agree.
+            const auto shown = assetId.getText().trim();
+            const auto id = shown.isEmpty() ? juce::String() : engineasset::parseIdOrBridgeResult(shown, error);
+            if (shown.isNotEmpty() && id.isEmpty()) { showStatus(error, kError); return; }
+            if (!service->document().setEngineAssetLink(assetScope, id, error)) { showStatus(error, kError); return; }
+            assetId.setText(id, juce::dontSendNotification);
+        }
         if (!service->planExport(s, plan, error)) { showStatus(error, kError); return; }
         juce::StringArray existing;
         for (const auto& file : plan.outputs) if (file.exists()) existing.add(file.getFullPathName());
@@ -317,7 +358,7 @@ private:
     void setRunning(bool running)
     {
         for (juce::Component* c : { (juce::Component*) &format, (juce::Component*) &quality, (juce::Component*) &unitsBox, (juce::Component*) &upBox, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &path,
-                                    (juce::Component*) &chooseButton, (juce::Component*) &exportButton, (juce::Component*) &partsView, (juce::Component*) &allButton, (juce::Component*) &noneButton })
+                                    (juce::Component*) &chooseButton, (juce::Component*) &assetId, (juce::Component*) &exportButton, (juce::Component*) &partsView, (juce::Component*) &allButton, (juce::Component*) &noneButton })
             c->setEnabled(!running);
         if (!running) { qualityChanged(); updateFileControls(); }
         closeButton.setButtonText(running ? "Cancel" : "Close");
@@ -332,9 +373,10 @@ private:
 
     std::shared_ptr<CadCommandService> service;
     juce::Label formatLabel { {}, "Format" }, partsLabel { {}, "Parts" }, unitsLabel { {}, "Units and size" }, placementLabel { {}, "Placement" },
-                qualityLabel { {}, "Mesh quality" }, fileUnitsLabel { {}, "Units / axes" }, outputLabel { {}, "Output" }, summary, placementNote, formatNote, status, chordalUnit, angularUnit;
+                qualityLabel { {}, "Mesh quality" }, fileUnitsLabel { {}, "Units / axes" }, outputLabel { {}, "Output" }, assetLabel { {}, "Engine asset" }, summary, placementNote, formatNote, assetNote, status, chordalUnit, angularUnit;
     juce::ComboBox format, quality, unitsBox, upBox;
-    juce::TextEditor chordal, angular, path;
+    juce::TextEditor chordal, angular, path, assetId;
+    juce::String assetScope;   // export scope the asset field shows; empty when the format is not glTF
     juce::OwnedArray<juce::ToggleButton> partToggles;
     juce::StringArray extraIds;
     juce::Component partsContent;

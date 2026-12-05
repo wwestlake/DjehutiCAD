@@ -329,6 +329,13 @@ bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::
     const auto axis = args.getProperty("up_axis", "z").toString().trim().toLowerCase();
     if (axis != "z" && axis != "y" && !axis.isEmpty()) { error = "up_axis must be z or y."; return false; }
     settings.yUp = axis == "y";
+    const auto assetId = args.getProperty("djehuti_asset_id", "").toString().trim();
+    if (assetId.isNotEmpty())
+    {
+        if (!isGltf(settings.format)) { error = "djehuti_asset_id applies only to gltf and glb exports."; return false; }
+        settings.djehutiAssetId = engineasset::parseIdOrBridgeResult(assetId, error);
+        if (settings.djehutiAssetId.isEmpty()) return false;
+    }
     return true;
 }
 
@@ -438,6 +445,23 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
     }
     out.assemblyName = document.file() != juce::File() ? document.file().getFileNameWithoutExtension() : juce::String("DjehutiCAD model");
 
+    // Djehuti Engine identity (Bridge protocol section 5): an explicit id wins, else the document's link for this scope.
+    if (isGltf(settings.format))
+    {
+        juce::StringArray chosen;
+        if (!settings.partIds.isEmpty()) for (const auto& part : out.parts) chosen.add(part.id);
+        out.djehutiAssetScope = engineasset::scopeKey(chosen);
+        if (settings.djehutiAssetId.isNotEmpty())
+        {
+            if (!engineasset::isValidId(settings.djehutiAssetId)) { error = "\"" + settings.djehutiAssetId + "\" is not a Djehuti Engine asset id (asset:<uuid>)."; return false; }
+            out.djehutiAssetId = settings.djehutiAssetId; out.djehutiAssetSource = "settings";
+        }
+        else if (const auto linked = document.engineAssetLinksData().find(out.djehutiAssetScope); linked.isNotEmpty())
+        {
+            out.djehutiAssetId = linked; out.djehutiAssetSource = "document";
+        }
+    }
+
     if (settings.output == juce::File()) return true;   // preview: parts and bounds only
     auto base = settings.output;
     if (!base.hasFileExtension(extension(settings.format).substring(1)) && !(settings.format == CadExportFormat::step && base.hasFileExtension("stp")))
@@ -475,6 +499,13 @@ juce::var djehuti::cad::CadExportResult::toVar(const CadExportPlan& plan) const
     root->setProperty("scope", plan.scope);
     root->setProperty("units", unitKey(effectiveUnits(plan.settings)));
     if (plan.settings.format != CadExportFormat::step) root->setProperty("up_axis", effectiveYUp(plan.settings) ? "y" : "z");
+    if (isGltf(plan.settings.format))
+    {
+        // null djehuti_asset_id: none written, the Engine will mint one on first import; record it with cad_engine_asset.
+        root->setProperty("djehuti_asset_scope", plan.djehutiAssetScope);
+        root->setProperty("djehuti_asset_id", plan.djehutiAssetId.isEmpty() ? juce::var() : juce::var(plan.djehutiAssetId));
+        if (plan.djehutiAssetSource.isNotEmpty()) root->setProperty("djehuti_asset_source", plan.djehutiAssetSource);
+    }
     root->setProperty("placement", "reference configuration (authored placements; no simulation or IK pose)");
     if (plan.settings.format != CadExportFormat::step)
     {
