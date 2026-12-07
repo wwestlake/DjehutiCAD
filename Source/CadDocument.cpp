@@ -56,7 +56,7 @@ namespace djehuti::cad
 {
 namespace
 {
-constexpr int kMetaTag = 1, kFeatureContainerTag = 2, kReferenceContainerTag = 3, kSketchContainerTag = 4, kMechanicsContainerTag = 5, kMaterialsContainerTag = 6, kAnalysisContainerTag = 7, kStockContainerTag = 8, kProjectKitContainerTag = 10, kConstructionContainerTag = 11, kManufacturingContainerTag = 12, kParametersContainerTag = 13, kFeatureTagBase = 1000;
+constexpr int kMetaTag = 1, kFeatureContainerTag = 2, kReferenceContainerTag = 3, kSketchContainerTag = 4, kMechanicsContainerTag = 5, kMaterialsContainerTag = 6, kAnalysisContainerTag = 7, kStockContainerTag = 8, kProjectKitContainerTag = 10, kConstructionContainerTag = 11, kManufacturingContainerTag = 12, kParametersContainerTag = 13, kPresentationContainerTag = 14, kFeatureTagBase = 1000;
 constexpr int kShapeTag = 30, kReferenceShapeTag = 5, kFaceReferenceTagBase = 1000;
 constexpr int kGeneratedHistoryTag = 31, kModifiedHistoryTag = 32, kDeletedHistoryTag = 33;
 double number(const juce::var& value, double fallback) { return value.isDouble() || value.isInt() || value.isInt64() ? value.toString().getDoubleValue() : fallback; }
@@ -337,7 +337,7 @@ void recordOperationHistory(const TDF_Label& label, const CadDocument::CadTopolo
 namespace { std::atomic<std::uint64_t> documentInstanceCounter { 0 }; }
 CadDocument::CadDocument() { clear(); }
 void CadDocument::initializeOCAF() { ocafApplication = new TDocStd_Application(); BinDrivers::DefineFormat(ocafApplication); ocafApplication->NewDocument(TCollection_ExtendedString("BinOcaf"), ocafDocument); ocafDocument->SetUndoLimit(100); }
-void CadDocument::clear() { geometryCache.clear(); instanceId=++documentInstanceCounter; items.clear(); sketches.clear(); mechanics = {}; mechanics.modelId = juce::Uuid().toDashedString(); materials = {}; sheetStocks = {}; analysisCases = {}; kitMetadata.reset(); componentDefinitions.clear(); constructionRefs.clear(); references.clear(); parameters.clear(); featureExpressions.clear(); display={}; operationHistory.clear(); nextNumber=1; documentRevision=0; dirty=false; documentFile={}; initializeOCAF(); juce::String ignored; syncOCAFFromItems(ignored); invalidate(); markSaved(); }
+void CadDocument::clear() { geometryCache.clear(); instanceId=++documentInstanceCounter; items.clear(); sketches.clear(); mechanics = {}; mechanics.modelId = juce::Uuid().toDashedString(); materials = {}; sheetStocks = {}; analysisCases = {}; kitMetadata.reset(); componentDefinitions.clear(); constructionRefs.clear(); references.clear(); parameters.clear(); featureExpressions.clear(); display={}; presentation={}; ++presentationSerial; operationHistory.clear(); nextNumber=1; documentRevision=0; dirty=false; documentFile={}; initializeOCAF(); juce::String ignored; syncOCAFFromItems(ignored); invalidate(); markSaved(); }
 juce::String CadDocument::newId(const char* prefix, int number) { return juce::String(prefix)+"-"+juce::String(number); }
 const CadFeature* CadDocument::find(const juce::String& id) const { for (const auto& f:items) if (f.id==id) return &f; return nullptr; }
 CadSketch* CadDocument::mutableSketch(const juce::String& id) { for (auto& sketch:sketches) if (sketch.id==id) return &sketch; return nullptr; }
@@ -408,6 +408,46 @@ bool CadDocument::setAppearanceColour(const juce::String& featureId, std::option
         else data.appearance.erase(featureId);
         return true;
     }, error);
+}
+
+bool CadDocument::setAppearanceColours(const std::map<juce::String, std::optional<juce::uint32>>& changes, juce::String& error)
+{
+    for (const auto& [featureId, argb] : changes)
+    {
+        juce::ignoreUnused(argb);
+        const auto* feature = find(featureId);
+        if (feature == nullptr) { error = "Unknown part: " + featureId; return false; }
+        if (feature->type == "sketch") { error = feature->name + " is a sketch; colours are assigned to solid parts."; return false; }
+    }
+    return mutateManufacturing([&](mfg::ManufacturingData& data, juce::String&)
+    {
+        for (const auto& [featureId, argb] : changes)
+        {
+            if (argb.has_value()) data.appearance[featureId] = 0xff000000u | (*argb & 0xffffffu);
+            else data.appearance.erase(featureId);
+        }
+        return true;
+    }, error);
+}
+
+bool CadDocument::setPresentation(const pres::PresentationData& next, juce::String& error)
+{
+    juce::ignoreUnused(error);
+    ocafDocument->NewCommand();
+    presentation = next; ++presentationSerial;
+    writeString(ocafDocument->Main().FindChild(kPresentationContainerTag, true), 1, juce::JSON::toString(pres::toJson(presentation), true));
+    ocafDocument->CommitCommand();
+    dirty = true;
+    return true;
+}
+
+bool CadDocument::restorePresentationFromOCAF(juce::String& error)
+{
+    const auto container = ocafDocument->Main().FindChild(kPresentationContainerTag, false);
+    const auto text = container.IsNull() ? juce::String() : readString(container, 1);
+    ++presentationSerial;
+    if (text.isEmpty()) { presentation = {}; return true; }
+    return pres::fromJson(juce::JSON::parse(text), presentation, error);
 }
 
 bool CadDocument::setManufacturingLayout(const mfg::Layout& layout, juce::String& error)
@@ -1219,7 +1259,7 @@ bool CadDocument::restoreAuthoredFromOCAF(juce::String& error)
     const auto text = readString(ocafDocument->Main().FindChild(kSketchContainerTag, false), 1);
     if (text.isEmpty()) sketches.clear();
     else if (!deserializeSketches(text, error)) return false;
-    return restoreParametersFromOCAF(error) && restoreMechanicsFromOCAF(error) && restoreMaterialsFromOCAF(error) && restoreManufacturingFromOCAF(error) && restoreStocksFromOCAF(error)
+    return restoreParametersFromOCAF(error) && restoreMechanicsFromOCAF(error) && restoreMaterialsFromOCAF(error) && restoreManufacturingFromOCAF(error) && restorePresentationFromOCAF(error) && restoreStocksFromOCAF(error)
         && restoreAnalysisFromOCAF(error) && restoreComponentsFromOCAF(error) && restoreConstructionFromOCAF(error) && restoreKitFromOCAF(error) && syncItemsFromOCAF(error) && materialAssignmentsResolve(error);
 }
 

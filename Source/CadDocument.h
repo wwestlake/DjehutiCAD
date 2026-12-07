@@ -27,6 +27,7 @@
 #include "CadConstruction.h"
 #include "CadMaterials.h"
 #include "CadManufacturing.h"
+#include "CadPresentation.h"
 #include "CadSheetStock.h"
 #include "CadEngineeringCatalog.h"
 #include "CadAnalysisCases.h"
@@ -460,7 +461,14 @@ public:
     // Appearance colour (default colour of a CAD part; independent of its material) and the manufacturing layout
     // (mfg:: records, separate from the CAD model). Each call is one undoable command that does not rebuild geometry.
     bool setAppearanceColour(const juce::String& featureId, std::optional<juce::uint32> argb, juce::String& error);   // empty clears
+    // Several appearance changes as ONE undoable command (an empty optional clears that part's colour).
+    bool setAppearanceColours(const std::map<juce::String, std::optional<juce::uint32>>& changes, juce::String& error);
     bool setManufacturingLayout(const mfg::Layout& layout, juce::String& error);
+    // Presentation (exploded views): authored display data in its own container; one undoable command per change,
+    // no geometry rebuild, never alters placements, joints or exports.
+    bool setPresentation(const pres::PresentationData& next, juce::String& error);
+    const pres::PresentationData& presentationData() const { return presentation; }
+    std::uint64_t presentationRevision() const { return presentationSerial; }
     const mfg::ManufacturingData& manufacturingData() const { return manufacturing; }
     std::uint64_t manufacturingRevision() const { return manufacturingSerial; }   // advances on every colour or layout change, undo, redo and load
     bool createStock(const CadSheetStock&, juce::String& id, juce::String& error);
@@ -540,6 +548,7 @@ private:
     bool mutate(std::function<bool(juce::String&)> action, juce::String& error);
     bool mutateManufacturing(std::function<bool(mfg::ManufacturingData&, juce::String&)> action, juce::String& error);
     bool restoreManufacturingFromOCAF(juce::String& error);
+    bool restorePresentationFromOCAF(juce::String& error);
     bool rebuild(juce::String& error);
     TopoDS_Shape evaluate(const juce::String& id, juce::String& error, juce::StringArray& active, CadFaceOrigins* origins = nullptr);
     TopoDS_Shape place(const TopoDS_Shape& source, const CadFeature& feature, CadFaceOrigins* origins = nullptr) const;
@@ -632,6 +641,8 @@ private:
     CadMaterials materials;
     mfg::ManufacturingData manufacturing;
     std::uint64_t manufacturingSerial = 0;
+    pres::PresentationData presentation;
+    std::uint64_t presentationSerial = 0;
     std::vector<CadParameter> parameters;
     std::vector<CadFeatureExpression> featureExpressions;
     juce::String forcedSketch;   // applyParameters re-solves this sketch even when no expression value changed

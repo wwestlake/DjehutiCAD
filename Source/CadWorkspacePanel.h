@@ -232,6 +232,7 @@ private:
     bool insertSketchVertex(const juce::String& lineId, double u, double v);
     void updateToolbar();
     void updateHighlights();
+    std::uint64_t shownAppearanceRevision = ~0ull;
     void setMessage(const juce::String& text, int severity);
     void showError(const juce::String& error) { setMessage(error, 2); }
     void showFeatureMenu(const juce::String& id);

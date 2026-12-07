@@ -1,4 +1,5 @@
 #include "DjehutiCAD.h"
+#include "CadPresentationCommands.h"
 
 #include "FrustPanel.h"
 #include "NodeDesignerPanel.h"
@@ -250,6 +251,12 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
             result.getDynamicObject()->setProperty("state", safeThis->cadWorkspace->automationState());
             return juce::JSON::toString(result, false, 17).toStdString();
         }
+        if (name == "cad_appearance") return juce::JSON::toString(djehuti::cad::appearanceCommand(*safeThis->cadService, parsedArgs), false, 17).toStdString();
+        if (name == "cad_explode")
+        {
+            if (safeThis->motionRuntime == nullptr) return std::string(R"({"ok":false,"error":"The motion runtime is not available."})");
+            return juce::JSON::toString(djehuti::cad::explodeCommand(*safeThis->cadService, *safeThis->motionRuntime, parsedArgs), false, 17).toStdString();
+        }
         if (name == "cad_workspace") return runWorkspaceCommand(safeThis, arguments);
         if (name == "cad_check_interference")
         {
@@ -468,7 +475,7 @@ DjehutiCAD::DjehutiCAD(bool diagnostic) : diagnosticMode(diagnostic)
     dockManager->registerPanel("nodes", "Node Editor", std::move(nodePanelContent), CreationDock::DockTargetZone::CenterTab);
     auto viewsPanelContent = std::make_unique<ThreeDViewsPanel>(cadService);
     viewsPanel = viewsPanelContent.get();
-    { auto runtime = motionRuntime; viewsPanel->setPoseSource([runtime] { return runtime->pose(); }); }
+    { auto runtime = motionRuntime; viewsPanel->setPoseSource([runtime] { return runtime->displayPose(); }); }
     {
         // One body/face/edge selection shared by the model view and every 3D view.
         auto selection = std::make_shared<djehuti::cad::CadSelection>();

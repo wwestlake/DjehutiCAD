@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include "CadDocument.h"
 #include "CadKinematics.h"
+#include "CadPresentation.h"
 
 #include <array>
 #include <map>
@@ -71,6 +72,16 @@ public:
     ~CadMotionRuntime() override;
 
     std::shared_ptr<const CadPoseSnapshot> pose() const;
+    // Presentation layer. displayPose() is the true pose with the active exploded view applied (the same snapshot
+    // as pose() while assembled). Only drawing, picking and manipulation use it; the solver, interference checks,
+    // the motion link, the document and every export keep the true pose. Message thread.
+    std::shared_ptr<const CadPoseSnapshot> displayPose() const;
+    struct ExplodeStatus { juce::String viewId; double amount = 0.0, target = 0.0; bool animating = false; };
+    ExplodeStatus explodeStatus() const;
+    bool setExplode(const juce::String& viewId, double amount, juce::String& error);                    // immediate; amount 0..1
+    bool animateExplode(const juce::String& viewId, double to, double seconds, juce::String& error);   // eased; returns at once
+    void stopExplode();                                                                                // freeze where it is
+    std::map<juce::String, std::array<double, 3>> explodeOffsets(const juce::String& viewId) const;  // mm at amount 1
     // Double-precision world frames of the instances in the pose currently shown (the frames the published
     // snapshot was built from). Message thread.
     const std::map<juce::String, gp_Trsf>& shownInstanceWorld() const { return shownWorld; }
@@ -112,6 +123,20 @@ public:
 private:
     class IkWorker;
     struct IkJob;
+    class ExplodeAnimator;
+    void stepExplode();
+    std::vector<pres::InstanceCentre> instanceCentres(const CadPoseSnapshot& base) const;
+    std::unique_ptr<ExplodeAnimator> explodeAnimator;
+    juce::String explodeViewId;
+    double explodeAmount = 0.0, explodeFrom = 0.0, explodeTo = 0.0, explodeStartMs = 0.0, explodeDurationMs = 0.0;
+    bool explodeRunning = false;
+    mutable std::shared_ptr<const CadPoseSnapshot> displayCache, displayCacheBase;
+    mutable std::uint64_t displayCacheRevision = 0;
+    mutable double displayCacheAmount = -1.0;
+    mutable juce::String displayCacheView;
+    mutable std::uint64_t displayCacheSerial = 0;
+    mutable std::map<juce::String, std::array<double, 3>> localCentres;
+    mutable std::uint64_t localCentresRevision = ~0ull, localCentresInstance = ~0ull;
     void timerCallback() override;
     bool solveNow(const std::map<juce::String, double>& prescribed);
     void publish();

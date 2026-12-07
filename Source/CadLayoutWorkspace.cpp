@@ -1929,6 +1929,12 @@ juce::var CadLayoutWorkspace::command(const juce::var& args)
         }
         if (!applySourceSelection(ids, error)) fail(error);
     }
+    else if (action == "set_printer")
+    {
+        const auto id = partOf("printer");
+        if (catalog.find(id) == nullptr) { juce::StringArray ids; for (const auto& p : catalog.all()) ids.add(p.id); fail("There is no printer " + id + ". Printers: " + ids.joinIntoString(", ")); }
+        else if (!edit([id](Layout& l, juce::String&) { l.printerId = id; return true; })) fail(statusText());
+    }
     else if (action == "set_quantity")
     {
         const auto part = partOf("part"); const int quantity = (int) args.getProperty("quantity", 1);
@@ -2055,6 +2061,8 @@ juce::var CadLayoutWorkspace::command(const juce::var& args)
     // State.
     if (!reply->hasProperty("ok")) reply->setProperty("ok", true);
     reply->setProperty("status", statusText()); reply->setProperty("sourcesChosen", current.sourcesChosen); reply->setProperty("filamentMap", current.filamentMap);
+    reply->setProperty("printer", current.printerId);
+    { juce::Array<juce::var> printerList; for (const auto& p : catalog.all()) { auto* po = new juce::DynamicObject(); po->setProperty("id", p.id); po->setProperty("name", p.manufacturer + " " + p.model); po->setProperty("bedWidthMm", p.bedWidthMm); po->setProperty("bedDepthMm", p.bedDepthMm); po->setProperty("maxHeightMm", p.maxHeightMm); printerList.add(juce::var(po)); } reply->setProperty("printers", printerList); }
     juce::Array<juce::var> sources;
     std::set<juce::String> inLayout; for (const auto& p : current.parts) inLayout.insert(p.partId);
     for (const auto& info : mfg::listSources(document()))
