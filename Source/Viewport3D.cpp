@@ -100,10 +100,11 @@ Viewport3D::Viewport3D(int number) : viewNumber(number)
     setOpaque(false); context.setRenderer(this); context.setContinuousRepainting(false); context.setOpenGLVersionRequired(juce::OpenGLContext::openGL4_1); context.attachTo(*this);
 }
 Viewport3D::~Viewport3D() { context.detach(); }
-void Viewport3D::paint(juce::Graphics& g) { if(faceSnapMarker&&faceSnapEnabled&&faceSnapEnabled()){g.setColour(juce::Colour(0xffffce73));g.drawRect(juce::Rectangle<float>(faceSnapScreen.x-4,faceSnapScreen.y-4,8,8),1.5f);g.drawText("face",(int)faceSnapScreen.x+9,(int)faceSnapScreen.y-18,55,18,juce::Justification::left);} drawReferenceGuides(g); drawConstruction(g); drawManipulator(g); g.setColour(juce::Colour(0xffa9c8d2)); g.drawText(flyMode?"FLY | WASD move, Q/E down/up, drag/arrow keys look, Shift faster, Esc exits":orbitPointPicking?"Set orbit point: click a surface or the XY floor; Esc cancels":title.isNotEmpty() ? title : "View " + juce::String(viewNumber), 10, 8, juce::jmax(100, getWidth() - 20), 20, juce::Justification::left); g.setColour(juce::Colour(0xff8fa4ad)); g.setFont(juce::Font(10.0f)); g.drawFittedText(glStatus, 10, juce::jmax(24, getHeight() - 28), getWidth() - 20, 18, juce::Justification::left, 1); }
+void Viewport3D::paint(juce::Graphics& g) { if(presentation)return; if(faceSnapMarker&&faceSnapEnabled&&faceSnapEnabled()){g.setColour(juce::Colour(0xffffce73));g.drawRect(juce::Rectangle<float>(faceSnapScreen.x-4,faceSnapScreen.y-4,8,8),1.5f);g.drawText("face",(int)faceSnapScreen.x+9,(int)faceSnapScreen.y-18,55,18,juce::Justification::left);} drawReferenceGuides(g); drawConstruction(g); drawManipulator(g); g.setColour(juce::Colour(0xffa9c8d2)); g.drawText(flyMode?"FLY | WASD move, Q/E down/up, drag/arrow keys look, Shift faster, Esc exits":orbitPointPicking?"Set orbit point: click a surface or the XY floor; Esc cancels":title.isNotEmpty() ? title : "View " + juce::String(viewNumber), 10, 8, juce::jmax(100, getWidth() - 20), 20, juce::Justification::left); g.setColour(juce::Colour(0xff8fa4ad)); g.setFont(juce::Font(10.0f)); g.drawFittedText(glStatus, 10, juce::jmax(24, getHeight() - 28), getWidth() - 20, 18, juce::Justification::left, 1); }
 void Viewport3D::resized() { if (hasSceneBounds && !userCameraChanged && !fitPending) frameScene(); tryPendingFit(); markDirty(); }
 void Viewport3D::timerCallback()
 {
+    if(camAnimating){tickCameraAnimation();return;}
     const auto now=juce::Time::getMillisecondCounterHiRes();const auto elapsed=(float)juce::jlimit(0.0,0.05,(now-flyTick)/1000.0);flyTick=now;
     if(!flyMode||!isShowing()||!hasKeyboardFocus(false))return;
     const auto mods=juce::ModifierKeys::getCurrentModifiersRealtime();if(mods.isCommandDown()||mods.isAltDown())return;
@@ -143,6 +144,7 @@ bool Viewport3D::setOrbitPoint(const std::array<float,3>& point)
 
 void Viewport3D::mouseDown(const juce::MouseEvent& e)
 {
+    stopCameraAnimation();   // a person taking the camera ends any scripted move
     grabKeyboardFocus();
     dragStart = pressPosition = e.position.roundToInt();
     draggingTarget = false; orbitAnchored = false;
@@ -458,6 +460,7 @@ void Viewport3D::mouseDrag(const juce::MouseEvent& e)
     const auto now = e.position.roundToInt(), d = now - dragStart; if (e.mods.isRightButtonDown() || e.mods.isShiftDown()) { const auto unitsPerPixel=2.0f*distance*std::tan(0.425f)/(float)juce::jmax(1,getHeight()); panX += d.x * unitsPerPixel; panY -= d.y * unitsPerPixel; } else { if(!orbitAnchored){orbitAnchored=true;anchorOrbit(pressPosition.toFloat());} yaw += d.x * 0.01f; pitch = juce::jlimit(-maxPitch, maxPitch, pitch + d.y * 0.01f); } dragStart = now; cameraChanged(); }
 void Viewport3D::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
+    stopCameraAnimation();
     const auto range=navigationRange();const auto minimumDistance=range[0], maximumDistance=range[1];
     distance = juce::jlimit(minimumDistance, maximumDistance, distance * std::exp(-w.deltaY * 0.5f)); cameraChanged();
 }
@@ -471,11 +474,52 @@ juce::var Viewport3D::cameraState() const
     o->setProperty("targetX", targetX); o->setProperty("targetY", targetY); o->setProperty("targetZ", targetZ);
     const auto clip=clippingPlanes();o->setProperty("nearPlane",clip[0]);o->setProperty("farPlane",clip[1]);o->setProperty("depthMode",clip[1]/clip[0]>50000?"logarithmic":"linear");
     o->setProperty("gridRenderer","adaptive_shader");o->setProperty("floorReady",floorReady.load());o->setProperty("gridVertices",showFloor?3:0);o->setProperty("gridSpacing",gridSpacing);o->setProperty("floorGpuMs",(double)floorGpuNs.load()/1e6);o->setProperty("renderedFrames",(juce::int64)renderedFrames.load());o->setProperty("geometryUploads",(juce::int64)geometryUploads.load());
+    o->setProperty("animating", camAnimating); o->setProperty("animationKeys", (int)camKeys.size());
+    o->setProperty("animationSeconds", camKeys.empty() ? 0.0 : camKeys.back().seconds);
+    o->setProperty("animationElapsed", camAnimating ? (juce::Time::getMillisecondCounterHiRes() - camStartMs) / 1000.0 : 0.0);
+    o->setProperty("presentation", presentation);
     o->setProperty("showing", isShowing()); return o;
 }
 bool Viewport3D::controlCamera(const juce::var& args, juce::String& error)
 {
     const auto op = args.getProperty("operation", "set").toString();
+    if(op=="stop"){stopCameraAnimation();return true;}
+    if(op=="animate")
+    {
+        // keys: [{seconds, yawDeg?, pitchDeg?, distance?, panX?, panY?, targetX?, targetY?, targetZ?}], times strictly
+        // increasing from >= 0; a missing value repeats the previous key (the first key starts from the current camera).
+        // Yaw is not wrapped, so 0 -> 360 is one full orbit. ease: "linear" (default) or "smooth" over the whole path.
+        const auto keys=args["keys"];
+        if(!keys.isArray()||keys.size()<1||keys.size()>maxCameraKeys){error="Camera animation needs 1 to "+juce::String(maxCameraKeys)+" keys.";return false;}
+        const auto ease=args.getProperty("ease","linear").toString();
+        if(ease!="linear"&&ease!="smooth"){error="Camera animation ease must be linear or smooth.";return false;}
+        const auto range=navigationRange();
+        std::vector<CameraKey> next; next.reserve((size_t)keys.size()+1);
+        CameraKey cur; cur.seconds=0; cur.yaw=juce::radiansToDegrees((double)yaw); cur.pitch=juce::radiansToDegrees((double)pitch); cur.distance=distance;
+        cur.panX=panX; cur.panY=panY; cur.targetX=targetX; cur.targetY=targetY; cur.targetZ=targetZ;
+        double last=-1;
+        for(int i=0;i<keys.size();++i)
+        {
+            const auto k=keys[i]; if(!k.isObject()){error="Each camera key must be an object.";return false;}
+            const auto num=[&](const char* name,double& out)->bool{ if(!k.hasProperty(name))return true; const auto v=k[name];
+                if(!(v.isDouble()||v.isInt()||v.isInt64())||!std::isfinite((double)v)||std::abs((double)v)>1.0e9){error=juce::String("Camera key ")+name+" must be a finite number.";return false;} out=(double)v; return true; };
+            double s=-1; if(!k.hasProperty("seconds")){error="Every camera key needs seconds.";return false;}
+            if(!num("seconds",s))return false;
+            if(s<0||s<=last||s>maxCameraSeconds){error="Camera key seconds must increase strictly, from 0 up to "+juce::String(maxCameraSeconds)+".";return false;}
+            last=s; cur.seconds=s;
+            if(!num("yawDeg",cur.yaw)||!num("pitchDeg",cur.pitch)||!num("distance",cur.distance)||!num("panX",cur.panX)||!num("panY",cur.panY)
+               ||!num("targetX",cur.targetX)||!num("targetY",cur.targetY)||!num("targetZ",cur.targetZ))return false;
+            if(cur.distance<range[0]||cur.distance>range[1]||std::abs(cur.pitch)>juce::radiansToDegrees((double)maxPitch)+1.0e-6)
+            {error="Camera key distance or elevation exceeds the bounds used by mouse navigation.";return false;}
+            next.push_back(cur);
+        }
+        if(next.front().seconds>0){CameraKey start=next.front();start.seconds=0;start.yaw=juce::radiansToDegrees((double)yaw);start.pitch=juce::radiansToDegrees((double)pitch);start.distance=distance;start.panX=panX;start.panY=panY;start.targetX=targetX;start.targetY=targetY;start.targetZ=targetZ;next.insert(next.begin(),start);}
+        setFlyMode(false); orbitPointPicking=false;
+        camKeys=std::move(next); camSmooth=ease=="smooth"; camStartMs=juce::Time::getMillisecondCounterHiRes(); camAnimating=true;
+        tickCameraAnimation(); if(camAnimating)startTimerHz(60);
+        return true;
+    }
+    if(op!="state"&&op!="capture")stopCameraAnimation();
     if(op=="fly"){setFlyMode(args.getProperty("enabled",!flyMode));return true;}
     if(op=="standardView"){if(setStandardView(args["view"].toString()))return true;error="Standard view must be front, back, left, right, top, bottom or isometric.";return false;}
     if(op=="orbitPoint"){
@@ -486,7 +530,7 @@ bool Viewport3D::controlCamera(const juce::var& args, juce::String& error)
     if(op=="capture"){if(!juce::File::isAbsolutePath(args["path"].toString())){error="Capture needs an absolute PNG path.";return false;}return captureViewport(juce::File(args["path"].toString()),error);}
     if (op == "reset") { resetCamera(); return true; }
     if (op == "state") return true;
-    if (op != "set") { error = "Camera operation must be set, fit, fitSelection, reset, state or capture."; return false; }
+    if (op != "set") { error = "Camera operation must be set, animate, stop, fit, fitSelection, reset, state or capture."; return false; }
     for (const auto* key : { "yawDeg", "pitchDeg", "distance", "panX", "panY" }) if (args.hasProperty(key))
     {
         const auto value = args[key];
@@ -502,6 +546,31 @@ bool Viewport3D::controlCamera(const juce::var& args, juce::String& error)
     pitch = (float)juce::degreesToRadians(nextPitch); distance = (float)nextDistance;
     panX = (float)(double)args.getProperty("panX", panX); panY = (float)(double)args.getProperty("panY", panY);
     cameraChanged(); markDirty(); return true;
+}
+void Viewport3D::stopCameraAnimation() { if(!camAnimating)return; camAnimating=false; if(!flyMode)stopTimer(); }
+void Viewport3D::tickCameraAnimation()
+{
+    if(!camAnimating||camKeys.empty()){camAnimating=false;return;}
+    const double total=camKeys.back().seconds;
+    const double elapsed=(juce::Time::getMillisecondCounterHiRes()-camStartMs)/1000.0;
+    double t=total<=0?total:juce::jlimit(0.0,total,elapsed);
+    if(camSmooth&&total>0){const double u=t/total;t=total*u*u*(3.0-2.0*u);}
+    size_t i=0; while(i+1<camKeys.size()&&camKeys[i+1].seconds<t)++i;
+    const auto& a=camKeys[i]; const auto& b=camKeys[juce::jmin(i+1,camKeys.size()-1)];
+    const double span=b.seconds-a.seconds, f=span>0?juce::jlimit(0.0,1.0,(t-a.seconds)/span):1.0;
+    const auto mix=[f](double x,double y){return x+(y-x)*f;};
+    yaw=(float)juce::degreesToRadians(std::remainder(mix(a.yaw,b.yaw),360.0)); pitch=(float)juce::degreesToRadians(mix(a.pitch,b.pitch));
+    distance=(float)mix(a.distance,b.distance); panX=(float)mix(a.panX,b.panX); panY=(float)mix(a.panY,b.panY);
+    targetX=(float)mix(a.targetX,b.targetX); targetY=(float)mix(a.targetY,b.targetY); targetZ=(float)mix(a.targetZ,b.targetZ);
+    cameraChanged(); markDirty(); repaint();
+    if(elapsed>=total){camAnimating=false; if(!flyMode)stopTimer();}
+}
+void Viewport3D::setPresentation(bool on)
+{
+    if(presentation==on)return;
+    presentation=on;
+    if(on){presentationSavedFloor=showFloor;showFloor=false;}else showFloor=presentationSavedFloor;
+    invalidateOverlay(); markDirty(); repaint();
 }
 void Viewport3D::resetCamera() { setFlyMode(false);orbitPointPicking=false; yaw = homeYaw; pitch = homePitch; panX = panY = 0.0f; userCameraChanged = false; if (hasSceneBounds) frameScene(); else { distance = homeDistance; targetX = targetY = targetZ = 0.0f; fitPending = true; } markDirty(); }
 void Viewport3D::fitAll() { userCameraChanged = false; if (hasSceneBounds) frameScene(); else fitPending = true; markDirty(); }
@@ -915,6 +984,7 @@ void ThreeDViewsPanel::restoreViewState(const juce::String& json)
 
 bool Viewport3D::keyPressed(const juce::KeyPress& key)
 {
+    if(key==juce::KeyPress::escapeKey&&presentation&&onPresentationExit){stopCameraAnimation();onPresentationExit();return true;}
     if(key==juce::KeyPress::escapeKey&&cursorPlacing){setCursorPlacing(false);return true;}
     if(key==juce::KeyPress::escapeKey&&manipAxis>=0){manipAxis=-1;setPreview(false);repaint();return true;}
     if(key==juce::KeyPress::escapeKey&&flyMode){setFlyMode(false);return true;}

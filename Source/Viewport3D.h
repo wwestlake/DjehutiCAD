@@ -57,6 +57,17 @@ public:
     void resetCamera();
     juce::var cameraState() const;
     bool controlCamera(const juce::var&, juce::String& error);
+    // In-app camera animation (camera operation "animate"): keyframed yaw/pitch/distance/pan/target, interpolated
+    // on this view's 60 Hz timer so motion is smooth regardless of API round-trips. At most maxCameraKeys keys and
+    // maxCameraSeconds; the key list is allocated once when the animation starts and nothing is allocated per tick.
+    static constexpr int maxCameraKeys = 256;
+    static constexpr double maxCameraSeconds = 600.0;
+    bool isCameraAnimating() const { return camAnimating; }
+    void stopCameraAnimation();
+    // Presentation display: no title, status, guides, cursor, manipulator or floor grid; only the model is drawn.
+    void setPresentation(bool on);
+    bool isPresentation() const { return presentation; }
+    std::function<void()> onPresentationExit;   // Esc in presentation mode
     // Publishes a frame and requests one render only when the camera, pose, geometry, highlights or visibility
     // changed; returns true if it did. Hidden and minimised views do nothing.
     bool prepareFrame(float sharedAngle, std::uint64_t serial);
@@ -260,6 +271,12 @@ private:
     std::vector<MeshRange> meshRanges;
     std::atomic<bool> glReady { false };   // written on the GL thread
     juce::String glStatus = "Waiting for OpenGL context";
+    struct CameraKey { double seconds = 0, yaw = 0, pitch = 0, distance = 0, panX = 0, panY = 0, targetX = 0, targetY = 0, targetZ = 0; };
+    std::vector<CameraKey> camKeys;
+    bool camAnimating = false, camSmooth = false;
+    double camStartMs = 0;
+    void tickCameraAnimation();
+    bool presentation = false, presentationSavedFloor = true;
     std::array<GLsync, 3> fences {};
     std::array<GLuint, 3> frameBuffers {};
     DjehutiFramePacket lastFrame;

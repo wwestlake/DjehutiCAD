@@ -295,6 +295,11 @@ private:
     std::unique_ptr<juce::TreeViewItem> rootItem;
     juce::Component centre, side;
     Viewport3D modelView { 0 };
+    // Presentation mode (cad_ui action "presentation"): the 3D view covers the whole workspace with no menu, tree,
+    // properties, toolbars or overlays, for recording. fullScreen also maximises the window holding the workspace.
+    bool presentationMode = false, presentationFullScreen = false, presentationWasFullScreen = false;
+    bool presentationPalettes[3] { false, false, false };
+    bool setPresentation(bool on, bool fullScreen, juce::String& error);
     std::unique_ptr<SketchCanvas> sketchCanvas;
     std::unique_ptr<SketchToolPalette> sketchPalette, selectionPalette;
     std::map<juce::String,juce::TreeViewItem*> entityTreeItems;

@@ -1060,6 +1060,28 @@ nondegenerate oriented triangle normals are used as a finite fallback;
 degenerate triangles are omitted. Face boundaries remain separate while curved
 surfaces receive varying normals.
 
+### Camera animation and presentation mode
+
+`cad_ui` camera `operation: "animate"` takes `keys` (1 to 256, strictly
+increasing `seconds`, at most 600 s; each key may give yaw, pitch, distance,
+panX, panY and target, and missing values carry over from the previous key)
+and `ease` (`linear` or `smooth`). The view interpolates the path on its own
+60 Hz timer, so a recorded orbit needs no further API calls. `operation:
+"stop"` freezes the camera; any other camera operation except `state` and
+`capture`, a mouse press or a wheel move also stops it. `state` reports
+`animating`, `animationKeys`, `animationSeconds` and `animationElapsed`.
+
+`cad_ui` action `presentation` (`shown`, optional `value.fullScreen`) and View
+> Presentation Mode show only the active 3D view: toolbars, palettes, the
+overlay and the floor are hidden and restored on exit. Esc exits. It is refused
+while a sketch is being edited.
+
+Check: `tools/cad_api/camera_animation_check.py --pid <pid> [--scene file]`
+(validation, timing, stop/override, presentation, and committed memory over
+four 30 s orbits, limit 64 MB growth). Passed 11/11 on
+`CK_detail_garden.djo` with 13.6 MB growth; an empty document stays flat, so
+that growth comes from the large scene, not the animation.
+
 ## Approved application icon
 
 The approved pictorial icon is a machined-metal gear housing / wireframe emblem
