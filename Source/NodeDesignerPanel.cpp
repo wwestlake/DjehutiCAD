@@ -2183,6 +2183,8 @@ std::vector<NodeDesignerPanel::NodeTemplate> NodeDesignerPanel::buildTemplates()
         { "cad_revolve", "CAD Revolve", "CAD", juce::Colour(0xff4b8fc8), 0, { in("args json", "string") }, { out("result", "string") } },
         { "cad_export", "CAD Export", "CAD", juce::Colour(0xff4b8fc8), 0, { in("args json", "string") }, { out("result", "string") } },
         { "cad_workspace", "CAD Workspace", "CAD", juce::Colour(0xff4b8fc8), 0, { in("args json", "string") }, { out("result", "string") } },
+        // 2D drawing: args json as for the cad_drawing agent tool ({"action":"face","feature":"box-1","face":"box-1/top","path":"D:/out/top.svg"}).
+        { "cad_drawing", "CAD Drawing (2D)", "CAD", juce::Colour(0xff4b8fc8), 0, { in("args json", "string") }, { out("result", "string") } },
         // A FRust programmable component's electrical interface (Workbench):
         // values are f64 volts, amps, seconds; each names a pin, parameter
         // or state variable of the component.

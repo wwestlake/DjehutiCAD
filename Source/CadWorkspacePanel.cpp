@@ -4,6 +4,7 @@
 #include "CadTSlot.h"
 #include "CadMaterialsManager.h"
 #include "CadWorkspacePanel.h"
+#include "CadDrawing.h"
 #include "CadSketchSolver.h"
 #include "CadExportDialog.h"
 #include "CadLayoutDialog.h"
@@ -4862,6 +4863,7 @@ void CadWorkspacePanel::showFeatureMenu(const juce::String& id)
     menu.addItem(7, f->visible ? "Hide" : "Show");
     if (isSolid(id)) menu.addItem(13, "Colour...");
     if (isSolid(id) && f->visible) menu.addItem(9, "Export...");
+    if (isSolid(id)) menu.addItem(14, "Drawing (SVG)...");
     menu.addSeparator(); menu.addItem(8, "Delete");
     menu.showMenuAsync(juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id](int result)
     {
@@ -4877,6 +4879,20 @@ void CadWorkspacePanel::showFeatureMenu(const juce::String& id)
             case 7: safe->toggleVisibility(id); break;
             case 8: safe->deleteFeature(id); break;
             case 9: showCadExportDialog(safe->service, { id }); break;
+            case 14:
+            {
+                auto chooser = std::make_shared<juce::FileChooser>("Save a 1:1 drawing (front, top, right)", juce::File(), "*.svg");
+                chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                    [safe, id, chooser](const juce::FileChooser& fc)
+                    {
+                        if (safe == nullptr || fc.getResult() == juce::File()) return;
+                        juce::String error;
+                        const auto file = fc.getResult().withFileExtension("svg");
+                        if (djehuti::cad::writePartDrawing(*safe->service, id, file, error)) safe->setMessage("Drawing saved: " + file.getFileName(), 0);
+                        else safe->setMessage("Drawing failed: " + error, 2);
+                    });
+                break;
+            }
             case 13: showCadColourDialog(safe->service, id, [safe] { if (safe != nullptr) safe->updateHighlights(); }); break;
             case 12: safe->selectFeature(id); safe->startTask(Task::revolve); break;
             case 10: safe->selectFeature(id); safe->startTask(Task::fillet); break;

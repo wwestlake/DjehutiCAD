@@ -1086,6 +1086,38 @@ four 30 s orbits, limit 64 MB growth). Passed 13/13 on
 `CK_detail_garden.djo` with 13.1 MB growth; an empty document stays flat, so
 that growth comes from the large scene, not the animation.
 
+### 2D drawings (flat patterns and orthographic views)
+
+`cad_drawing` (Source/CadDrawing.cpp) is a read-only drawing command for
+mechanical specs and templates. Everything is at true size in millimetres and
+the SVG is sized in mm, so a print at 100% gives actual size.
+
+- `action: "face"` draws the exact outline of one planar face: the outer
+  boundary plus every hole, opening and cut-out. Use it for flat patterns, cutting
+  and covering templates, gaskets and panels. It is seen from outside the body,
+  or from inside with `mirror`. Any face that is not horizontal is drawn upright
+  (world Z up); a horizontal face keeps world Y up. Returns size, net area, hole
+  count, the 3D frame of the drawing, and loops with their points.
+- `action: "view"` draws one to seven orthographic hidden-line views (front,
+  back, top, bottom, left, right, iso) side by side with captions. OCCT
+  `HLRBRep_Algo` does the projection; `hidden` adds dashed hidden edges.
+- `path` writes an absolute .svg file and refuses to replace an existing file
+  without `overwrite`.
+
+The agent tool is `cad_drawing`. FRust has `djehuti_cad_drawing(args_json)`,
+which runs on the message thread through a hook, and the node designer has a
+**CAD Drawing (2D)** node. In the GUI, a solid's context menu has
+**Drawing (SVG)...**, which writes front, top and right views with hidden lines.
+
+Check: `tools/cad_api/drawing_check.py --out <folder> [--part file.djo --feature F
+--face-index N]` builds a 60 × 40 × 10 plate with an off-centre 8 mm hole and
+checks size, area, the hole loop, mirroring, upright vertical faces, view sizes,
+hidden lines, the SVG size and the error cases. With CK-WW06 (back face 3) it also
+draws a real wall's window opening.
+
+Not done yet: dimensions and annotations, title blocks, DXF or PDF output, and
+section views.
+
 ## Approved application icon
 
 The approved pictorial icon is a machined-metal gear housing / wireframe emblem
