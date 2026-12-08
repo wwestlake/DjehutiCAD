@@ -1,5 +1,6 @@
 #include "DjehutiCAD.h"
 #include "CadPresentationCommands.h"
+#include "CadDrawing.h"
 
 #include "FrustPanel.h"
 #include "NodeDesignerPanel.h"
@@ -251,6 +252,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
             result.getDynamicObject()->setProperty("state", safeThis->cadWorkspace->automationState());
             return juce::JSON::toString(result, false, 17).toStdString();
         }
+        if (name == "cad_drawing") return juce::JSON::toString(djehuti::cad::drawingCommand(*safeThis->cadService, parsedArgs), false, 17).toStdString();
         if (name == "cad_appearance") return juce::JSON::toString(djehuti::cad::appearanceCommand(*safeThis->cadService, parsedArgs), false, 17).toStdString();
         if (name == "cad_explode")
         {
@@ -450,6 +452,21 @@ DjehutiCAD::DjehutiCAD(bool diagnostic) : diagnosticMode(diagnostic)
         frust_engine::setCadIkHook([safe](const std::string& command, const std::string& arguments) { return runIkCommand(safe, command, arguments); });
         frust_engine::setCadWorkspaceHook([safe](const std::string& args) { return runWorkspaceCommand(safe,args); });
         frust_engine::setCadExportHook([safe](const std::string& arguments) { return runExportCommand(safe, arguments); });
+        // Drawings read the document, so they run on the message thread; FRust may call from a worker.
+        frust_engine::setCadDrawingHook([safe](const std::string& arguments)
+        {
+            const auto run = [safe, arguments]
+            {
+                if (safe == nullptr || safe->cadService == nullptr) return std::string(R"({"ok":false,"error":"DjehutiCAD is closing."})");
+                return juce::JSON::toString(djehuti::cad::drawingCommand(*safe->cadService, juce::JSON::parse(arguments.empty() ? std::string("{}") : arguments)), false, 17).toStdString();
+            };
+            if (juce::MessageManager::getInstance()->isThisTheMessageThread()) return run();
+            auto done = std::make_shared<juce::WaitableEvent>();
+            auto out = std::make_shared<std::string>(R"({"ok":false,"error":"DjehutiCAD did not answer within 20 s."})");
+            juce::MessageManager::callAsync([run, done, out] { *out = run(); done->signal(); });
+            done->wait(20000);
+            return *out;
+        });
     }
     auto cadWorkspaceContent = std::make_unique<CadWorkspacePanel>(cadService);
     cadWorkspace = cadWorkspaceContent.get();
@@ -565,6 +582,7 @@ DjehutiCAD::~DjehutiCAD()
     frust_engine::setCadIkHook(nullptr);
     frust_engine::setCadWorkspaceHook(nullptr);
     frust_engine::setCadExportHook(nullptr);
+    frust_engine::setCadDrawingHook(nullptr);
     motionLink.reset();
     motionRuntime.reset();
     frust_engine::setCadCommandService(nullptr);
@@ -917,6 +935,7 @@ juce::var DjehutiCAD::runWorkspaceCheck()
     applyWorkspaceLayout(defaultDockLayout);
     record(cadService->document().revision()==revision,"Tools, guides and docking do not alter the CAD document");
     record(std::find(frust_engine::cadHostFunctions().begin(),frust_engine::cadHostFunctions().end(),"djehuti_cad_workspace")!=frust_engine::cadHostFunctions().end(),"FRust host exposes shared workspace command");
+    record(std::find(frust_engine::cadHostFunctions().begin(),frust_engine::cadHostFunctions().end(),"djehuti_cad_drawing")!=frust_engine::cadHostFunctions().end(),"FRust host exposes shared drawing command");
     juce::String detail; const bool regionOk=runViewportInteractionCheck(detail);
     record(regionOk,"Production region selection and grid checks: "+detail);
     root->setProperty("ok",failed==0); root->setProperty("passed",checks.size()-failed); root->setProperty("failed",failed); root->setProperty("checks",checks);
