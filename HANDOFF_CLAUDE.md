@@ -1074,12 +1074,16 @@ and `ease` (`linear` or `smooth`). The view interpolates the path on its own
 `cad_ui` action `presentation` (`shown`, optional `value.fullScreen`) and View
 > Presentation Mode show only the active 3D view: toolbars, palettes, the
 overlay and the floor are hidden and restored on exit. Esc exits. It is refused
-while a sketch is being edited.
+while a sketch is being edited. Toolbars count as unavailable in `updateToolbar()`, so a
+document load cannot bring them back. `fullScreen` makes the workspace's own
+window (float it first with `cad_workspace` float for a 3D-only frame) borderless
+and the size of its display; kiosk mode is not used because JUCE leaves kiosk
+mode when the window loses focus. The UI state reports `toolbarsOnScreen`.
 
 Check: `tools/cad_api/camera_animation_check.py --pid <pid> [--scene file]`
 (validation, timing, stop/override, presentation, and committed memory over
-four 30 s orbits, limit 64 MB growth). Passed 11/11 on
-`CK_detail_garden.djo` with 13.6 MB growth; an empty document stays flat, so
+four 30 s orbits, limit 64 MB growth). Passed 13/13 on
+`CK_detail_garden.djo` with 13.1 MB growth; an empty document stays flat, so
 that growth comes from the large scene, not the animation.
 
 ## Approved application icon

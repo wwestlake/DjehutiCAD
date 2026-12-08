@@ -64,8 +64,12 @@ def main():
     record(max(mem[1:]) - mem[1] <= LIMIT_MB, "bounded memory over repeated orbits (growth %.1f MB, limit %.0f)" % (max(mem[1:]) - mem[1], LIMIT_MB))
     before = c.call("cad_ui", {"action": "camera", "operation": "state"})["state"]
     ui({"action": "presentation", "shown": True}); on = cam()
+    if a.scene: ui({"action": "document", "operation": "open", "path": a.scene, "discard": True})
+    during = c.call("cad_ui", {"action": "camera", "operation": "state"})["state"]
+    record(during["toolbarsOnScreen"] == 0, "no toolbar on screen in presentation, also after a document load (%d shown)" % during["toolbarsOnScreen"])
     ui({"action": "presentation", "shown": False}); off = c.call("cad_ui", {"action": "camera", "operation": "state"})["state"]
     record(on["presentation"] and not off["camera"]["presentation"], "presentation on and off")
+    record(before["toolbarsOnScreen"] == off["toolbarsOnScreen"], "same toolbars on screen after presentation (%d before, %d after)" % (before["toolbarsOnScreen"], off["toolbarsOnScreen"]))
     record(before["modifyToolbar"]["visible"] == off["modifyToolbar"]["visible"] and before["snapToolbar"]["visible"] == off["snapToolbar"]["visible"], "toolbars restored after presentation")
     failed = [l for ok, l in results if not ok]
     print("%d/%d passed" % (len(results) - len(failed), len(results)))

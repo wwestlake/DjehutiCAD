@@ -1272,16 +1272,31 @@ void CadWorkspacePanel::paint(juce::Graphics& g)
 bool CadWorkspacePanel::setPresentation(bool on, bool fullScreen, juce::String& error)
 {
     if (on && editingSketchId.isNotEmpty()) { error = "Finish the sketch before presentation mode."; return false; }
-    juce::Component* palettes[] { modifyPalette.get(), snapPalette.get(), modelSelectionPalette.get() };
-    if (on && !presentationMode)
-        for (int i = 0; i < 3; ++i) { presentationPalettes[i] = palettes[i] != nullptr && palettes[i]->isVisible(); if (palettes[i] != nullptr) palettes[i]->setVisible(false); }
-    if (!on && presentationMode)
-        for (int i = 0; i < 3; ++i) if (palettes[i] != nullptr) palettes[i]->setVisible(presentationPalettes[i]);
-    auto* window = dynamic_cast<juce::ResizableWindow*>(getTopLevelComponent());
-    if (on && fullScreen && window != nullptr && !presentationFullScreen) { presentationWasFullScreen = window->isFullScreen(); window->setFullScreen(true); presentationFullScreen = true; }
-    if (!on && presentationFullScreen && window != nullptr) { window->setFullScreen(presentationWasFullScreen); presentationFullScreen = false; }
-    if (!on) presentationFullScreen = false;
+    // Toolbars stay hidden because updateToolbar() treats presentation as "unavailable"; their visibility
+    // preferences are untouched, so leaving presentation brings back exactly what was shown before.
     presentationMode = on;
+    if (on && snapPalette) snapPalette->setVisible(false);
+    updateToolbar();
+    // Full screen makes this workspace's own window (main or floating) borderless and exactly the size of its
+    // display. Unlike kiosk mode it does not depend on focus, so a window capture keeps a fixed frame.
+    if (auto* window = dynamic_cast<juce::DocumentWindow*>(getTopLevelComponent()))
+    {
+        auto& w = presentationWindow;
+        if (on && fullScreen && !presentationFullScreen)
+        {
+            w = { window->isUsingNativeTitleBar(), window->isResizable(), window->getTitleBarHeight(), window->getBounds() };
+            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(window->getScreenBounds());
+            window->setUsingNativeTitleBar(false); window->setTitleBarHeight(0); window->setResizable(false, false);
+            if (display != nullptr) window->setBounds(display->totalArea);
+            presentationFullScreen = true;
+        }
+        if (!on && presentationFullScreen)
+        {
+            window->setUsingNativeTitleBar(w.nativeTitleBar); window->setTitleBarHeight(w.titleBarHeight);
+            window->setResizable(w.resizable, false); window->setBounds(w.bounds);
+            presentationFullScreen = false;
+        }
+    }
     modelView.onPresentationExit = [this] { juce::String ignored; setPresentation(false, false, ignored); };
     modelView.setPresentation(on);
     resized(); repaint();
@@ -4731,15 +4746,16 @@ void CadWorkspacePanel::sketchGeometryAdded(const juce::String& what,const juce:
 void CadWorkspacePanel::updateToolbar()
 {
     const bool sketching = editingSketchId.isNotEmpty();
-    modelSelectionPalette->setAvailable(!sketching);
+    const bool shown = !presentationMode;
+    modelSelectionPalette->setAvailable(!sketching && shown);
     modelSelectionPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
-    selectionPalette->setAvailable(sketching);
+    selectionPalette->setAvailable(sketching && shown);
     selectionPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
-    sketchPalette->setAvailable(sketching);
+    sketchPalette->setAvailable(sketching && shown);
     sketchPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
     if (modifyPalette)
     {
-        modifyPalette->setAvailable(!sketching);
+        modifyPalette->setAvailable(!sketching && shown);
         modifyPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
     }
     for (auto* b : { &sketchButton, &boxButton, &cylinderButton, &extrudeButton, &revolveButton, &latheButton, &cutButton, &filletButton, &chamferButton, &holeButton, &subtractButton, &unionButton, &intersectButton, &fitButton, &resetViewButton, &viewsButton, &instanceButton, &jointButton, &couplingButton, &linkButton, &ikButton, &bodyModeButton, &faceModeButton, &edgeModeButton }) b->setVisible(!sketching);
@@ -6009,7 +6025,7 @@ juce::var CadWorkspacePanel::automationState()
     const auto& document = service->document();
     auto* state = new juce::DynamicObject();
     state->setProperty("symmetry",service->document().sketchSymmetryState(editingSketchId));
-    state->setProperty("cursor",cursorState());state->setProperty("marker",markerState());state->setProperty("manipulator",modelView.manipulatorState());state->setProperty("transformTool",transformTool);state->setProperty("modifyToolbar",modifyPalette->state());state->setProperty("snapToolbar",snapPalette->state());state->setProperty("snapping",snapPreferences->state());state->setProperty("references",referenceState());
+    state->setProperty("cursor",cursorState());state->setProperty("marker",markerState());state->setProperty("manipulator",modelView.manipulatorState());state->setProperty("transformTool",transformTool);{int shownPalettes=0;for(juce::Component* t:{(juce::Component*)modifyPalette.get(),(juce::Component*)snapPalette.get(),(juce::Component*)modelSelectionPalette.get(),(juce::Component*)selectionPalette.get(),(juce::Component*)sketchPalette.get()})if(t!=nullptr&&t->isVisible())++shownPalettes;state->setProperty("toolbarsOnScreen",shownPalettes);}state->setProperty("modifyToolbar",modifyPalette->state());state->setProperty("snapToolbar",snapPalette->state());state->setProperty("snapping",snapPreferences->state());state->setProperty("references",referenceState());
     state->setProperty("modelingPreview",modelingPreviewActive);
     state->setProperty("replicationPreview",replicationPreviewActive);
     state->setProperty("chamferPreview",chamferPreviewActive);
