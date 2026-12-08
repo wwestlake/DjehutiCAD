@@ -34,7 +34,12 @@ public:
             {"sketchRotate","Rotate selection: pick centre and direction; A enters exact degrees"},
             {"sketchMirror","Mirror selection: pick two axis points"},
             {"sketchSplit","Split / Insert Node: click a line or curve"},
-            {"ellipse","Ellipse: drag from centre to set horizontal and vertical radii"}};
+            {"ellipse","Ellipse: drag from centre to set horizontal and vertical radii"},
+            {"sketchPoint","Point: click to place a reference point"},
+            {"sketchArc","Arc: click the start, the end, then a point on the arc (snaps like lines)"},
+            {"sketchPolygon","Polygon: drag from the centre to a vertex; set the side count in the panel"},
+            {"sketchSlot","Slot: drag between the two end centres; set the width in the panel"},
+            {"sketchSpline","Spline: click fit points; double-click or Enter finishes"}};
         if(selectionTools)for(const auto& spec:editing){auto button=std::make_unique<Icon>(spec.first);button->setTooltip(spec.second);button->setTitle(spec.second);button->onClick=[this,key=juce::String(spec.first)]{if(command)command(key);};addAndMakeVisible(*button);buttons.push_back(std::move(button));}
         close.setButtonText("-");close.setTooltip("Collapse toolbox; click the compact icon to expand");close.setTitle("Collapse toolbox");
         close.onClick=[this]{toggleCollapsed();};addAndMakeVisible(close);
@@ -140,6 +145,11 @@ private:
             else if(key=="sketchRotate"){path.addCentredArc(x+w*.5f,y+h*.5f,w*.45f,h*.45f,0,-2.7f,2.f,true);g.strokePath(path,juce::PathStrokeType(1.6f));g.drawLine(x+w,y+h*.5f,x+w-6,y+h*.5f-3,1.6f);g.drawLine(x+w,y+h*.5f,x+w-1,y+h*.5f-7,1.6f);}
             else if(key=="sketchMirror"){g.drawLine(x+w*.5f,y,x+w*.5f,y+h,1.3f);path.addTriangle(x,y+3,x,y+h-3,x+w*.35f,y+h-3);path.addTriangle(x+w,y+3,x+w,y+h-3,x+w*.65f,y+h-3);g.strokePath(path,juce::PathStrokeType(1.5f));}
             else if(key=="sketchSplit"){g.drawLine(x,y+h,x+w,y,1.6f);g.setColour(juce::Colour(0xff78dcca));g.fillEllipse(x+w*.5f-3,y+h*.5f-3,6,6);}
+            else if(key=="sketchPoint"){g.drawLine(x+w*.5f-5,y+h*.5f,x+w*.5f+5,y+h*.5f,1.8f);g.drawLine(x+w*.5f,y+h*.5f-5,x+w*.5f,y+h*.5f+5,1.8f);}
+            else if(key=="sketchArc"){path.addCentredArc(x+w*.5f,y+h,w*.5f,h*.95f,0,-1.5707f,1.5707f,true);g.strokePath(path,juce::PathStrokeType(1.8f));}
+            else if(key=="sketchPolygon"){juce::Path hex;hex.addPolygon({x+w*.5f,y+h*.5f},6,juce::jmin(w,h)*.55f);g.strokePath(hex,juce::PathStrokeType(1.6f));}
+            else if(key=="sketchSlot"){g.drawRoundedRectangle(x,y+h*.2f,w,h*.6f,h*.3f,1.7f);}
+            else if(key=="sketchSpline"){path.startNewSubPath(x,y+h*.8f);path.cubicTo(x+w*.3f,y-2,x+w*.5f,y+h+2,x+w,y+h*.2f);g.strokePath(path,juce::PathStrokeType(1.8f));g.fillEllipse(x+w*.38f,y+h*.38f,3.f,3.f);}
             else if(key=="line")g.drawLine(x,y+h,x+w,y,2);
             else if(key=="rectangle")g.drawRect(box,1.8f);
             else if(key=="circle")g.drawEllipse(box,1.8f);

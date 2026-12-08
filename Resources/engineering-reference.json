@@ -1,7 +1,7 @@
 {
   "format": "djehuti-engineering-catalog",
   "schemaVersion": 1,
-  "materialSchemaVersion": 3,
+  "materialSchemaVersion": 4,
   "stockSchemaVersion": 1,
   "materials": [
     {
@@ -804,6 +804,4388 @@
       "source": "https://www.revrobotics.com/15mm-extrusions/",
       "note": "Research workbook MAT-029, checked 2026-10-20. Process/form: Extruded rail; orientation: Unspecified. Basis: Material identification from REV product page. Incomplete reference data; not a qualified isotropic constitutive model. Data Status: Reference only. Rights / Terms: Published data; verify reproduction rights. Notes / Cautions: Mechanical strength and elastic modulus not populated; require alloy-condition datasheet.",
       "properties": {}
+    },
+    {
+      "id": "mat-fdm-pla-standard",
+      "name": "PLA - Standard",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 50,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 3500,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "heatDeflectionTemperature": {
+          "value": 55,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.13,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 68,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "Standard",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-plaplus",
+      "name": "PLA - PLA+",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Toughened/impact-modified variants are common.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA+",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-pla-pro",
+      "name": "PLA - PLA Pro",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA Pro",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-matte",
+      "name": "PLA - Matte",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Matte",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-silk",
+      "name": "PLA - Silk",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Additives alter flow and strength.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Silk",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-high-speed",
+      "name": "PLA - High-Speed",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Formulated for high volumetric flow.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "High-Speed",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-tough",
+      "name": "PLA - Tough",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Impact-modified.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Tough",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-petg-standard",
+      "name": "PETG - Standard",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PETG",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 50,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2100,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "heatDeflectionTemperature": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "Standard",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-petg-high-speed",
+      "name": "PETG - High-Speed",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PETG",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "High-Speed",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-petg-matte",
+      "name": "PETG - Matte",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PETG",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "Matte",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-petg-translucent",
+      "name": "PETG - Translucent",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PETG",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "Translucent",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-abs-standard",
+      "name": "ABS - Standard",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "ABS",
+      "specification": "ABS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1040,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 40,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2200,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "heatDeflectionTemperature": {
+          "value": 95,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.17,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 90,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "Standard",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-abs-plus",
+      "name": "ABS+",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "ABS",
+      "specification": "ABS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1040,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "ABS+",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-asa-standard",
+      "name": "ASA - Standard",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "ASA",
+      "specification": "ASA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1070,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 40,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2200,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "heatDeflectionTemperature": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "Standard",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-70a",
+      "name": "TPU 70A",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Shore A hardness is the grade definition. Tensile strength, elongation and modulus vary strongly by vendor and are left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreAHardness": {
+          "value": 70,
+          "unit": "Shore A"
+        }
+      },
+      "grade": "70A",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-75a",
+      "name": "TPU 75A",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Shore A hardness is the grade definition. Tensile strength, elongation and modulus vary strongly by vendor and are left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreAHardness": {
+          "value": 75,
+          "unit": "Shore A"
+        }
+      },
+      "grade": "75A",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-80a",
+      "name": "TPU 80A",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Shore A hardness is the grade definition. Tensile strength, elongation and modulus vary strongly by vendor and are left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreAHardness": {
+          "value": 80,
+          "unit": "Shore A"
+        }
+      },
+      "grade": "80A",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-85a",
+      "name": "TPU 85A",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Shore A hardness is the grade definition. Tensile strength, elongation and modulus vary strongly by vendor and are left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreAHardness": {
+          "value": 85,
+          "unit": "Shore A"
+        }
+      },
+      "grade": "85A",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-90a",
+      "name": "TPU 90A",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Shore A hardness is the grade definition. Tensile strength, elongation and modulus vary strongly by vendor and are left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreAHardness": {
+          "value": 90,
+          "unit": "Shore A"
+        }
+      },
+      "grade": "90A",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-95a",
+      "name": "TPU 95A",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Shore A hardness is the grade definition. Tensile strength, elongation and modulus vary strongly by vendor and are left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreAHardness": {
+          "value": 95,
+          "unit": "Shore A"
+        }
+      },
+      "grade": "95A",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-98a",
+      "name": "TPU 98A",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Shore A hardness is the grade definition. Tensile strength, elongation and modulus vary strongly by vendor and are left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreAHardness": {
+          "value": 98,
+          "unit": "Shore A"
+        }
+      },
+      "grade": "98A",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-high-speed",
+      "name": "TPU - High-Speed",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Typically a Shore ~95A class; hardness varies by vendor and is left unspecified.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "High-Speed",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpu-ams",
+      "name": "TPU - AMS-compatible (rigid class)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPU (flexible)",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Feeder-compatible TPUs are firm grades, typically about Shore 68D (vendor-specific; confirm with the datasheet).",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "shoreDHardness": {
+          "value": 68,
+          "unit": "Shore D"
+        }
+      },
+      "grade": "AMS-compatible",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpe-flexible",
+      "name": "TPE - Flexible",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPE (flexible)",
+      "specification": "TPE",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Generic thermoplastic elastomer; hardness and density vary widely and are unspecified.",
+      "properties": {
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Flexible TPE",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpe-sebs",
+      "name": "TPE - SEBS-based",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPE (flexible)",
+      "specification": "TPE",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Styrenic block copolymer elastomer; hardness and density vary by vendor and are unspecified.",
+      "properties": {
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "SEBS-based",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pctg-standard",
+      "name": "PCTG - Standard",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PCTG",
+      "specification": "PCTG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1230,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 85,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "Standard",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pctg-impact",
+      "name": "PCTG - Impact-modified",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PCTG",
+      "specification": "PCTG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1230,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 85,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "Impact-modified",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-hips-standard",
+      "name": "HIPS - Standard",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "HIPS",
+      "specification": "HIPS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1040,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 25,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 1900,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "heatDeflectionTemperature": {
+          "value": 85,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "Standard",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-hips-support",
+      "name": "HIPS - Support grade (soluble in d-limonene)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "HIPS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Used as dissolvable support for ABS and ASA.",
+      "properties": {
+        "density": {
+          "value": 1040,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "Support-grade HIPS",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pa6",
+      "name": "PA6 (Nylon 6)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyamide (Nylon)",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Properties depend strongly on moisture; mechanical values are unspecified.",
+      "properties": {
+        "density": {
+          "value": 1140,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.25,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 80,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PA6",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pa66",
+      "name": "PA66 (Nylon 66)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyamide (Nylon)",
+      "specification": "PA66",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Properties depend strongly on moisture; mechanical values are unspecified.",
+      "properties": {
+        "density": {
+          "value": 1140,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 290,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.25,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 80,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PA66",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pa11",
+      "name": "PA11 (Nylon 11)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyamide (Nylon)",
+      "specification": "PA11",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Bio-based polyamide.",
+      "properties": {
+        "density": {
+          "value": 1030,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 189,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "PA11",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pa12",
+      "name": "PA12 (Nylon 12)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyamide (Nylon)",
+      "specification": "PA12",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1010,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 178,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "PA12",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pa-copolymer",
+      "name": "PA copolymer (Nylon 6/66 or 6/12 type)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyamide (Nylon)",
+      "specification": "PAcopo",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Copolyamides vary widely; only a typical density and processing window are given.",
+      "properties": {
+        "density": {
+          "value": 1100,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "Copolymer",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pc",
+      "name": "PC (Polycarbonate)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polycarbonate (PC)",
+      "specification": "PC",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1200,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 60,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2300,
+          "unit": "MPa"
+        },
+        "poissonsRatio": {
+          "value": 0.37,
+          "unit": "1"
+        },
+        "glassTransitionTemperature": {
+          "value": 147,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 310,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 120,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.2,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 65,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PC",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pc-abs",
+      "name": "PC/ABS blend",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polycarbonate (PC)",
+      "specification": "PCABS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Blend ratio varies by vendor.",
+      "properties": {
+        "density": {
+          "value": 1100,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 280,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "PC/ABS blend",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pom",
+      "name": "POM (Acetal)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "POM (Acetal)",
+      "specification": "POM",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1410,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 65,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2800,
+          "unit": "MPa"
+        },
+        "meltingTemperature": {
+          "value": 165,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 175,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.31,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 110,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "POM",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pp",
+      "name": "PP (Polypropylene)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyolefin",
+      "specification": "PP",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 900,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 30,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 1300,
+          "unit": "MPa"
+        },
+        "meltingTemperature": {
+          "value": 160,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 165,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 100,
+          "unit": "degC"
+        }
+      },
+      "grade": "PP",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-hdpe",
+      "name": "HDPE",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyolefin",
+      "specification": "HDPE",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 950,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 25,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 1000,
+          "unit": "MPa"
+        },
+        "meltingTemperature": {
+          "value": 130,
+          "unit": "degC"
+        }
+      },
+      "grade": "HDPE",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-ldpe",
+      "name": "LDPE",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyolefin",
+      "specification": "LDPE",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 920,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 10,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 200,
+          "unit": "MPa"
+        },
+        "meltingTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 115,
+          "unit": "degC"
+        }
+      },
+      "grade": "LDPE",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pmma",
+      "name": "PMMA (Acrylic)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PMMA (Acrylic)",
+      "specification": "PMMA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1180,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 70,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 3000,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.19,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 70,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PMMA",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pbt",
+      "name": "PBT",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyester (engineering)",
+      "specification": "PBT",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1300,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 55,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2500,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 225,
+          "unit": "degC"
+        }
+      },
+      "grade": "PBT",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pps",
+      "name": "PPS",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "PPS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Semicrystalline; processing requires a hot-end and heated chamber suited to PPS.",
+      "properties": {
+        "density": {
+          "value": 1350,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 85,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 3500,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 280,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.3,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 50,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PPS",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-ppsu",
+      "name": "PPSU",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "PPSU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1290,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 70,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2340,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 220,
+          "unit": "degC"
+        }
+      },
+      "grade": "PPSU",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-psu",
+      "name": "PSU",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "PSU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 70,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2480,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 185,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.26,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 56,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PSU",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-ultem-9085",
+      "name": "PEI / ULTEM 9085",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "ULTEM9085",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Stratasys-class XZ printed values (tensile ~69 MPa, E ~2.2 GPa); orientation dependent.",
+      "properties": {
+        "density": {
+          "value": 1340,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 69,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2200,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 186,
+          "unit": "degC"
+        }
+      },
+      "grade": "ULTEM 9085",
+      "dataStatus": "reference",
+      "manufacturer": "Stratasys",
+      "product": "ULTEM 9085 resin",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-ultem-1010",
+      "name": "PEI / ULTEM 1010",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "ULTEM1010",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Printed XZ-class values; orientation dependent.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 81,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2700,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 217,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.22,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 56,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "ULTEM 1010",
+      "dataStatus": "reference",
+      "manufacturer": "Stratasys",
+      "product": "ULTEM 1010 resin",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-peek",
+      "name": "PEEK",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "PEEK",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Neat-polymer typical values; printed parts are lower and process dependent.",
+      "properties": {
+        "density": {
+          "value": 1300,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 100,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 3600,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": 143,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 343,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.25,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 47,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PEEK",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pekk",
+      "name": "PEKK",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "PEKK",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1300,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 162,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 305,
+          "unit": "degC"
+        }
+      },
+      "grade": "PEKK",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pvdf",
+      "name": "PVDF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "High-performance polymer",
+      "specification": "PVDF",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source.",
+      "properties": {
+        "density": {
+          "value": 1780,
+          "unit": "kg/m^3"
+        },
+        "tensileStrength": {
+          "value": 45,
+          "unit": "MPa"
+        },
+        "youngsModulus": {
+          "value": 2000,
+          "unit": "MPa"
+        },
+        "glassTransitionTemperature": {
+          "value": -35,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 170,
+          "unit": "degC"
+        },
+        "thermalConductivity": {
+          "value": 0.19,
+          "unit": "W/(m*K)"
+        },
+        "thermalExpansion": {
+          "value": 120,
+          "unit": "1e-6/K"
+        }
+      },
+      "grade": "PVDF",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pet",
+      "name": "PET",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Polyester (engineering)",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Crystallizable PET; processing differs from PETG. Only polymer-class values are inherited, thermal properties are unspecified.",
+      "properties": {
+        "density": {
+          "value": 1350,
+          "unit": "kg/m^3"
+        }
+      },
+      "grade": "PET",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-ht",
+      "name": "PLA - High-temperature (annealable)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Crystallizing PLA; HDT after annealing is vendor specific.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "High-temperature",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-tpc",
+      "name": "TPC (thermoplastic copolyester elastomer)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "TPE (flexible)",
+      "specification": "TPE",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Hardness is vendor specific.",
+      "properties": {
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "TPC",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pvb",
+      "name": "PVB (polishable)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Polishable with isopropanol; only the processing window is given.",
+      "properties": {
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 210,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 70,
+          "unit": "degC"
+        }
+      },
+      "grade": "PVB",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pa6-cf",
+      "name": "PA6-CF (Nylon 6, carbon fiber)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1200,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "PA6-CF",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pa12-cf",
+      "name": "PA12-CF (Nylon 12, carbon fiber)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PA12",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1060,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 178,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "PA12-CF",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pa6-gf",
+      "name": "PA6-GF (Nylon 6, glass fiber)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - glass fiber",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1360,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "PA6-GF",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pla-cf",
+      "name": "PLA-CF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1300,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-petg-cf",
+      "name": "PETG-CF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1300,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "PETG + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-abs-cf",
+      "name": "ABS-CF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "ABS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1100,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "ABS + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-asa-cf",
+      "name": "ASA-CF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "ASA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1120,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "ASA + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pa-cf",
+      "name": "PA-CF (Nylon, carbon fiber)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1200,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "Polyamide (Nylon) + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pc-cf",
+      "name": "PC-CF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PC",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1200,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 147,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 310,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 120,
+          "unit": "degC"
+        }
+      },
+      "grade": "PC + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pps-cf",
+      "name": "PPS-CF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PPS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1450,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 280,
+          "unit": "degC"
+        }
+      },
+      "grade": "PPS + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-peek-cf",
+      "name": "PEEK-CF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - carbon fiber",
+      "specification": "PEEK",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Chopped fiber: highly anisotropic and abrasive.",
+      "properties": {
+        "density": {
+          "value": 1400,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 143,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 343,
+          "unit": "degC"
+        }
+      },
+      "grade": "PEEK + carbon fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-petg-gf",
+      "name": "PETG-GF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - glass fiber",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Glass fiber is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1350,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "PETG + glass fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-abs-gf",
+      "name": "ABS-GF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - glass fiber",
+      "specification": "ABS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Glass fiber is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1150,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "ABS + glass fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-asa-gf",
+      "name": "ASA-GF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - glass fiber",
+      "specification": "ASA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Glass fiber is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1200,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "ASA + glass fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pa-gf",
+      "name": "PA-GF (Nylon, glass fiber)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - glass fiber",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Glass fiber is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1360,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "Polyamide (Nylon) + glass fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pp-gf",
+      "name": "PP-GF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - glass fiber",
+      "specification": "PP",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Glass fiber is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1100,
+          "unit": "kg/m^3"
+        },
+        "meltingTemperature": {
+          "value": 160,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 165,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 100,
+          "unit": "degC"
+        }
+      },
+      "grade": "PP + glass fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pbt-gf",
+      "name": "PBT-GF",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - glass fiber",
+      "specification": "PBT",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Glass fiber is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1500,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 225,
+          "unit": "degC"
+        }
+      },
+      "grade": "PBT + glass fiber",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pla-wood",
+      "name": "PLA-Wood",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Wood fill content varies; density unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Wood-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "low"
+    },
+    {
+      "id": "mat-fdm-pla-copper",
+      "name": "PLA-Copper",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Metal content and density vary by vendor and are unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Copper-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pla-bronze",
+      "name": "PLA-Bronze",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Metal content and density vary by vendor and are unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Bronze-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pla-iron",
+      "name": "PLA-Iron",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Metal content and density vary by vendor and are unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Iron-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pla-steel",
+      "name": "PLA-Steel",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Metal content and density vary by vendor and are unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Steel-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pla-marble",
+      "name": "PLA-Marble",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Filler content varies; density unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Marble-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "moderate"
+    },
+    {
+      "id": "mat-fdm-pla-stone",
+      "name": "PLA-Stone",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Filler content varies; density unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Stone-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "moderate"
+    },
+    {
+      "id": "mat-fdm-lw-pla",
+      "name": "LW-PLA (lightweight foaming)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - lightweight foaming",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Foaming filament: density depends on temperature and flow and is unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "LW-PLA",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-lw-asa",
+      "name": "LW-ASA (lightweight foaming)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - lightweight foaming",
+      "specification": "ASA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Foaming filament: density depends on temperature and flow and is unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "LW-ASA",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-conductive-pla",
+      "name": "Conductive PLA",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - conductive / ESD",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Carbon-loaded; resistivity varies by vendor and is not stored.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Conductive",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "moderate"
+    },
+    {
+      "id": "mat-fdm-conductive-tpu",
+      "name": "Conductive TPU",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - conductive / ESD",
+      "specification": "TPU",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Carbon-loaded; resistivity varies by vendor and is not stored.",
+      "properties": {
+        "density": {
+          "value": 1210,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 200,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 240,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 30,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Conductive",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "moderate"
+    },
+    {
+      "id": "mat-fdm-esd-petg",
+      "name": "ESD PETG",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - conductive / ESD",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "ESD",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "moderate"
+    },
+    {
+      "id": "mat-fdm-esd-abs",
+      "name": "ESD ABS",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - conductive / ESD",
+      "specification": "ABS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "ESD",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "moderate"
+    },
+    {
+      "id": "mat-fdm-esd-pa",
+      "name": "ESD PA (Nylon)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - conductive / ESD",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "meltingTemperature": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "ESD",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "moderate"
+    },
+    {
+      "id": "mat-fdm-fr-abs",
+      "name": "FR-ABS (flame retardant)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - flame retardant",
+      "specification": "ABS",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Flame-rating (UL 94) is vendor specific and not stored.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 105,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 90,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 110,
+          "unit": "degC"
+        }
+      },
+      "grade": "FR",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-fr-pc",
+      "name": "FR-PC (flame retardant)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - flame retardant",
+      "specification": "PC",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Flame-rating (UL 94) is vendor specific and not stored.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 147,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 260,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 310,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 100,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 120,
+          "unit": "degC"
+        }
+      },
+      "grade": "FR",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-fr-pa",
+      "name": "FR-PA (Nylon, flame retardant)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - flame retardant",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Flame-rating (UL 94) is vendor specific and not stored.",
+      "properties": {
+        "meltingTemperature": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "glassTransitionTemperature": {
+          "value": 50,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "FR",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pva",
+      "name": "PVA (water-soluble support)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "PVA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Strongly hygroscopic; store dry.",
+      "properties": {
+        "density": {
+          "value": 1230,
+          "unit": "kg/m^3"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 45,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PVA",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-bvoh",
+      "name": "BVOH (water-soluble support)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "BVOH",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Strongly hygroscopic; store dry.",
+      "properties": {
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 45,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "BVOH",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-support-pla",
+      "name": "PLA support (dedicated)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Dedicated release-layer filament; only the PLA processing window is inherited.",
+      "properties": {
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA support",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-support-petg",
+      "name": "PETG support (dedicated)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Dedicated release-layer filament.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "PETG support",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-support-pa",
+      "name": "PA support (dedicated)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "PA6",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Dedicated release-layer filament for nylon.",
+      "properties": {
+        "nozzleTemperatureMin": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 270,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 90,
+          "unit": "degC"
+        }
+      },
+      "grade": "PA support",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-support-ht",
+      "name": "High-temperature support (soluble or breakaway)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "PVA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Generic class for PEI/PEEK/PPSU support; temperatures are vendor specific.",
+      "properties": {},
+      "grade": "High-temperature",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-glow",
+      "name": "PLA - Glow-in-the-dark",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Phosphor fill is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA glow-in-the-dark",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-pla-glitter",
+      "name": "PLA - Glitter",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA glitter",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "low"
+    },
+    {
+      "id": "mat-fdm-pla-translucent",
+      "name": "PLA - Translucent",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA translucent",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-transparent",
+      "name": "PLA - Transparent",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "PLA transparent",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-petg-glow",
+      "name": "PETG - Glow-in-the-dark",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Phosphor fill is abrasive.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "PETG glow-in-the-dark",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-petg-glitter",
+      "name": "PETG - Glitter",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "PETG glitter",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "low"
+    },
+    {
+      "id": "mat-fdm-petg-transparent",
+      "name": "PETG - Transparent",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PETG",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1270,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 80,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 220,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 250,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 70,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 85,
+          "unit": "degC"
+        }
+      },
+      "grade": "PETG transparent",
+      "dataStatus": "reference",
+      "moistureSensitivity": "moderate",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-thermochromic",
+      "name": "PLA - Thermochromic (colour change)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Thermochromic",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-photochromic",
+      "name": "PLA - Photochromic (UV colour change)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Photochromic",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-multicolor",
+      "name": "PLA - Multicolor / coextruded",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ.",
+      "properties": {
+        "density": {
+          "value": 1240,
+          "unit": "kg/m^3"
+        },
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "meltingTemperature": {
+          "value": 150,
+          "unit": "degC"
+        },
+        "meltingTemperatureMax": {
+          "value": 180,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Multicolor",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "none"
+    },
+    {
+      "id": "mat-fdm-pla-magnetic",
+      "name": "PLA - Magnetic (iron-filled)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Composite - filled PLA",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Grade-level properties inherit the base polymer's representative values; vendor-specific values differ. Iron content and density vary by vendor and are unspecified.",
+      "properties": {
+        "glassTransitionTemperature": {
+          "value": 60,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMin": {
+          "value": 190,
+          "unit": "degC"
+        },
+        "nozzleTemperatureMax": {
+          "value": 230,
+          "unit": "degC"
+        },
+        "bedTemperatureMin": {
+          "value": 20,
+          "unit": "degC"
+        },
+        "bedTemperatureMax": {
+          "value": 60,
+          "unit": "degC"
+        }
+      },
+      "grade": "Magnetic iron-filled",
+      "dataStatus": "reference",
+      "moistureSensitivity": "low",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-polymer-ceramic",
+      "name": "Ceramic-filled polymer filament",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Specialty",
+      "specification": "PLA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Generic class: matrix polymer and filler content vary and are unspecified; only abrasiveness is given.",
+      "properties": {},
+      "grade": "Ceramic-filled",
+      "dataStatus": "reference",
+      "abrasiveness": "high"
+    },
+    {
+      "id": "mat-fdm-soluble-generic",
+      "name": "Specialty soluble polymer (generic)",
+      "revision": 1,
+      "model": "referenceOnly",
+      "family": "Support material",
+      "specification": "PVA",
+      "condition": "FDM/FFF filament class",
+      "source": "Representative typical values for the generic material class (published datasheet and polymer handbook ranges); not manufacturer-certified.",
+      "note": "Material identity only: not a printer profile, filament colour or spool product. Representative reference values, not manufacturer-certified; unspecified properties are intentionally blank, not zero. Heat-deflection temperatures are typical values; test load varies by source. Generic class for other soluble support polymers; solvent and temperatures are vendor specific.",
+      "properties": {},
+      "grade": "Soluble polymer",
+      "dataStatus": "reference",
+      "moistureSensitivity": "high"
     }
   ],
   "stocks": [

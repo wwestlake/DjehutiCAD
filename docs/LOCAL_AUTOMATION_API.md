@@ -136,6 +136,9 @@ new entity and expose its properties; circles below 0.000001 mm radius fail
 without a committed edit. UI state reports actual entity-tree selection and
 toolbox settings. See [sketch editing](SKETCH_EDITING.md).
 
+Presentation tools: `cad_appearance` (get/set/clear part and assembly colours) and `cad_explode` (non-destructive
+exploded views with animation). See [appearance and exploded views](APPEARANCE_AND_EXPLODED_VIEWS.md).
+
 ## Paced demonstrations
 
 The API never advances on its own. Each call performs one visible step and returns; what it shows (preview,

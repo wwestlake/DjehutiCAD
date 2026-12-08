@@ -21,13 +21,16 @@ bool CadDocument::editSketchGeometry(const juce::String& sketchId,const juce::St
             for(const auto& v:*entities)
             {
                 auto entity=sketch_edit::entityFromJson(v);
-                if(!juce::StringArray{"line","bezier","circle","ellipse"}.contains(entity.type)){e="Unsupported clipboard geometry.";return false;}
+                if(!juce::StringArray{"line","bezier","circle","ellipse","point","arc","spline"}.contains(entity.type)){e="Unsupported clipboard geometry.";return false;}
                 for(const auto n:{entity.x1,entity.y1,entity.x2,entity.y2,entity.cx1,entity.cy1,entity.cx2,entity.cy2,entity.radius,entity.radiusY,entity.angle})if(!std::isfinite(n)){e="Invalid clipboard geometry.";return false;}
+                for(const auto n:entity.fit)if(!std::isfinite(n)){e="Invalid clipboard geometry.";return false;}
                 const auto original=entity.id;entity.id=entity.type+"-"+juce::String(nextNumber++);ids[original]=entity.id;
                 if(entity.groupId.isNotEmpty()){auto& group=groups[entity.groupId];if(group.isEmpty())group="group-"+juce::String(nextNumber++);entity.groupId=group;}
                 entity.x1+=number("x");entity.y1+=number("y");
-                if(entity.type=="line"||entity.type=="bezier"){entity.x2+=number("x");entity.y2+=number("y");}
+                if(entity.type=="line"||entity.type=="bezier"||entity.type=="arc"||entity.type=="spline"){entity.x2+=number("x");entity.y2+=number("y");}
                 if(entity.type=="bezier"){entity.cx1+=number("x");entity.cy1+=number("y");entity.cx2+=number("x");entity.cy2+=number("y");}
+                if(entity.type=="arc"){entity.cx1+=number("x");entity.cy1+=number("y");}
+                if(entity.type=="spline")for(size_t k=0;k+1<entity.fit.size();k+=2){entity.fit[k]+=number("x");entity.fit[k+1]+=number("y");}
                 resultIds.add(entity.id);s->entities.push_back(entity);
             }
             const auto mapRef=[&](const juce::String& ref){const auto base=ref.upToFirstOccurrenceOf(":",false,false);const auto it=ids.find(base);return it==ids.end()?juce::String():it->second+ref.substring(base.length());};
@@ -104,8 +107,15 @@ bool CadDocument::editSketchGeometry(const juce::String& sketchId,const juce::St
             auto edited=entity;
             if(copy){edited.id=entity.type+"-"+juce::String(nextNumber++);remap[entity.id]=edited.id;edited.mirrorOwner.clear();if(entity.groupId.isNotEmpty()){auto& group=groups[entity.groupId];if(group.isEmpty())group="group-"+juce::String(nextNumber++);edited.groupId=group;}}
             transform(edited.x1,edited.y1);
-            if(edited.type!="circle"&&edited.type!="ellipse")transform(edited.x2,edited.y2);
+            if(edited.type!="circle"&&edited.type!="ellipse"&&edited.type!="point")transform(edited.x2,edited.y2);
             if(edited.type=="bezier"){transform(edited.cx1,edited.cy1);transform(edited.cx2,edited.cy2);}
+            if(edited.type=="arc"){transform(edited.cx1,edited.cy1);if(operation=="mirror"){std::swap(edited.x1,edited.x2);std::swap(edited.y1,edited.y2);}}   // a reflection reverses the turning direction
+            if(edited.type=="spline")
+            {
+                for(size_t k=0;k+1<edited.fit.size();k+=2)transform(edited.fit[k],edited.fit[k+1]);
+                const auto direction=[&](double& vx,double& vy){if(vx==0&&vy==0)return;double ox=0,oy=0,tx=vx,ty=vy;transform(ox,oy);transform(tx,ty);vx=tx-ox;vy=ty-oy;};   // explicit end tangents turn and reflect but do not translate
+                direction(edited.cx1,edited.cy1);direction(edited.cx2,edited.cy2);
+            }
             if(edited.type=="ellipse"){if(operation=="rotate")edited.angle+=angle;else if(operation=="mirror")edited.angle=2*std::atan2(dy,dx)-edited.angle;}
             expected.push_back(edited);resultIds.add(edited.id);if(copy)copies.push_back(edited);else entity=edited;
         }
@@ -113,18 +123,40 @@ bool CadDocument::editSketchGeometry(const juce::String& sketchId,const juce::St
         if(copy)
         {
             std::vector<CadSketchConstraint> constraints;
-            const auto mapRef=[&](juce::String ref){const auto base=ref.upToFirstOccurrenceOf(":",false,false);return remap[base]+ref.substring(base.length());};
+            const auto mapRef=[&](juce::String ref)
+            {
+                const auto base=ref.upToFirstOccurrenceOf(":",false,false);auto suffix=ref.substring(base.length());
+                if(operation=="mirror")for(const auto& original:s->entities)if(original.id==base&&original.type=="arc"){if(suffix==":p1")suffix=":p2";else if(suffix==":p2")suffix=":p1";}
+                return remap[base]+suffix;
+            };
+            // Relations tied to the sketch's own axes (symmetric about axis:x/axis:y, a lone line's angle to the horizontal) do not travel with copied geometry.
+            const auto absolute=[&](const CadSketchConstraint& c){if(c.thirdEntity.startsWith("axis:"))return true;if(c.type!="angle"||c.secondEntity.isNotEmpty())return false;for(const auto& en:s->entities)if(en.id==c.firstEntity)return en.type=="line";return false;};
             for(auto constraint:s->constraints)
-                if(references(constraint.firstEntity)&&(constraint.secondEntity.isEmpty()||references(constraint.secondEntity)))
-                {if(operation=="mirror"&&(constraint.type=="horizontal"||constraint.type=="vertical"))continue;constraint.id="constraint-"+juce::String(nextNumber++);constraint.firstEntity=mapRef(constraint.firstEntity);if(constraint.secondEntity.isNotEmpty())constraint.secondEntity=mapRef(constraint.secondEntity);constraints.push_back(constraint);}
+                if(references(constraint.firstEntity)&&(constraint.secondEntity.isEmpty()||references(constraint.secondEntity))&&(constraint.thirdEntity.isEmpty()||constraint.thirdEntity.startsWith("axis:")||references(constraint.thirdEntity)))
+                {if(operation=="mirror"&&(constraint.type=="horizontal"||constraint.type=="vertical"))continue;if(absolute(constraint))continue;constraint.id="constraint-"+juce::String(nextNumber++);constraint.firstEntity=mapRef(constraint.firstEntity);if(constraint.secondEntity.isNotEmpty())constraint.secondEntity=mapRef(constraint.secondEntity);if(constraint.thirdEntity.isNotEmpty()&&!constraint.thirdEntity.startsWith("axis:"))constraint.thirdEntity=mapRef(constraint.thirdEntity);if(operation=="mirror"&&constraint.type=="angle"&&constraint.secondEntity.isNotEmpty())constraint.value=-constraint.value;constraints.push_back(constraint);}
             s->entities.insert(s->entities.end(),copies.begin(),copies.end());s->constraints.insert(s->constraints.end(),constraints.begin(),constraints.end());
         }
-        else if(operation=="rotate")std::erase_if(s->constraints,[&](const auto& constraint){return references(constraint.firstEntity)&&(constraint.type=="horizontal"||constraint.type=="vertical");});
+        else if(operation=="rotate"){
+                // A rotated rectangle keeps its right angles as explicit Perpendicular constraints once its absolute H/V drivers go.
+                std::map<juce::String,juce::StringArray> rectangles;
+                for(const auto& en:s->entities)if(en.type=="line"&&en.groupId.startsWith("rect")&&ids.contains(en.id))rectangles[en.groupId].add(en.id);
+                const auto absoluteLine=[&](const CadSketchConstraint& constraint){if(constraint.type=="angle"&&constraint.secondEntity.isEmpty()){for(const auto& en:s->entities)if(en.id==constraint.firstEntity)return en.type=="line";}return constraint.thirdEntity.startsWith("axis:");};
+                std::erase_if(s->constraints,[&](const auto& constraint){return references(constraint.firstEntity)&&(constraint.type=="horizontal"||constraint.type=="vertical"||absoluteLine(constraint));});
+                for(const auto& [group,lines]:rectangles)
+                {
+                    if(lines.size()!=4)continue;
+                    for(int k=0;k<3;++k)
+                    {
+                        const bool present=std::any_of(s->constraints.begin(),s->constraints.end(),[&](const auto& c){return c.type=="perpendicular"&&((c.firstEntity==lines[k]&&c.secondEntity==lines[k+1])||(c.firstEntity==lines[k+1]&&c.secondEntity==lines[k]));});
+                        if(!present){CadSketchConstraint right;right.id="constraint-"+juce::String(nextNumber++);right.type="perpendicular";right.firstEntity=lines[k];right.secondEntity=lines[k+1];s->constraints.push_back(right);}
+                    }
+                }
+            }
         if(!solveSketch(*s,e))return false;
         for(const auto& wanted:expected)for(const auto& actual:s->entities)if(actual.id==wanted.id)
         {
             const auto changed=std::hypot(actual.x1-wanted.x1,actual.y1-wanted.y1)>1e-7
-                ||((actual.type=="line"||actual.type=="bezier")&&std::hypot(actual.x2-wanted.x2,actual.y2-wanted.y2)>1e-7);
+                ||((actual.type=="line"||actual.type=="bezier"||actual.type=="arc"||actual.type=="spline")&&std::hypot(actual.x2-wanted.x2,actual.y2-wanted.y2)>1e-7);
             if(changed){e="The transformation conflicts with constraints to unselected geometry. Select the connected group or change its constraints first.";return false;}
         }
         return true;

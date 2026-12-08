@@ -14,8 +14,11 @@ bool same(const CadSketchEntity& a,const CadSketchEntity& b)
     const auto p=[](double a,double b,double c,double d){return close(a,c)&&close(b,d);};
     if(a.type=="ellipse")return p(a.x1,a.y1,b.x1,b.y1)&&close(a.radius,b.radius)&&close(a.radiusY,b.radiusY)&&close(std::remainder(a.angle-b.angle,juce::MathConstants<double>::pi),0);
     if(a.type=="circle")return p(a.x1,a.y1,b.x1,b.y1)&&close(a.radius,b.radius);
+    if(a.type=="point")return p(a.x1,a.y1,b.x1,b.y1);
+    if(a.type=="arc")return p(a.x1,a.y1,b.x1,b.y1)&&p(a.x2,a.y2,b.x2,b.y2)&&p(a.cx1,a.cy1,b.cx1,b.cy1);   // counter-clockwise, so the direction is fixed
     const bool forward=p(a.x1,a.y1,b.x1,b.y1)&&p(a.x2,a.y2,b.x2,b.y2),reverse=p(a.x1,a.y1,b.x2,b.y2)&&p(a.x2,a.y2,b.x1,b.y1);
     if(a.type=="line")return forward||reverse;
+    if(a.type=="spline"){if(a.fit.size()!=b.fit.size())return false;bool f=forward,r=reverse;const auto n=a.fit.size();for(size_t k=0;k+1<n;k+=2){f=f&&p(a.fit[k],a.fit[k+1],b.fit[k],b.fit[k+1]);r=r&&p(a.fit[k],a.fit[k+1],b.fit[n-2-k],b.fit[n-1-k]);}return f||r;}
     return (forward&&p(a.cx1,a.cy1,b.cx1,b.cy1)&&p(a.cx2,a.cy2,b.cx2,b.cy2))||(reverse&&p(a.cx1,a.cy1,b.cx2,b.cy2)&&p(a.cx2,a.cy2,b.cx1,b.cy1));
 }
 bool overlaps(const CadSketchEntity& a,const CadSketchEntity& b)
@@ -44,7 +47,7 @@ std::vector<CadSketchEntity> reflectedSketchEntities(const CadSketch& sketch,con
             const auto reflect=[&](double& x,double& y)
             {if(mirror.axis=="line"){const auto px=x-ax,py=y-ay,t=px*dx+py*dy;x=ax+2*t*dx-px;y=ay+2*t*dy-py;}
              else{if(mirror.axis=="vertical"||(mirror.axis=="both"&&(i&1)))x=2*ax-x;if(mirror.axis=="horizontal"||(mirror.axis=="both"&&(i&2)))y=2*ay-y;}};
-            reflect(copy.x1,copy.y1);if(copy.type!="circle"&&copy.type!="ellipse")reflect(copy.x2,copy.y2);if(copy.type=="ellipse"){double ux=source->x1+std::cos(source->angle),uy=source->y1+std::sin(source->angle);reflect(ux,uy);copy.angle=std::atan2(uy-copy.y1,ux-copy.x1);}if(copy.type=="bezier"){reflect(copy.cx1,copy.cy1);reflect(copy.cx2,copy.cy2);}
+            reflect(copy.x1,copy.y1);if(copy.type!="circle"&&copy.type!="ellipse"&&copy.type!="point")reflect(copy.x2,copy.y2);if(copy.type=="arc"){reflect(copy.cx1,copy.cy1);std::swap(copy.x1,copy.x2);std::swap(copy.y1,copy.y2);}if(copy.type=="spline"){for(size_t k=0;k+1<copy.fit.size();k+=2)reflect(copy.fit[k],copy.fit[k+1]);for(const auto pair:{std::pair<double*,double*>{&copy.cx1,&copy.cy1},{&copy.cx2,&copy.cy2}})if(*pair.first!=0||*pair.second!=0){double ox=0,oy=0,tx=*pair.first,ty=*pair.second;reflect(ox,oy);reflect(tx,ty);*pair.first=tx-ox;*pair.second=ty-oy;}}if(copy.type=="ellipse"){double ux=source->x1+std::cos(source->angle),uy=source->y1+std::sin(source->angle);reflect(ux,uy);copy.angle=std::atan2(uy-copy.y1,ux-copy.x1);}if(copy.type=="bezier"){reflect(copy.cx1,copy.cy1);reflect(copy.cx2,copy.cy2);}
             for(const auto coordinate:{copy.x1,copy.y1,copy.x2,copy.y2,copy.cx1,copy.cy1,copy.cx2,copy.cy2})if(!std::isfinite(coordinate)){error="Reflection exceeds the finite sketch coordinate range.";return {};}
             const auto duplicate=[&](const auto& items){return std::any_of(items.begin(),items.end(),[&](const auto& e){return same(e,copy);});};
             if(!duplicate(sketch.entities)&&!duplicate(result))

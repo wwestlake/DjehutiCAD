@@ -1,4 +1,5 @@
 #include "DjehutiCAD.h"
+#include "CadPresentationCommands.h"
 
 #include "FrustPanel.h"
 #include "NodeDesignerPanel.h"
@@ -12,6 +13,7 @@
 #include "CadFixturesPanel.h"
 #include "CadComponentBrowser.h"
 #include "CadCraftBrowser.h"
+#include "CadLayoutWorkspace.h"
 
 namespace
 {
@@ -76,6 +78,68 @@ std::string DjehutiCAD::runFaceCommand(const juce::Component::SafePointer<Djehut
         juce::String error, value;
         bool ok = false;
         if (name == "cad_list_faces") { ok = safe->cadService->listFacesJson(feature, value, error); if (ok) reply->setProperty("faces", juce::JSON::parse(value)); }
+        else if (name == "cad_sketch_status") { juce::var status; ok = safe->cadService->sketchSolveStatus(parsed.getProperty("sketch", "").toString(), status, error); if (ok) reply->setProperty("status", status); }
+        else if (name == "cad_sketch_constraints")
+        {
+            const auto action = parsed.getProperty("action", "").toString(), sketch = parsed.getProperty("sketch", "").toString(), constraint = parsed.getProperty("constraint", "").toString();
+            if (action == "list") { juce::var list; ok = safe->cadService->sketchConstraintList(sketch, list, error); if (ok) { reply->setProperty("constraints", list["constraints"]); reply->setProperty("status", list["status"]); } }
+            else if (action == "delete") ok = safe->cadService->deleteSketchConstraint(sketch, constraint, error);
+            else if (action == "value") ok = safe->cadService->setSketchConstraintValue(sketch, constraint, (double) parsed.getProperty("value", 0.0), error);
+            else error = "action is list, delete or value.";
+        }
+        else if (name == "cad_parameters")
+        {
+            const auto action = parsed.getProperty("action", "").toString(), pname = parsed.getProperty("name", "").toString(), expression = parsed.getProperty("expression", "").toString(), description = parsed.getProperty("description", "").toString();
+            if (action == "list") { reply->setProperty("report", safe->cadService->parameterReport()); ok = true; }
+            else if (action == "add") ok = safe->cadService->addParameter(pname, expression, description, error);
+            else if (action == "set") ok = safe->cadService->setParameter(pname, expression, description, error);
+            else if (action == "rename") ok = safe->cadService->renameParameter(pname, parsed.getProperty("newName", "").toString(), error);
+            else if (action == "delete") ok = safe->cadService->deleteParameter(pname, error);
+            else if (action == "evaluate") { const auto result = safe->cadService->evaluateExpression(expression, parsed.getProperty("as", "").toString()); reply->setProperty("result", result); ok = (bool) result["ok"]; if (!ok) error = result["error"].toString(); }
+            else if (action == "display")
+            {
+                auto settings = safe->cadService->displaySettings();
+                if (parsed.hasProperty("lengthUnit")) settings.lengthUnit = parsed.getProperty("lengthUnit", "").toString();
+                if (parsed.hasProperty("angleUnit")) settings.angleUnit = parsed.getProperty("angleUnit", "").toString();
+                if (parsed.hasProperty("lengthDecimals")) settings.lengthDecimals = (int) parsed.getProperty("lengthDecimals", 3);
+                if (parsed.hasProperty("angleDecimals")) settings.angleDecimals = (int) parsed.getProperty("angleDecimals", 2);
+                ok = safe->cadService->setDisplaySettings(settings, error);
+            }
+            else if (action == "feature_list") { const auto list = safe->cadService->featurePropertyList(parsed.getProperty("feature", "").toString(), error); ok = error.isEmpty(); if (ok) reply->setProperty("properties", list); }
+            else if (action == "feature_set")
+            {
+                // `properties` [{property, expression}] applies several fields in one transaction; otherwise the single property/expression pair.
+                std::vector<std::pair<juce::String, juce::String>> edits;
+                if (auto* many = parsed.getProperty("properties", juce::var()).getArray())
+                    for (const auto& item : *many) edits.push_back({ item.getProperty("property", "").toString(), item.getProperty("expression", "").toString() });
+                else edits.push_back({ parsed.getProperty("property", "").toString(), expression });
+                ok = safe->cadService->setFeatureExpressions(parsed.getProperty("feature", "").toString(), edits, error);
+            }
+            else error = "action is list, add, set, rename, delete, evaluate, display, feature_list or feature_set.";
+            if (ok && action != "list" && action != "evaluate") reply->setProperty("report", safe->cadService->parameterReport());
+        }
+        else if (name == "cad_sketch_dimensions")
+        {
+            const auto action = parsed.getProperty("action", "").toString(), sketch = parsed.getProperty("sketch", "").toString(), dimension = parsed.getProperty("dimension", "").toString(), expression = parsed.getProperty("expression", "").toString();
+            if (action == "list") { juce::var list; ok = safe->cadService->sketchDimensionList(sketch, list, error); if (ok) { reply->setProperty("dimensions", list["dimensions"]); reply->setProperty("status", list["status"]); } }
+            else if (action == "add") { juce::String id; ok = safe->cadService->addSketchDimension(sketch, parsed.getProperty("type", "").toString(), parsed.getProperty("first", "").toString(), parsed.getProperty("second", "").toString(), expression, (bool) parsed.getProperty("reference", false), id, error); if (ok) reply->setProperty("id", id); }
+            else if (action == "expression") ok = safe->cadService->setDimensionExpression(sketch, dimension, expression, error);
+            else if (action == "mode") ok = safe->cadService->setDimensionMode(sketch, dimension, (bool) parsed.getProperty("driving", true), error);
+            else if (action == "delete") ok = safe->cadService->deleteSketchDimension(sketch, dimension, error);
+            else if (action == "label") ok = safe->cadService->setDimensionLabel(sketch, dimension, (double) parsed.getProperty("u", 0.0), (double) parsed.getProperty("v", 0.0), error);
+            else if (action == "suggest") { juce::StringArray tokens; if (auto* a = parsed.getProperty("tokens", juce::var()).getArray()) for (const auto& t : *a) tokens.add(t.toString()); reply->setProperty("type", safe->cadService->suggestDimension(sketch, tokens)); ok = true; }
+            else error = "action is list, add, expression, mode, delete, label or suggest.";
+        }
+        else if (name == "cad_sketch_plane")
+        {
+            const auto action = parsed.getProperty("action", "").toString();
+            auto spec = parsed; if (spec.getDynamicObject() != nullptr) { spec.getDynamicObject()->removeProperty("action"); spec.getDynamicObject()->removeProperty("sketch"); }
+            const auto sketch = parsed.getProperty("sketch", "").toString();
+            if (action == "create") { ok = safe->cadService->createSketchPlane(spec, value, error); if (ok) { reply->setProperty("id", value); reply->setProperty("plane", safe->cadService->sketchPlaneInfo(value)); } }
+            else if (action == "set") { ok = safe->cadService->setSketchPlane(sketch, spec, error); if (ok) reply->setProperty("plane", safe->cadService->sketchPlaneInfo(sketch)); }
+            else if (action == "info") { const auto info = safe->cadService->sketchPlaneInfo(sketch); ok = (bool) info["ok"]; if (ok) reply->setProperty("plane", info); else error = info["error"].toString(); }
+            else error = "action is create, set or info.";
+        }
         else { ok = safe->cadService->createFaceSketch(feature, parsed.getProperty("face", "").toString(), value, error); if (ok) reply->setProperty("id", value); }
         reply->setProperty("ok", ok);
         if (!ok) reply->setProperty("error", error);
@@ -171,7 +235,7 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
             auto result=name=="cad_gear"?safeThis->cadService->gearCommand(parsedArgs):safeThis->cadService->gearPairCommand(parsedArgs);
             return juce::JSON::toString(result,false,17).toStdString();
         }
-        if(name=="cad_sweep"||name=="cad_loft"||name=="cad_mill"||djehuti::cad::isSurfaceType(juce::String(name).substring(4)))
+        if(name=="cad_sweep"||name=="cad_loft"||name=="cad_mill"||name=="cad_text"||djehuti::cad::isSurfaceType(juce::String(name).substring(4)))
         {
             const juce::String type=juce::String(name).substring(4);
             return juce::JSON::toString(safeThis->cadService->modelingCommand(type,parsedArgs),false,17).toStdString();
@@ -187,6 +251,12 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
             result.getDynamicObject()->setProperty("state", safeThis->cadWorkspace->automationState());
             return juce::JSON::toString(result, false, 17).toStdString();
         }
+        if (name == "cad_appearance") return juce::JSON::toString(djehuti::cad::appearanceCommand(*safeThis->cadService, parsedArgs), false, 17).toStdString();
+        if (name == "cad_explode")
+        {
+            if (safeThis->motionRuntime == nullptr) return std::string(R"({"ok":false,"error":"The motion runtime is not available."})");
+            return juce::JSON::toString(djehuti::cad::explodeCommand(*safeThis->cadService, *safeThis->motionRuntime, parsedArgs), false, 17).toStdString();
+        }
         if (name == "cad_workspace") return runWorkspaceCommand(safeThis, arguments);
         if (name == "cad_check_interference")
         {
@@ -197,7 +267,9 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
             return juce::JSON::toString(safeThis->cadWorkspace->checkInterference(pose == "reference")).toStdString();
         }
         if (name == "cad_export") return runExportCommand(safeThis, arguments);
-        if (name == "cad_list_faces" || name == "cad_create_face_sketch") return runFaceCommand(safeThis, name, arguments);
+        if (name == "cad_layout") { if (safeThis->layoutWorkspace == nullptr) return std::string(R"({"ok":false,"error":"Manufacturing Layout is not available."})"); return juce::JSON::toString(safeThis->layoutWorkspace->command(parsedArgs), false, 17).toStdString(); }
+        if (name == "cad_mesh") return juce::JSON::toString(safeThis->cadService->meshCommand(parsedArgs), false, 17).toStdString();
+        if (name == "cad_list_faces" || name == "cad_create_face_sketch" || name == "cad_sketch_status" || name == "cad_sketch_plane" || name == "cad_sketch_constraints" || name == "cad_parameters" || name == "cad_sketch_dimensions") return runFaceCommand(safeThis, name, arguments);
         if (name == "cad_component" || name == "cad_fixture" || name == "cad_catalog" || name == "cad_stock" || name.rfind("cad_material_", 0) == 0 || name.rfind("cad_analysis_", 0) == 0) return runEngineeringCommand(safeThis, name, arguments);
         if (const auto ik = ikCommandForTool(name); ik.isNotEmpty()) return runIkCommand(safeThis, ik, arguments);
         if (name == "cad_motion_status")
@@ -221,10 +293,32 @@ std::string DjehutiCAD::runToolCommand(const juce::Component::SafePointer<Djehut
                 else if (name == "cad_sketch_line") ok = safeThis->cadService->addSketchLine(parsed.getProperty("sketch", "").toString(), number("x1"), number("y1"), number("x2"), number("y2"), id, error);
                 else if (name == "cad_sketch_rectangle") ok = safeThis->cadService->addSketchRectangle(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), number("width"), number("height"), id, error);
                 else if(name=="cad_sketch_edit") {juce::StringArray selected,result;if(const auto* list=parsed["entities"].getArray())for(const auto& value:*list)selected.add(value.toString());ok=safeThis->cadService->document().editSketchGeometry(parsed["sketch"].toString(),selected,parsed["operation"].toString(),parsed.getProperty("parameters",juce::var(new juce::DynamicObject())),result,error);id=result.joinIntoString(",");}
+                else if (name == "cad_sketch_point") ok = safeThis->cadService->addSketchPoint(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), id, error);
+                else if (name == "cad_sketch_arc")
+                {
+                    const auto sketchId = parsed.getProperty("sketch", "").toString();
+                    if (parsed.hasProperty("xm")) ok = safeThis->cadService->document().addSketchArcThrough(sketchId, number("x1"), number("y1"), number("xm"), number("ym"), number("x2"), number("y2"), id, error, parsed.getProperty("startConnection", "").toString(), parsed.getProperty("endConnection", "").toString());
+                    else if (parsed.hasProperty("cx")) ok = safeThis->cadService->document().addSketchArc(sketchId, number("cx"), number("cy"), number("x1"), number("y1"), number("x2"), number("y2"), id, error, parsed.getProperty("startConnection", "").toString(), parsed.getProperty("endConnection", "").toString());
+                    else { ok = false; error = "An arc needs its centre (cx, cy) or a point on it (xm, ym)."; }
+                }
+                else if (name == "cad_sketch_polygon") ok = safeThis->cadService->addSketchPolygon(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), (int) number("sides"), number("radius"), number("rotation"), id, error);
+                else if (name == "cad_sketch_slot") ok = safeThis->cadService->addSketchSlot(parsed.getProperty("sketch", "").toString(), number("x1"), number("y1"), number("x2"), number("y2"), number("width"), id, error);
+                else if (name == "cad_sketch_spline")
+                {
+                    const auto sketchId = parsed.getProperty("sketch", "").toString();
+                    if (parsed.hasProperty("spline")) ok = safeThis->cadService->moveSketchSplinePoint(sketchId, parsed.getProperty("spline", "").toString(), (int) number("index"), number("x"), number("y"), error);
+                    else
+                    {
+                        std::vector<std::pair<double, double>> points; ok = true;
+                        if (const auto* list = parsed["points"].getArray()) for (const auto& p : *list) { if (p.getArray() == nullptr || p.size() != 2) { ok = false; error = "Each spline point is [x, y]."; break; } points.push_back({ (double) p[0], (double) p[1] }); }
+                        if (ok) ok = safeThis->cadService->document().addSketchSpline(sketchId, points, id, error, parsed.getProperty("startConnection", "").toString(), parsed.getProperty("endConnection", "").toString());
+                    }
+                }
+                else if (name == "cad_sketch_construction") { juce::StringArray ids; if (const auto* list = parsed["entities"].getArray()) for (const auto& v : *list) ids.add(v.toString()); ok = safeThis->cadService->setSketchConstruction(parsed.getProperty("sketch", "").toString(), ids, parsed.hasProperty("construction") ? (bool) parsed["construction"] : true, error); }
                 else if (name == "cad_sketch_circle") ok = safeThis->cadService->addSketchCircle(parsed.getProperty("sketch", "").toString(), number("x"), number("y"), number("radius"), id, error);
                 else if (name == "cad_sketch_dimension") ok = safeThis->cadService->setSketchEntityDimension(parsed.getProperty("sketch", "").toString(), parsed.getProperty("entity", "").toString(), number("value"), error);
                 else if (name == "cad_sketch_position") ok = safeThis->cadService->setSketchEntityPosition(parsed.getProperty("sketch", "").toString(), parsed.getProperty("entity", "").toString(), number("x"), number("y"), error);
-                else if (name == "cad_sketch_constraint") ok = safeThis->cadService->addSketchConstraint(parsed.getProperty("sketch", "").toString(), parsed.getProperty("type", "").toString(), parsed.getProperty("first", "").toString(), parsed.getProperty("second", "").toString(), number("value"), id, error);
+                else if (name == "cad_sketch_constraint") ok = safeThis->cadService->addSketchConstraint(parsed.getProperty("sketch", "").toString(), parsed.getProperty("type", "").toString(), parsed.getProperty("first", "").toString(), parsed.getProperty("second", "").toString(), number("value"), id, error, parsed.getProperty("third", "").toString());
                 else if (name == "cad_extrude") ok = safeThis->cadService->createExtrude(parsed.getProperty("sketch", "").toString(), number("depth"), static_cast<bool>(parsed.getProperty("reverse", false)), id, error);
                 else if (name == "cad_cut") ok = safeThis->cadService->createCut(parsed.getProperty("sketch", "").toString(), parsed.getProperty("target", "").toString(), number("depth"), static_cast<bool>(parsed.getProperty("throughAll", false)), static_cast<bool>(parsed.getProperty("reverse", false)), id, error);
                 else if (name == "cad_fillet")
@@ -381,7 +475,7 @@ DjehutiCAD::DjehutiCAD(bool diagnostic) : diagnosticMode(diagnostic)
     dockManager->registerPanel("nodes", "Node Editor", std::move(nodePanelContent), CreationDock::DockTargetZone::CenterTab);
     auto viewsPanelContent = std::make_unique<ThreeDViewsPanel>(cadService);
     viewsPanel = viewsPanelContent.get();
-    { auto runtime = motionRuntime; viewsPanel->setPoseSource([runtime] { return runtime->pose(); }); }
+    { auto runtime = motionRuntime; viewsPanel->setPoseSource([runtime] { return runtime->displayPose(); }); }
     {
         // One body/face/edge selection shared by the model view and every 3D view.
         auto selection = std::make_shared<djehuti::cad::CadSelection>();
@@ -420,6 +514,11 @@ DjehutiCAD::DjehutiCAD(bool diagnostic) : diagnosticMode(diagnostic)
     craftBrowser->onInserted=[this](const juce::String& id){auto a=djehuti::cad::components::object();djehuti::cad::components::put(a,"action","select");djehuti::cad::components::put(a,"id",id);craftWorkspace->automation(a);};
     craftBrowser->onMaterials=[this]{craftWorkspace->showMaterialsManager();};
     dockManager->registerPanel("craftStock","Craft Stock",std::move(craftStockContent),CreationDock::DockTargetZone::Right);
+    auto layoutContent = std::make_unique<CadLayoutWorkspace>(cadService);
+    layoutWorkspace = layoutContent.get();
+    dockManager->registerPanel("layout", "Manufacturing Layout", std::move(layoutContent), CreationDock::DockTargetZone::CenterTab);
+    cadWorkspace->onOpenLayout = [this] { selectWorkspace(9); };
+    craftWorkspace->onOpenLayout = [this] { selectWorkspace(9); };
     const auto bindDocking = [this](WorkspaceMenu& menu, const juce::String& id)
     {
         menu.changeDocking = [this,id](bool floating)
@@ -488,9 +587,18 @@ void DjehutiCAD::resized()
 
 void DjehutiCAD::selectWorkspace(int tabIndex)
 {
-    const juce::StringArray ids { "cad","frust","nodes","views","agent","fixtures","components","craft","craftStock" };
+    const juce::StringArray ids { "cad","frust","nodes","views","agent","fixtures","components","craft","craftStock","layout" };
     if (dockManager != nullptr && juce::isPositiveAndBelow(tabIndex,ids.size())) { dockManager->showPanel(ids[tabIndex]); dockManager->activatePanel(ids[tabIndex]); }
     if (dockManager != nullptr && tabIndex == 7) dockManager->showPanel("craftStock");
+}
+
+bool DjehutiCAD::layoutWorkspaceShowing() const { return layoutWorkspace != nullptr && layoutWorkspace->isShowing(); }
+bool DjehutiCAD::openLayoutViaCadCommand() { return cadWorkspace != nullptr && cadWorkspace->executeUiCommand("layout"); }
+bool DjehutiCAD::windowMenuOffers(const juce::String& itemText)
+{
+    auto menu = getMenuForIndex(1, {}); juce::PopupMenu::MenuItemIterator it(menu);
+    while (it.next()) if (it.getItem().text == itemText) return true;
+    return false;
 }
 
 void DjehutiCAD::confirmCloseThen(std::function<void()> closeCallback)
@@ -537,6 +645,7 @@ juce::PopupMenu DjehutiCAD::getMenuForIndex(int index, const juce::String&)
         menu.addItem(114, "Component Library");
         menu.addItem(115, "Craft Designer");
         menu.addItem(116, "Craft Stock browser");
+        menu.addItem(117, "Manufacturing Layout");
         menu.addSeparator();
         menu.addItem(500, "Toolbox", true, dockManager->isPanelOpen("toolbox"));
         menu.addItem(501, "Restore default workspace layout");
@@ -578,6 +687,7 @@ void DjehutiCAD::menuItemSelected(int commandId, int)
     else if (commandId == 114) selectWorkspace(6);
     else if (commandId == 115) selectWorkspace(7);
     else if (commandId == 116) selectWorkspace(8);
+    else if (commandId == 117) selectWorkspace(9);
     else if (commandId == kAgentSettings)
     {
         auto content = new DjehutiAgentSettings(properties, [] {});
@@ -672,7 +782,7 @@ void DjehutiCAD::applyWorkspaceLayout(const juce::var& saved)
             object->setProperty("w",bounds.getWidth()); object->setProperty("h",bounds.getHeight());
         }
     // CreationDock moves the listed panels; omitted panels must explicitly stay hidden on restore.
-    for (const auto& id : juce::StringArray { "cad", "frust", "nodes", "views", "agent", "toolbox", "fixtures", "components", "craft", "craftStock" })
+    for (const auto& id : juce::StringArray { "cad", "frust", "nodes", "views", "agent", "toolbox", "fixtures", "components", "craft", "craftStock", "layout" })
         if (!visible.contains(id)) dockManager->hidePanel(id);
     dockManager->applyLayout(layout);
 }
@@ -714,7 +824,7 @@ std::string DjehutiCAD::runWorkspaceCommand(const juce::Component::SafePointer<D
         const auto action=args.getProperty("action","state").toString(); const auto workspace=args.getProperty("workspace","cad").toString();
         if(error.isEmpty())
         {
-            const juce::StringArray ids{"cad","frust","nodes","views","agent","toolbox","fixtures","components","craft","craftStock"};
+            const juce::StringArray ids{"cad","frust","nodes","views","agent","toolbox","fixtures","components","craft","craftStock","layout"};
             if(!ids.contains(workspace)) error="Unknown workspace.";
             else if(action=="tool")
             {

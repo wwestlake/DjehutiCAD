@@ -4,7 +4,10 @@
 #include "CadTSlot.h"
 #include "CadMaterialsManager.h"
 #include "CadWorkspacePanel.h"
+#include "CadSketchSolver.h"
 #include "CadExportDialog.h"
+#include "CadLayoutDialog.h"
+#include "CadExplodeDialog.h"
 #include "SketchToolPalette.h"
 #include "CadFloatingToolbar.h"
 #include "CadSketchReferences.h"
@@ -405,7 +408,10 @@ class CadWorkspacePanel::SketchCanvas final : public juce::Component
 public:
     using Point=juce::Point<double>;
 #include "CadSketchCanvasEditing.inc"
+#include "CadSketchConstraintGlyphs.inc"
+#include "CadSketchDimensionGlyphs.inc"
     friend bool runAdvancedSketchCheck(juce::var&);
+    friend bool runSketchToolboxCheck(juce::var&);
     friend bool runSketchUsabilityCheck(juce::var&);
     friend bool runCadWorkflowUiCheck(juce::var&);
     explicit SketchCanvas(CadWorkspacePanel& ownerIn) : owner(ownerIn) { setWantsKeyboardFocus(true); }
@@ -422,8 +428,39 @@ public:
         if (selectedEntity.isNotEmpty()) { owner.selectSketchEntity({}, false); return true; }
         return false;
     }
-    bool hasActiveGesture() const { return gestureActive || pointDragActive || primitiveActive || transformAnchor; }
-    void cancelGesture() { primitiveActive=false;transformAnchor=false;lasso.clear();directionDegrees=std::numeric_limits<double>::quiet_NaN(); owner.pickingSymmetryCentre=false;gestureActive = false; panning = false; pointDragActive = false; dragRef.clear(); snapTarget.clear();lastSnap={}; repaint(); }
+    bool hasActiveGesture() const { return gestureActive || pointDragActive || primitiveActive || transformAnchor || !pending.empty(); }
+    // Arc and Spline are click-click tools: the points picked so far (and what each snapped to) wait here until the shape is complete.
+    void finishSpline()
+    {
+        if (mode != "spline" || pending.size() < 2) { pending.clear(); pendingTargets.clear(); repaint(); return; }
+        std::vector<std::pair<double, double>> points; for (const auto& p : pending) points.push_back({ p.x, p.y });
+        juce::String id, error;
+        const bool ok = owner.service->document().addSketchSpline(sketchId, points, id, error, pendingTargets[0], pendingTargets[pendingTargets.size() - 1]);
+        pending.clear(); pendingTargets.clear();
+        if (ok) owner.sketchGeometryAdded(mode, id); else owner.showError(error);
+        repaint();
+    }
+    void clickTool(const juce::MouseEvent& e) { const auto snap = nearestSnap(fromPoint(e.position)); clickAt(snap.point, snap.target, e.getNumberOfClicks()); }
+    void clickAt(Point p, const juce::String& target, int clicks)
+    {
+        juce::String id, error;
+        if (mode == "point")
+        {
+            if (owner.service->addSketchPoint(sketchId, p.x, p.y, id, error)) owner.sketchGeometryAdded(mode, id); else owner.showError(error);
+            repaint(); return;
+        }
+        if (mode == "spline" && clicks >= 2 && !pending.empty()) { finishSpline(); return; }   // the first click of a double-click already added the point
+        pending.push_back(p); pendingTargets.add(target); current = p;
+        if (mode == "arc" && pending.size() == 3)
+        {
+            // Start, end, then a point on the arc.
+            const bool ok = owner.service->document().addSketchArcThrough(sketchId, pending[0].x, pending[0].y, pending[2].x, pending[2].y, pending[1].x, pending[1].y, id, error, pendingTargets[0], pendingTargets[1]);
+            pending.clear(); pendingTargets.clear();
+            if (ok) owner.sketchGeometryAdded(mode, id); else owner.showError(error);
+        }
+        repaint();
+    }
+    void cancelGesture() { pending.clear();pendingTargets.clear();primitiveActive=false;transformAnchor=false;lasso.clear();directionDegrees=std::numeric_limits<double>::quiet_NaN(); owner.pickingSymmetryCentre=false;gestureActive = false; panning = false; pointDragActive = false; dragRef.clear(); snapTarget.clear();lastSnap={}; repaint(); }
     void fitToContent()
     {
         needsFit = false;
@@ -433,7 +470,7 @@ public:
             for (const auto& e : sketch->entities)
             {
                 if (e.type == "circle") { include(e.x1 - e.radius, e.y1 - e.radius); include(e.x1 + e.radius, e.y1 + e.radius); }
-                else if(e.type=="ellipse"){for(const auto& p:djehuti::cad::sketch_edit::outline(e))include(p.x,p.y);}
+                else if(e.type=="ellipse"||e.type=="arc"||e.type=="spline"||e.type=="point"){for(const auto& p:djehuti::cad::sketch_edit::outline(e))include(p.x,p.y);}
                 else { include(e.x1, e.y1); include(e.x2, e.y2); if (e.type == "bezier") { include(e.cx1, e.cy1); include(e.cx2, e.cy2); } }
             }
         ensureReferences();const auto referenceBounds=referenceScene.referenceBounds();if(!referenceBounds.isEmpty()){include(referenceBounds.getX(),referenceBounds.getY());include(referenceBounds.getRight(),referenceBounds.getBottom());}
@@ -442,6 +479,25 @@ public:
         centre = { (minX + maxX) * 0.5, (minY + maxY) * 0.5 };
         scale = juce::jlimit(0.05, 400.0, 0.75 * std::max(1, std::min(getWidth(), getHeight())) / span);
         repaint();
+    }
+    // A new sketch is framed on its (empty) content, so references chosen afterwards can lie outside the view. When none of them is in view,
+    // frame the content again with them included, exactly as reopening the sketch does; a view that already shows some is left alone.
+    bool referencesInView() const
+    {
+        ensureReferences(); const auto b = referenceScene.referenceBounds();
+        if (b.isEmpty() || getWidth() <= 0 || scale <= 0.0) return false;
+        const double halfW = getWidth() / scale * 0.5, halfH = getHeight() / scale * 0.5;
+        return juce::Rectangle<double>(centre.x - halfW, centre.y - halfH, 2.0 * halfW, 2.0 * halfH).intersects(b.expanded(0.01));   // a single line has no area
+    }
+    juce::String viewDescription() const
+    {
+        ensureReferences(); const auto b = referenceScene.referenceBounds();
+        return "canvas " + juce::String(getWidth()) + "x" + juce::String(getHeight()) + ", centre " + juce::String(centre.x, 1) + "," + juce::String(centre.y, 1) + ", scale " + juce::String(scale, 3) + ", reference bounds " + b.toString();
+    }
+    void revealReferences()
+    {
+        ensureReferences(); if (referenceScene.referenceBounds().isEmpty() || getWidth() <= 0) return;
+        if (!referencesInView()) fitToContent();
     }
     void resized() override { if (needsFit && getWidth() > 0) fitToContent(); }
 
@@ -473,6 +529,7 @@ public:
         if (sketch != nullptr)
         {
             // While a vertex or handle is dragged the canvas shows the moved geometry; the document changes once, on release.
+            refreshConstraintCache();
             auto entities = pointDragActive ? draggedEntities(*sketch) : sketch->entities;
             if(primitiveActive){if(primitiveGroup.isEmpty()){for(auto& entity:entities)if(entity.id==primitiveEntity.id)entity=primitivePreview;}else djehuti::cad::sketch_edit::resizeRectangle(entities,primitiveGroup,primitivePoint,primitiveHandle);}
             if(pointDragActive){auto preview=*sketch;std::erase_if(entities,[](const auto& e){return e.mirrorOwner.isNotEmpty();});preview.entities=entities;for(const auto& m:preview.mirrors){juce::String error;const auto copies=djehuti::cad::reflectedSketchEntities(preview,m,error);preview.entities.insert(preview.entities.end(),copies.begin(),copies.end());}entities=preview.entities;}
@@ -480,9 +537,9 @@ public:
 
             for (const auto& entity : entities)
             {
-                g.setColour(owner.sketchSelection.contains(entity.id) ? selectedColour : entity.id == secondEntity ? juce::Colour(0xffc39bff) : juce::Colour(0xff78dcca));
+                g.setColour(owner.sketchSelection.contains(entity.id) ? selectedColour : entity.id == secondEntity ? juce::Colour(0xffc39bff) : tint(entity.id, juce::Colour(0xff78dcca)));
                 const auto thickness = owner.sketchSelection.contains(entity.id) || entity.id == secondEntity ? 3.0f : 2.0f;
-                if(entity.type=="ellipse") {juce::Path path;const auto points=djehuti::cad::sketch_edit::outline(entity);path.startNewSubPath(toPoint(points[0].x,points[0].y));for(size_t i=1;i<points.size();++i)path.lineTo(toPoint(points[i].x,points[i].y));g.strokePath(path,juce::PathStrokeType(thickness));}
+                if(entity.type=="ellipse"||entity.type=="arc"||entity.type=="spline"||entity.type=="point") {juce::Path path;const auto points=djehuti::cad::sketch_edit::outline(entity);path.startNewSubPath(toPoint(points[0].x,points[0].y));for(size_t i=1;i<points.size();++i)path.lineTo(toPoint(points[i].x,points[i].y));if(entity.construction){juce::Path dashed;const float dash[]{5,5};juce::PathStrokeType(thickness).createDashedStroke(dashed,path,dash,2);g.fillPath(dashed);}else g.strokePath(path,juce::PathStrokeType(thickness));if(entity.type=="point"){const auto c=toPoint(entity.x1,entity.y1);g.drawEllipse(c.x-4,c.y-4,8,8,1.5f);}}
                 else if (entity.type == "circle") { const auto c = toPoint(entity.x1, entity.y1); const auto r = (float) (entity.radius * scale); g.drawEllipse(c.x - r, c.y - r, r * 2.0f, r * 2.0f, thickness); }
                 else if (entity.type == "bezier") g.strokePath(curvePath(entity), juce::PathStrokeType(thickness));
                 else { const auto a = toPoint(entity.x1, entity.y1), b = toPoint(entity.x2, entity.y2);if(entity.construction){const float dash[]{5,5};g.drawDashedLine(juce::Line<float>(a,b),dash,2,thickness);}else g.drawLine(a.x, a.y, b.x, b.y, thickness); }
@@ -502,12 +559,13 @@ public:
             for(const auto& entity:entities)if(owner.sketchSelection.contains(entity.id))
             {g.setColour(selectedColour);if(entity.type=="circle"||entity.type=="ellipse")for(int i=0;i<4;++i){const auto p=djehuti::cad::sketch_edit::ellipsePoint(entity,i*juce::MathConstants<double>::halfPi);const auto pixel=toPoint(p.x,p.y);g.fillRect(pixel.x-4,pixel.y-4,8.f,8.f);}else if(entity.groupId.isNotEmpty()){const auto pixel=toPoint((entity.x1+entity.x2)*.5,(entity.y1+entity.y2)*.5);g.fillRect(pixel.x-3,pixel.y-3,6.f,6.f);}}
             for (const auto& entity : entities)
-                if (entity.id == selectedEntity && entity.type != "circle" && entity.type != "ellipse")
+                if (entity.id == selectedEntity && entity.type != "circle" && entity.type != "ellipse" && entity.type != "point")
                     for (const auto& [px, py, ref] : { std::tuple<double, double, juce::String> { entity.x1, entity.y1, entity.id + ":p1" }, { entity.x2, entity.y2, entity.id + ":p2" } })
                     {
                         const auto p = toPoint(px, py);
-                        g.setColour(ref == selectedPoint ? juce::Colour(0xffff9f43) : selectedColour);
-                        const auto r = ref == selectedPoint ? 5.0f : 3.0f;
+                        const bool picked = ref == selectedPoint || owner.sketchVertexRefs.contains(ref);
+                        g.setColour(picked ? juce::Colour(0xffff9f43) : selectedColour);
+                        const auto r = picked ? 5.0f : 3.0f;
                         g.fillEllipse(p.x - r, p.y - r, r * 2.0f, r * 2.0f);
                     }
             if (hoverRef.isNotEmpty() && !hoverRef.endsWith(":c1") && !hoverRef.endsWith(":c2") && !gestureActive)
@@ -517,7 +575,31 @@ public:
             }
         }
 
+        if (sketch != nullptr) { paintConstraints(g, pointDragActive ? draggedEntities(*sketch) : sketch->entities); paintDimensions(g, pointDragActive ? draggedEntities(*sketch) : sketch->entities); }
         paintEditing(g);
+        if (!pending.empty() && (mode == "arc" || mode == "spline"))
+        {
+            g.setColour(juce::Colour(0xffffdf7e)); juce::Path path; path.startNewSubPath(toPoint(pending[0].x, pending[0].y));
+            if (mode == "arc" && pending.size() == 2)
+            {
+                djehuti::cad::CadSketchEntity preview; double cx = 0, cy = 0;
+                if (djehuti::cad::sketchgeom::circleThrough(pending[0].x, pending[0].y, current.x, current.y, pending[1].x, pending[1].y, cx, cy))
+                {
+                    const double a0 = std::atan2(pending[0].y - cy, pending[0].x - cx), am = std::atan2(current.y - cy, current.x - cx), a1 = std::atan2(pending[1].y - cy, pending[1].x - cx), r = std::hypot(pending[0].x - cx, pending[0].y - cy);
+                    const auto norm = [](double v) { while (v < 0) v += 2 * juce::MathConstants<double>::pi; while (v >= 2 * juce::MathConstants<double>::pi) v -= 2 * juce::MathConstants<double>::pi; return v; };
+                    const bool forward = norm(am - a0) < norm(a1 - a0); const double sweep = forward ? norm(a1 - a0) : -(2 * juce::MathConstants<double>::pi - norm(a1 - a0));
+                    for (int k = 0; k <= 48; ++k) path.lineTo(toPoint(cx + r * std::cos(a0 + sweep * k / 48.0), cy + r * std::sin(a0 + sweep * k / 48.0)));
+                }
+                else path.lineTo(toPoint(pending[1].x, pending[1].y));
+            }
+            else
+            {
+                for (size_t i = 1; i < pending.size(); ++i) path.lineTo(toPoint(pending[i].x, pending[i].y));
+                if (hasCursor) path.lineTo(toPoint(current.x, current.y));
+            }
+            g.strokePath(path, juce::PathStrokeType(1.5f));
+            for (const auto& q : pending) { const auto s = toPoint(q.x, q.y); g.fillEllipse(s.x - 3, s.y - 3, 6, 6); }
+        }
         if (gestureActive && !mode.endsWith("_select") && mode != "select")
         {
             const auto a = toPoint(start.x, start.y), b = toPoint(current.x, current.y);
@@ -526,6 +608,17 @@ public:
             if (mode == "rectangle") { g.drawRect(juce::Rectangle<float>(a, b), 1.5f); readout = juce::String(std::abs(current.x - start.x), 2) + " x " + juce::String(std::abs(current.y - start.y), 2) + " mm"; }
             else if(mode=="ellipse"){g.drawEllipse(a.x-std::abs(b.x-a.x),a.y-std::abs(b.y-a.y),2*std::abs(b.x-a.x),2*std::abs(b.y-a.y),1.5f);}
             else if (mode == "circle") { const auto r = (float) (std::hypot(current.x - start.x, current.y - start.y) * scale); g.drawEllipse(a.x - r, a.y - r, r * 2.0f, r * 2.0f, 1.5f); g.drawLine(a.x, a.y, b.x, b.y, 1.0f); readout = "R " + juce::String(std::hypot(current.x - start.x, current.y - start.y), 2) + " mm"; }
+            else if (mode == "polygon")
+            {
+                const double radius = std::hypot(current.x - start.x, current.y - start.y), turn = std::atan2(current.y - start.y, current.x - start.x); juce::Path path;
+                for (int k = 0; k <= owner.polygonSides; ++k) { const auto q = toPoint(start.x + radius * std::cos(turn + 2.0 * juce::MathConstants<double>::pi * k / owner.polygonSides), start.y + radius * std::sin(turn + 2.0 * juce::MathConstants<double>::pi * k / owner.polygonSides)); if (k == 0) path.startNewSubPath(q); else path.lineTo(q); }
+                g.strokePath(path, juce::PathStrokeType(1.5f)); readout = juce::String(owner.polygonSides) + " sides, R " + juce::String(radius, 2) + " mm";
+            }
+            else if (mode == "slot")
+            {
+                const auto half = (float) (owner.slotWidth * 0.5 * scale); g.drawLine(a.x, a.y, b.x, b.y, 1.0f); g.drawEllipse(a.x - half, a.y - half, half * 2, half * 2, 1.5f); g.drawEllipse(b.x - half, b.y - half, half * 2, half * 2, 1.5f);
+                readout = "Slot " + juce::String(std::hypot(current.x - start.x, current.y - start.y), 2) + " x " + juce::String(owner.slotWidth, 2) + " mm";
+            }
             else if (mode == "curve") { g.strokePath(curvePath(defaultCurve(start, current)), juce::PathStrokeType(1.5f)); readout = "Curve, chord " + juce::String(std::hypot(current.x - start.x, current.y - start.y), 2) + " mm"; }
             else { g.drawLine(a.x, a.y, b.x, b.y, 1.5f); readout = "L " + juce::String(std::hypot(current.x - start.x, current.y - start.y), 2) + " mm | " + juce::String(std::atan2(current.y-start.y,current.x-start.x)*180/juce::MathConstants<double>::pi,2) + " deg"; }
             if(sketch&&sketch->symmetryMode!="off")
@@ -594,6 +687,7 @@ public:
         if(owner.pickingSymmetryCentre){const auto p=nearestSnap(fromPoint(e.position)).point;auto* v=new juce::DynamicObject();v->setProperty("operation","configure");v->setProperty("x",p.x);v->setProperty("y",p.y);owner.pickingSymmetryCentre=false;owner.symmetryOperation(v);referenceClicked=true;return;}
         if(mode=="cursor"){const auto snap=nearestSnap(fromPoint(e.position));referenceClicked=true;owner.placeCursorFromSketch(snap.point.x,snap.point.y,snap.target);return;}
         const auto point=fromPoint(e.position);
+        if(mode=="point"||mode=="arc"||mode=="spline"){clickTool(e);return;}
         if(mode=="paste"){if(clipboard.isVoid()){owner.showError("Copy a sketch selection first.");return;}auto parameters=values({{"x",point.x-clipboardAnchor.x},{"y",point.y-clipboardAnchor.y}});parameters.getDynamicObject()->setProperty("clipboard",clipboard);edit("paste",parameters);return;}
         if(mode=="split"){const auto hit=entityAt(point);if(hit.isNotEmpty())edit("split",values({{"x",point.x},{"y",point.y}}),{hit});return;}
         if(mode=="rotate"||mode=="mirror")
@@ -603,8 +697,20 @@ public:
         if(mode=="select"&&!e.mods.isShiftDown()&&beginPrimitiveResize(e.position)){primitivePoint=point;primitivePreview=primitiveEntity;primitivePress=e.position;primitiveMoved=false;return;}
         if (mode == "select")
         {
+            const auto glyph = constraintAtPixel(e.position);
+            if (glyph.isNotEmpty())
+            {
+                referenceClicked = true;
+                if (isDimensionChip(glyph))   // a dimension label can be dragged to reposition the annotation
+                {
+                    const auto d = dimensionById(glyph);
+                    dimensionDrag = DimensionDrag { true, false, glyph, e.position, (double) d["labelU"], (double) d["labelV"], (double) d["labelU"], (double) d["labelV"] };
+                }
+                owner.selectSketchConstraint(glyph); return;
+            }
             // Pressing on a hovered vertex or handle starts a point drag; it commits on release (one undo step).
             updateHover(e.position);
+            if (hoverRef.isNotEmpty() && e.mods.isShiftDown() && (hoverRef.endsWith(":p1") || hoverRef.endsWith(":p2"))) { referenceClicked = true; owner.addSketchVertexToSelection(hoverRef); return; }
             if(owner.referenceSelection&&hoverRef.isEmpty()&&entityAt(fromPoint(e.position)).isEmpty())
             {ensureReferences();const auto p=fromPoint(e.position);const auto hit=referenceScene.referenceAt({p.x,p.y},8/scale);if(hit.isNotEmpty()){owner.selectedReference=hit;referenceClicked=true;owner.setMessage("Reference selected (read-only): "+hit,0);repaint();return;}}
             if (hoverRef.isNotEmpty() && !e.mods.isShiftDown()) { pointDragActive = true; dragMoved = false; dragRef = hoverRef; dragPress = e.position; dragTo = hoverPoint; }
@@ -631,6 +737,13 @@ public:
     void mouseDrag(const juce::MouseEvent& e) override
     {
         updateCursor(e.position);
+        if (dimensionDrag.active)
+        {
+            const auto delta = e.position - dimensionDrag.press;
+            if (delta.getDistanceFromOrigin() >= 3.0f) dimensionDrag.moved = true;
+            if (dimensionDrag.moved) { dimensionDrag.u = dimensionDrag.startU + delta.x / scale; dimensionDrag.v = dimensionDrag.startV - delta.y / scale; }
+            repaint(); return;
+        }
         if (panning) { panMoved=panMoved||e.position.getDistanceFrom(panPress)>=3; const auto d = e.position - panStart; panStart = e.position; centre.x -= d.x / scale; centre.y += d.y / scale; repaint(); return; }
         if(primitiveActive){primitiveMoved=primitiveMoved||e.position.getDistanceFrom(primitivePress)>=3;updatePrimitive(fromPoint(e.position));repaint();return;}
         if((mode=="rotate"||mode=="mirror")&&transformAnchor){transformDragged=transformDragged||e.position.getDistanceFrom(dragPress)>=3;repaint();return;}
@@ -654,6 +767,12 @@ public:
     }
     void mouseUp(const juce::MouseEvent& e) override
     {
+        if (dimensionDrag.active)
+        {
+            const auto drag = dimensionDrag; dimensionDrag = DimensionDrag {}; referenceClicked = false;
+            if (drag.moved) owner.setDimensionLabelFromCanvas(drag.id, drag.u, drag.v);
+            repaint(); return;
+        }
         if(primitiveActive){primitiveActive=false;if(!primitiveMoved)return;if(primitiveGroup.isEmpty())edit("resize_ellipse",values({{"rx",primitivePreview.radius},{"ry",primitivePreview.type=="ellipse"?primitivePreview.radiusY:primitivePreview.radius}}),{primitiveEntity.id});else edit("resize_rectangle",values({{"x",primitivePoint.x},{"y",primitivePoint.y},{"handle",(double)primitiveHandle}}),{primitiveEntity.id});return;}
         if(gestureActive&&mode.endsWith("_select")){current=fromPoint(e.position);gestureActive=false;finishAreaSelection(e.mods.isShiftDown()||e.mods.isCtrlDown());repaint();return;}
         if((mode=="rotate"||mode=="mirror")&&transformAnchor&&transformDragged)
@@ -694,6 +813,16 @@ public:
         else if(mode=="ellipse"){ok=edit("ellipse",values({{"x",start.x},{"y",start.y},{"rx",std::abs(end.x-start.x)},{"ry",std::abs(end.y-start.y)}}));if(ok){repaint();return true;}error="Ellipse could not be created.";}
         else if (mode == "circle") ok = owner.service->addSketchCircle(sketchId, start.x, start.y, std::hypot(end.x - start.x, end.y - start.y), entityId, error);
         else if (mode == "line") ok = owner.service->addSketchLine(sketchId, start.x, start.y, end.x, end.y, entityId, error);
+        else if (mode == "polygon")
+        {
+            if (owner.form != nullptr && owner.form->control("polygonSides") != nullptr) owner.polygonSides = (int) std::lround(owner.form->number("polygonSides"));
+            ok = owner.service->addSketchPolygon(sketchId, start.x, start.y, owner.polygonSides, std::hypot(end.x - start.x, end.y - start.y), std::atan2(end.y - start.y, end.x - start.x) * 180.0 / juce::MathConstants<double>::pi, entityId, error);
+        }
+        else if (mode == "slot")
+        {
+            if (owner.form != nullptr && owner.form->control("slotWidth") != nullptr) owner.slotWidth = owner.form->number("slotWidth");
+            ok = owner.service->addSketchSlot(sketchId, start.x, start.y, end.x, end.y, owner.slotWidth, entityId, error);
+        }
         else if (mode == "curve")
         {
             const auto c = defaultCurve(start, { end.x, end.y });
@@ -712,6 +841,12 @@ public:
         { const auto n = args.getProperty(key, {}); if (!(n.isInt() || n.isInt64() || n.isDouble()) || !std::isfinite((double)n)) { error = "Sketch x/y must be finite millimetre coordinates."; return false; } }
         const auto x = (double)args["x"], y = (double)args["y"];
         const auto snap = snapsEnds() ? nearestSnap({x,y}) : Snap{{x,y},{}};
+        if (mode == "point" || mode == "arc" || mode == "spline")   // click-click tools: phase "click" adds a point, "finish" ends a spline
+        {
+            if (phase == "finish") { finishSpline(); return true; }
+            if (phase != "click") { error = "Point, Arc and Spline take phase click (and finish for a spline)."; return false; }
+            clickAt(snap.point, snap.target, 1); return true;
+        }
         if (phase == "begin") { if (gestureActive) { error = "Finish or cancel the active gesture first."; return false; } start = current = snap.point; startConnection = snap.target; gestureActive = true; }
         else if (phase == "update" || phase == "commit")
         {
@@ -735,6 +870,7 @@ public:
     void mouseMove(const juce::MouseEvent& e) override
     {
         updateHover(e.position);updateCursor(e.position);
+        if((mode=="arc"||mode=="spline")&&!pending.empty()){current=nearestSnap(fromPoint(e.position)).point;repaint();}
         if(mode=="line" && !owner.lineClickAndDrag && gestureActive && !panning) updateLinePreview(e);
     }
     void mouseExit(const juce::MouseEvent&) override { hasCursor = false; hoverRef.clear(); repaint(); }
@@ -766,7 +902,7 @@ private:
     juce::Point<float> toPoint(double x, double y) const { return { (float) (getWidth() * 0.5 + (x - centre.x) * scale), (float) (getHeight() * 0.5 - (y - centre.y) * scale) }; }
     Point fromPoint(juce::Point<float> p) const { return { centre.x + (p.x - getWidth() * 0.5) / scale, centre.y + (getHeight() * 0.5 - p.y) / scale }; }
     void updateCursor(juce::Point<float> p) { cursor = fromPoint(p); hasCursor = true; const bool isHandleDrag = pointDragActive && (dragRef.endsWith(":c1") || dragRef.endsWith(":c2")); if(snapsEnds()||(pointDragActive && !isHandleDrag)||owner.pickingSymmetryCentre){const auto hit=nearestSnap(cursor);snapTarget=hit.target;snapPoint=hit.point;} else {snapTarget.clear(); snapPoint=cursor;} repaint(); }
-    bool snapsEnds() const { return mode=="line"||mode=="curve"||mode=="rectangle"||mode=="circle"||mode=="cursor"; }
+    bool snapsEnds() const { return mode=="line"||mode=="curve"||mode=="rectangle"||mode=="circle"||mode=="cursor"||mode=="arc"||mode=="spline"||mode=="polygon"||mode=="slot"||mode=="point"; }
     static double bezierAt(double t, double p0, double p1, double p2, double p3) { const auto s = 1.0 - t; return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3; }
     juce::Path curvePath(const djehuti::cad::CadSketchEntity& c) const
     {
@@ -799,7 +935,7 @@ private:
         if (const auto* sketch = owner.service->document().findSketch(sketchId))
             for (const auto& entity : sketch->entities)
             {
-                const auto d = entity.type == "ellipse" ? distanceToEllipse(p,entity) : entity.type == "circle" ? std::abs(std::hypot(p.x - entity.x1, p.y - entity.y1) - entity.radius)
+                const auto d = entity.type == "ellipse" || entity.type == "arc" || entity.type == "spline" || entity.type == "point" ? distanceToEllipse(p,entity) : entity.type == "circle" ? std::abs(std::hypot(p.x - entity.x1, p.y - entity.y1) - entity.radius)
                              : entity.type == "bezier" ? distanceToCurve(p.x, p.y, entity) : distanceToSegment(p.x, p.y, entity.x1, entity.y1, entity.x2, entity.y2);
                 if (d < best) { best = d; hit = entity.id; }
             }
@@ -891,6 +1027,7 @@ private:
     Point start, current, snapPoint, centre, cursor, hoverPoint, dragTo;
     juce::Point<float> panStart, dragPress;
     double scale = 4.0;
+    std::vector<Point> pending; juce::StringArray pendingTargets;   // Arc and Spline picks in progress
     bool gestureActive = false, panning = false, needsFit = true, hasCursor = false, pointDragActive = false, dragMoved = false;
 };
 
@@ -915,13 +1052,13 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         using E = WorkspaceMenu::Entry; using S = WorkspaceMenu::Section;
         const bool sketching = editingSketchId.isNotEmpty();
         return std::vector<S> {
-            { "Edit", { E{1,"Undo"}, E{2,"Redo"}, E{36,"Materials and Sheet Stock...",!sketching} } },
-            { "Create", { E{3,"Sketch...",!sketching}, E{4,"Box...",!sketching}, E{5,"Cylinder...",!sketching}, E{68,"Gear...",!sketching}, E{69,"Gear Pair...",!sketching}, E{83,"DIN Rail...",!sketching}, E{84,"DIN Module Bottom...",!sketching}, E{85,"T-Slot Rail...",!sketching}, E{78,"Insert Component...",!sketching}, E{79,"Construction Reference...",true}, E{80,"Working Cursor...",true}, E{81,"Place Cursor by Clicking",true} } },
+            { "Edit", { E{1,"Undo"}, E{2,"Redo"}, E{36,"Materials and Sheet Stock...",!sketching}, E{120,"Manufacturing Layout...",!sketching} } },
+            { "Create", { E{3,"Sketch...",!sketching}, E{4,"Box...",!sketching}, E{5,"Cylinder...",!sketching}, E{68,"Gear...",!sketching}, E{69,"Gear Pair...",!sketching}, E{83,"DIN Rail...",!sketching}, E{84,"DIN Module Bottom...",!sketching}, E{85,"T-Slot Rail...",!sketching}, E{175,"Text...",!sketching}, E{78,"Insert Component...",!sketching}, E{79,"Construction Reference...",true}, E{80,"Working Cursor...",true}, E{81,"Place Cursor by Clicking",true} } },
             { "Modify", { E{77,"Move / Rotate (T)",!sketching,transformTool}, E{82,"Transform with References...",!sketching}, E{6,"Extrude...",!sketching}, E{37,"Revolve...",!sketching}, E{38,"Virtual Lathe...",!sketching}, E{7,"Cut sketch...",!sketching}, E{34,"Fillet...",!sketching}, E{39,"Chamfer...",!sketching}, E{40,"Drill Press / Hole...",!sketching}, E{41,"Mirror...",!sketching}, E{42,"Linear Pattern...",!sketching}, E{43,"Circular Pattern...",!sketching}, E{44,"Sweep...",!sketching}, E{45,"Loft...",!sketching}, E{46,"Virtual Router / Mill...",!sketching}, E{47,"Create Surface...",!sketching}, E{48,"Trim Surface...",!sketching}, E{49,"Extend Surface...",!sketching}, E{50,"Sew Surfaces...",!sketching}, E{51,"Create Solid from Shell...",!sketching}, E{52,"Thicken Surface...",!sketching}, E{8,"Subtract...",!sketching}, E{9,"Union...",!sketching}, E{10,"Intersect...",!sketching} } },
             { "Surfaces", { E{86,"Planar Surface...",!sketching},E{87,"Extruded Surface...",!sketching},E{88,"Revolved Surface...",!sketching},E{89,"Ruled Surface...",!sketching},E{90,"Trim Surface...",!sketching},E{91,"Extend Surface...",!sketching},E{92,"Split Surface...",!sketching},E{93,"Sew Surfaces...",!sketching},E{94,"Create Solid from Shell...",!sketching},E{95,"Thicken Surface...",!sketching},E{96,"Offset Surface...",!sketching},E{97,"Hollow Solid...",!sketching} } },
             { "Sketch", { E{11,"Select",sketching}, E{12,"Line",sketching}, E{13,"Rectangle",sketching}, E{14,"Circle",sketching}, E{35,"Curve",sketching}, E{15,"Constrain...",sketching}, E{16,"Fit sketch",sketching}, E{17,"Finish sketch",sketching}, E{53,"Delete selected entities",sketching&&sketchEntityId.isNotEmpty()} } },
             { "Assembly", { E{18,"Instance...",!sketching}, E{19,"Joint...",!sketching}, E{20,"Coupling...",!sketching}, E{21,"Motion link..."}, E{22,"Inverse kinematics...",!sketching}, E{26,"Check interference",!sketching}, E{27,"Clear interference",interferenceActive} } },
-            { "View", { E{23,"Fit all"}, E{24,"Reset camera"}, E{25,"3D Views"}, E{63,"Focus Selected (Shift+F)",!sketching}, E{64,"Fly Mode (Ctrl+Shift+F)",!sketching,modelView.isFlyMode()}, E{65,"Set Orbit Point...",!sketching}, E{70,"Front view",!sketching}, E{71,"Back view",!sketching}, E{72,"Left view",!sketching}, E{73,"Right view",!sketching}, E{74,"Top view",!sketching}, E{75,"Bottom view",!sketching}, E{76,"Isometric view",!sketching}, E{66,"Show All Sketches"}, E{67,"Hide All Sketches"}, E{61,"Selection toolbox",true,sketching?selectionPalette->isVisible():modelSelectionPalette->isVisible()}, E{62,"Dock Selection toolbox",true,sketching?selectionPalette->isDocked():modelSelectionPalette->isDocked()}, E{54,"Sketch toolbox",true,sketchPalette->wanted()}, E{55,"Dock sketch toolbox",sketching,sketchPalette->isDocked()}, E{56,"Modify toolbar",true,modifyPalette->visiblePreference()}, E{57,"Dock Modify toolbar",!sketching,modifyPalette->isDocked()}, E{58,"Snap toolbar",true,snapPalette->visiblePreference()}, E{59,"Dock Snap toolbar",true,snapPalette->isDocked()}, E{60,"Reference geometry...",sketching}, E{30,"Floor grid",true,modelView.guideEnabled("floor")}, E{31,"World planes",true,modelView.guideEnabled("world")}, E{32,"Selected local planes",true,modelView.guideEnabled("local")}, E{33,"Joint frames and limits",true,modelView.guideEnabled("joints")} } }
+            { "View", { E{23,"Fit all"}, E{24,"Reset camera"}, E{25,"3D Views"}, E{180,"Exploded View..."}, E{181,"Presentation Mode (Esc exits)",!sketching,presentationMode}, E{63,"Focus Selected (Shift+F)",!sketching}, E{64,"Fly Mode (Ctrl+Shift+F)",!sketching,modelView.isFlyMode()}, E{65,"Set Orbit Point...",!sketching}, E{70,"Front view",!sketching}, E{71,"Back view",!sketching}, E{72,"Left view",!sketching}, E{73,"Right view",!sketching}, E{74,"Top view",!sketching}, E{75,"Bottom view",!sketching}, E{76,"Isometric view",!sketching}, E{66,"Show All Sketches"}, E{67,"Hide All Sketches"}, E{176,"Hide Selected (H)",!sketching}, E{177,"Show Selected",!sketching}, E{178,"Isolate Selected (hide the rest)",!sketching}, E{179,"Show All Objects",!sketching}, E{61,"Selection toolbox",true,sketching?selectionPalette->isVisible():modelSelectionPalette->isVisible()}, E{62,"Dock Selection toolbox",true,sketching?selectionPalette->isDocked():modelSelectionPalette->isDocked()}, E{54,"Sketch toolbox",true,sketchPalette->wanted()}, E{55,"Dock sketch toolbox",sketching,sketchPalette->isDocked()}, E{56,"Modify toolbar",true,modifyPalette->visiblePreference()}, E{57,"Dock Modify toolbar",!sketching,modifyPalette->isDocked()}, E{58,"Snap toolbar",true,snapPalette->visiblePreference()}, E{59,"Dock Snap toolbar",true,snapPalette->isDocked()}, E{60,"Reference geometry...",sketching}, E{30,"Floor grid",true,modelView.guideEnabled("floor")}, E{31,"World planes",true,modelView.guideEnabled("world")}, E{32,"Selected local planes",true,modelView.guideEnabled("local")}, E{33,"Joint frames and limits",true,modelView.guideEnabled("joints")} } }
         };
     };
     workspaceMenu.invoke = [this](int id)
@@ -932,14 +1069,18 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         else if(id>=86&&id<=89)executeUiCommand(juce::StringArray{"surfacePlanar","surfaceExtrude","surfaceRevolve","surfaceRuled"}[id-86]);
         else if(id>=90&&id<=94)executeUiCommand(juce::StringArray{"surface_trim","surface_extend","surface_split","surface_sew","surface_solidify"}[id-90]);
         else if(id>=95&&id<=97)executeUiCommand(juce::StringArray{"surface_thicken","surface_offset","surface_hollow"}[id-95]);
+        else if(id>=176&&id<=179)executeUiCommand(juce::StringArray{"hideSelected","showSelected","isolateSelected","showAllObjects"}[id-176]);
         else if(id>=63&&id<=67)executeUiCommand(juce::StringArray{"focusSelected","flyMode","orbitPoint","showAllSketches","hideAllSketches"}[id-63]);
         else if(id==61||id==62)executeUiCommand(id==61?"selectionToolbox":"dockSelectionToolbox");
         else if(id>=53&&id<=55)executeUiCommand(juce::StringArray{"deleteSketchEntities","sketchToolbox","dockSketchToolbox"}[id-53]);
+        else if (id == 180) showCadExplodeDialog(service, motionRuntime);
+        else if (id == 181) { juce::String ignored; setPresentation(!presentationMode, false, ignored); modelView.grabKeyboardFocus(); }
         else if (id == 26) executeUiCommand("interference");
         else if (id == 27) executeUiCommand("clearInterference");
         else if (id == 68 || id == 69) executeUiCommand(id == 68 ? "gear" : "gearPair");
         else if (id == 83 || id == 84) executeUiCommand(id == 83 ? "din_rail" : "din_bottom");
         else if (id == 85) executeUiCommand("tslot_rail");
+        else if (id == 175) executeUiCommand("text");
         else if (id >= 70 && id <= 76) executeUiCommand(juce::StringArray{"viewFront","viewBack","viewLeft","viewRight","viewTop","viewBottom","viewIsometric"}[id-70]);
         else if (id == 77) executeUiCommand("transform");
         else if (id == 78) executeUiCommand("insertComponent");
@@ -953,6 +1094,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
         else if (id == 34) executeUiCommand("fillet");
         else if (id == 35) executeUiCommand("curve");
         else if (id == 36) executeUiCommand("materials");
+        else if (id == 120) executeUiCommand("layout");
         else if (id >= 30 && id <= 33) modelView.toggleGuide(juce::StringArray{"floor","world","local","joints"}[id-30]);
     };
     addAndMakeVisible(modeLabel); addAndMakeVisible(statusLabel); addAndMakeVisible(unitsLabel);
@@ -1035,7 +1177,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
     using Toolbar=CadFloatingToolbar;
     modifyPalette=std::make_unique<Toolbar>("Modify toolbar",std::vector<Toolbar::Tool>{
         {"transform","Select a body or component, then move or rotate it with arrows or rings (T)"},{"extrude","Select a closed sketch; extrude its profile into a solid with a specified distance"},{"revolve","Select a closed sketch; revolve it around a chosen axis and angle"},{"lathe","Virtual Lathe: select or edit a closed turning profile, then revolve it"},{"cut","Select a closed sketch and target body; remove the extruded profile"},{"fillet","Select a solid and one or more edges; round them with a radius"},{"chamfer","Select a solid and one or more edges; bevel them by a distance"},{"hole","Select a planar face on a solid; position and size a blind or through hole"},
-        {"mirror","Select a source body and mirror plane; create a reflected body"},{"linearPattern","Select a source body; repeat it along a specified direction and spacing"},{"circularPattern","Select a source body and rotation axis; repeat it by angle and count"},{"sweep","Select a closed profile and connected path; sweep a solid along the path"},{"loft","Select two or more ordered closed profiles; blend or rule a solid between them"},{"mill","Select a target solid, reference face and path or region; remove material"},
+        {"mirror","Select a source body and mirror plane; create a reflected body"},{"linearPattern","Select a source body; repeat it along a specified direction and spacing"},{"circularPattern","Select a source body and rotation axis; repeat it by angle and count"},{"sweep","Select a closed profile and connected path; sweep a solid along the path"},{"loft","Select two or more ordered closed profiles; blend or rule a solid between them"},{"mill","Select a target solid, reference face and path or region; remove material"},{"text","Text: editable lettering as raised, engraved, extruded or inlaid solid geometry on a planar face or plane"},
         {"surfacePlanar","Planar Surface: fill a closed sketch or wire"},{"surfaceExtrude","Extruded Surface: extrude curves without caps"},{"surfaceRevolve","Revolved Surface: rotate curves about an axis"},{"surfaceRuled","Ruled Surface: connect two compatible curves"},{"surface_trim","Trim a surface with cutting geometry"},{"surface_extend","Extend surface boundaries"},{"surface_split","Split a surface into independently selectable regions"},{"surface_sew","Sew adjoining surface boundaries into an editable shell"},{"surface_solidify","Create a solid body from one closed shell"},{"surface_thicken","Thicken a surface into a solid"},{"surface_offset","Offset a selected surface face"},{"surface_hollow","Hollow a solid with optional removed faces"},
         {"subtract","Select a target body and tool body; remove their overlapping volume from the target"},{"union","Select two overlapping bodies; combine them into one solid"},{"intersect","Select two bodies; retain only their shared solid volume"}},true,juce::Point<int>{12,12});
     snapPalette=std::make_unique<Toolbar>("Snap toolbar",std::vector<Toolbar::Tool>{{"grid","Grid"},{"vertex","Vertex"},{"edge","Nearest edge"},{"midpoint","Midpoint"},{"center","Circle / arc centre"},{"intersection","Intersection"},{"face","Planar face point (Drill Press)"},{"off","Temporarily disable snapping"},{"references","Reference geometry visibility..."}},false,juce::Point<int>{76,100});
@@ -1079,7 +1221,7 @@ CadWorkspacePanel::CadWorkspacePanel(std::shared_ptr<djehuti::cad::CadCommandSer
     modelView.wantsBodyPick = [this] { return isCommandTask() && task != Task::hole && task != Task::fillet && task != Task::chamfer && (selection == nullptr || selection->mode() == djehuti::cad::CadSelection::Mode::body); };
     modelView.faceSnapEnabled=[this]{return faceSnapAvailable()&&snapPreferences->enabled&&snapPreferences->modes[6];};
     modelView.refineFaceSnap=[this](auto& pick){return refineFaceSnap(pick);};
-    modelView.wantsSketchPick=[this]{return task==Task::lathe||(task==Task::modeling&&((modelingKind=="surface"&&phaseOneSurface(modelingSettings))||((modelingKind=="surface_trim"||modelingKind=="surface_split"||modelingKind=="surface_extend")&&(modelingPick=="tool"||modelingPick=="toward"))));};
+    modelView.wantsSketchPick=[this]{return task==Task::lathe||(task==Task::modeling&&((modelingKind=="surface"&&phaseOneSurface(modelingSettings))||(modelingKind=="sweep"&&(modelingPick=="profile"||modelingPick=="path"))||(modelingKind=="loft"&&modelingPick=="sections")||((modelingKind=="surface_trim"||modelingKind=="surface_split"||modelingKind=="surface_extend")&&(modelingPick=="tool"||modelingPick=="toward"))));};
     modelView.onTargetDragged = [this](const juce::String& targetId, const std::array<float, 3>& point, bool finished) { ikTargetDragged(targetId, point, finished); };
 
     side.addAndMakeVisible(taskTitle); side.addAndMakeVisible(taskInstruction); side.addAndMakeVisible(taskViewport); side.addAndMakeVisible(messageLabel);
@@ -1127,8 +1269,48 @@ void CadWorkspacePanel::paint(juce::Graphics& g)
     if (editingSketchId.isNotEmpty()) { g.setColour(accentColour.withAlpha(0.35f)); g.fillRect(0, 30, 4, 28); }
 }
 
+bool CadWorkspacePanel::setPresentation(bool on, bool fullScreen, juce::String& error)
+{
+    if (on && editingSketchId.isNotEmpty()) { error = "Finish the sketch before presentation mode."; return false; }
+    // Toolbars stay hidden because updateToolbar() treats presentation as "unavailable"; their visibility
+    // preferences are untouched, so leaving presentation brings back exactly what was shown before.
+    presentationMode = on;
+    if (on && snapPalette) snapPalette->setVisible(false);
+    updateToolbar();
+    // Full screen makes this workspace's own window (main or floating) borderless and exactly the size of its
+    // display. Unlike kiosk mode it does not depend on focus, so a window capture keeps a fixed frame.
+    if (auto* window = dynamic_cast<juce::DocumentWindow*>(getTopLevelComponent()))
+    {
+        auto& w = presentationWindow;
+        if (on && fullScreen && !presentationFullScreen)
+        {
+            w = { window->isUsingNativeTitleBar(), window->isResizable(), window->getTitleBarHeight(), window->getBounds() };
+            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(window->getScreenBounds());
+            window->setUsingNativeTitleBar(false); window->setTitleBarHeight(0); window->setResizable(false, false);
+            if (display != nullptr) window->setBounds(display->totalArea);
+            presentationFullScreen = true;
+        }
+        if (!on && presentationFullScreen)
+        {
+            window->setUsingNativeTitleBar(w.nativeTitleBar); window->setTitleBarHeight(w.titleBarHeight);
+            window->setResizable(w.resizable, false); window->setBounds(w.bounds);
+            presentationFullScreen = false;
+        }
+    }
+    modelView.onPresentationExit = [this] { juce::String ignored; setPresentation(false, false, ignored); };
+    modelView.setPresentation(on);
+    resized(); repaint();
+    return true;
+}
+
 void CadWorkspacePanel::resized()
 {
+    if (presentationMode)
+    {
+        centre.setBounds(getLocalBounds()); centre.toFront(false);
+        modelView.setBounds(centre.getLocalBounds());
+        return;
+    }
     auto area = getLocalBounds();
     workspaceMenu.setBounds(area.removeFromTop(30));
     auto context = area.removeFromTop(28).reduced(10, 2);
@@ -1256,6 +1438,10 @@ void CadWorkspacePanel::parentHierarchyChanged()
 
 bool CadWorkspacePanel::keyPressed(const juce::KeyPress& key)
 {
+    if(key==juce::KeyPress::escapeKey&&task==Task::modeling&&modelingKind=="sweep"&&(modelingPick=="profile"||modelingPick=="path")&&editingSketchId.isEmpty())
+    {modelingPick={};juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();rebuildTaskPanel(false);showModelingSources();setMessage("Selection cancelled; the existing references are unchanged.",0);return true;}
+    if(key==juce::KeyPress::escapeKey&&task==Task::modeling&&modelingKind=="loft"&&modelingPick=="sections"&&editingSketchId.isEmpty())
+    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;if(loftSessionStart.isObject())for(const auto* k:{"sections","offsets","reverseSections","seamAngles"})modelingSettings.getDynamicObject()->setProperty(k,loftSessionStart[k]);modelingPick={};clearModelingView();rebuildTaskPanel(false);showModelingSources();setMessage("Section selection cancelled; the section list is restored.",0);return true;}
     if(editingSketchId.isEmpty()&&handleModelKey(key))return true;
     if (handleHistoryKey(key)) return true;
     if(editingSketchId.isNotEmpty())return handleSketchKey(key);
@@ -1272,6 +1458,7 @@ void CadWorkspacePanel::timerCallback()
     const auto instance = service->document().documentInstance();
     if(surfacePreviewWanted&&surfacePreviewDue>0&&juce::Time::getMillisecondCounterHiRes()>=surfacePreviewDue){surfacePreviewDue=0;if(task==Task::modeling&&((modelingKind=="surface"&&phaseOneSurface(modelingSettings))||juce::StringArray{"surface_trim","surface_extend","surface_split"}.contains(modelingKind)))previewModeling();}
     const bool documentChanged = revision != shownRevision || instance != shownDocument;
+    if (const auto colours = service->document().manufacturingRevision(); colours != shownAppearanceRevision) { shownAppearanceRevision = colours; updateHighlights(); }   // agent, undo, redo, open
     refreshFromDocument();
     updateManipulator(false);updateConstructionDisplay(false);
     const bool published = modelView.prepareFrame(0.0f, ++frameSerial);
@@ -1445,6 +1632,12 @@ bool CadWorkspacePanel::handleSketchKey(const juce::KeyPress& key)
     if(editingSketchId.isEmpty())return false;
     if(sketchCanvas->editKey(key))return true;
     if(key==juce::KeyPress::escapeKey)return sketchCanvas->escape();
+    if(key==juce::KeyPress::returnKey && sketchCanvas->tool()=="spline" && sketchCanvas->hasActiveGesture())
+    {
+        auto* focus=juce::Component::getCurrentlyFocusedComponent();
+        if(focus&&(dynamic_cast<juce::TextEditor*>(focus)||focus->findParentComponentOfClass<juce::TextEditor>()))return false;
+        sketchCanvas->finishSpline();return true;
+    }
     if(key==juce::KeyPress::returnKey && sketchCanvas->tool()=="line" && sketchCanvas->hasActiveGesture())
     {
         auto* focus=juce::Component::getCurrentlyFocusedComponent();
@@ -1455,6 +1648,7 @@ bool CadWorkspacePanel::handleSketchKey(const juce::KeyPress& key)
     auto* focus=juce::Component::getCurrentlyFocusedComponent();
     if(focus!=nullptr&&(dynamic_cast<juce::TextEditor*>(focus)!=nullptr||focus->findParentComponentOfClass<juce::TextEditor>()!=nullptr))return false;
     if(sketchCanvas->hasActiveGesture()){sketchCanvas->cancelGesture();setMessage("Gesture cancelled; completed geometry is unchanged.",0);return true;}
+    if(sketchConstraintId.isNotEmpty())return deleteSelectedConstraint();
     return sketchEntityId.isNotEmpty()&&deleteSelectedSketchEntities();
 }
 
@@ -1665,7 +1859,7 @@ void CadWorkspacePanel::setMotion(std::shared_ptr<djehuti::cad::CadMotionRuntime
 {
     motionRuntime = std::move(runtime);
     motionLink = link;
-    if (motionRuntime != nullptr) { auto source = motionRuntime; modelView.setPoseSource([source] { return source->pose(); }); motionRuntime->onPoseChanged = [this] { mechanismChanged(); }; motionRuntime->onIkChanged = [this]
+    if (motionRuntime != nullptr) { auto source = motionRuntime; modelView.setPoseSource([source] { return source->displayPose(); }); motionRuntime->onPoseChanged = [this] { mechanismChanged(); }; motionRuntime->onIkChanged = [this]
         {
             if (task != Task::ik) return;
             // A requested solve finished: replace the "Solving" note with its outcome.
@@ -1716,9 +1910,21 @@ void CadWorkspacePanel::selectSketchVertex(const juce::String& pointRef)
 {
     const auto entity = pointRef.upToFirstOccurrenceOf(":", false, false);
     selectSketchEntity(entity, false);
-    sketchVertexRef = pointRef;
+    sketchVertexRef = pointRef; sketchVertexRefs = juce::StringArray(pointRef);
     sketchCanvas->setSelectedPoint(pointRef);
     requestRebuild(false);
+}
+
+// Shift-click on a vertex: add it (and its entity) to the picked geometry, keeping what was already picked.
+void CadWorkspacePanel::addSketchVertexToSelection(const juce::String& pointRef)
+{
+    const auto entity = pointRef.upToFirstOccurrenceOf(":", false, false);
+    const auto keep = sketchVertexRefs;
+    if (!sketchSelection.contains(entity)) selectSketchEntity(entity, true); else sketchConstraintId.clear();
+    sketchVertexRefs = keep; sketchVertexRefs.addIfNotAlreadyThere(pointRef);
+    if (sketchVertexRef.isEmpty()) sketchVertexRef = pointRef;
+    sketchCanvas->repaint();
+    requestRebuild(true);
 }
 
 bool CadWorkspacePanel::moveSketchPoint(const juce::String& pointRef, double u, double v)
@@ -1745,7 +1951,9 @@ bool CadWorkspacePanel::insertSketchVertex(const juce::String& lineId, double u,
 
 void CadWorkspacePanel::selectSketchEntity(const juce::String& id, bool second)
 {
-    sketchVertexRef.clear(); sketchCanvas->setSelectedPoint({});
+    if(!second){sketchVertexRef.clear();sketchVertexRefs.clear();sketchCanvas->setSelectedPoint({});sketchPicks.clear();}
+    if(id.isNotEmpty()){if(second&&sketchPicks.contains(id))sketchPicks.removeString(id);else sketchPicks.addIfNotAlreadyThere(id);}
+    sketchConstraintId.clear();
     if(!second)sketchSelection.clear();
     if(id.isNotEmpty())
     {
@@ -1775,22 +1983,26 @@ void CadWorkspacePanel::startTask(Task next, const juce::String& kind)
     if(next==Task::modeling)
     {
         modelingKind=kind;editingModelingId=selected!=nullptr&&selected->type==kind?selectedId:juce::String();
+        if(kind=="text"&&selected!=nullptr&&selected->type=="text"&&selected->modeling["operation"].toString()=="inlay_body")editingModelingId=selected->modeling["inlayOf"].toString();
         if(kind=="surface_split"&&selected!=nullptr&&selected->type=="surface_split_region")editingModelingId=selected->modeling["parent"].toString();
         const auto* editingFeature=service->document().find(editingModelingId);
         modelingSettings=editingFeature==nullptr?djehuti::cad::modelingDefaults(kind):juce::JSON::parse(juce::JSON::toString(editingFeature->modeling,false,17));modelingRevision=service->document().revision();
         modelingPick=kind=="sweep"||kind=="surface"?"profile":kind=="loft"?"sections":kind=="surface_sew"?"sources":"target";
         if(kind=="gear")modelingPick={};
+        if(kind=="text")modelingPick="reference";
         if(editingModelingId.isEmpty()&&selected!=nullptr&&kind!="gear")
         {
             if(selected->type=="sketch")
             {if(kind=="sweep"||kind=="surface"){modelingSettings.getDynamicObject()->setProperty("profile",selectedId);modelingPick="path";}else if(kind=="loft"){modelingSettings.getDynamicObject()->setProperty("sections",juce::Array<juce::var>{selectedId});}else {modelingSettings.getDynamicObject()->setProperty("region",selectedId);}}
             else if(kind=="mill"&&isSolid(selectedId)){modelingSettings.getDynamicObject()->setProperty("target",selectedId);defaultMillFace(selectedId);modelingPick="region";}
+            else if(kind=="text"&&isSolid(selectedId)){modelingSettings.getDynamicObject()->setProperty("target",selectedId);defaultMillFace(selectedId);modelingSettings.getDynamicObject()->setProperty("operation","emboss");}
             else if(djehuti::cad::isSurfaceType(kind)&&selected->type!="sketch")
             {if(kind=="surface_sew")modelingSettings.getDynamicObject()->setProperty("sources",juce::Array<juce::var>{selectedId});else if(kind!="surface")modelingSettings.getDynamicObject()->setProperty("target",selectedId);}
         }
         if(kind=="surface"&&phaseOneSurface(modelingSettings))modelingPick="surfaceSource";
         if(kind=="surface_hollow")modelingPick="target";
-        if(selection!=nullptr)selection->setMode(kind=="surface"&&phaseOneSurface(modelingSettings)?djehuti::cad::CadSelection::Mode::edge:djehuti::cad::CadSelection::Mode::body);
+        if(kind=="loft")captureLoftSessionStart();
+        if(selection!=nullptr)selection->setMode(kind=="surface"&&phaseOneSurface(modelingSettings)?djehuti::cad::CadSelection::Mode::edge:kind=="text"?djehuti::cad::CadSelection::Mode::face:djehuti::cad::CadSelection::Mode::body);
     }
     if(next==Task::gearPair)
     {
@@ -2032,6 +2244,7 @@ juce::var CadWorkspacePanel::readModelingForm(juce::String& error) const
         {juce::Array<juce::var> origin,normal;for(const auto* component:{"X","Y","Z"}){if(!form->numberValid(juce::String("advOrigin")+component)||!form->numberValid(juce::String("advNormal")+component)){error="Reference origin/normal must be numeric.";return {};}origin.add(form->number(juce::String("advOrigin")+component));normal.add(form->number(juce::String("advNormal")+component));}r.getDynamicObject()->setProperty("origin",origin);r.getDynamicObject()->setProperty("vector",normal);}
         p.getDynamicObject()->setProperty("reference",r);
     }
+    if(modelingKind=="text"&&form->control("advTextContent")!=nullptr)readTextForm(p,error);
     if(djehuti::cad::isSurfaceType(modelingKind))readSurfaceForm(p,error);
     if(error.isEmpty())djehuti::cad::validateModeling(modelingKind,p,error);return p;
 }
@@ -2040,11 +2253,14 @@ void CadWorkspacePanel::addModelingFields()
 {
     if(modelingKind=="gear"){addGearFields();return;}
     if(djehuti::cad::din::isDinType(modelingKind)){addDinFields();return;}
+    if(modelingKind=="text"){addTextFields();return;}
     if(djehuti::cad::tslot::isTSlotType(modelingKind)){addTSlotFields();return;}
     const auto p=modelingSettings;const auto beginPick=[this](const juce::String& role,djehuti::cad::CadSelection::Mode mode)
-    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();modelingPick=role;if(selection!=nullptr)selection->setMode(mode);showModelingSources();setMessage(role=="path"?"Choose a path sketch in the tree, or click connected edges in a model view.":"Choose the "+role+" in the tree or model view.",0);};
+    {juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;clearModelingView();modelingPick=role;if(selection!=nullptr)selection->setMode(mode);showModelingSources();const bool sweepRole=modelingKind=="sweep"&&(role=="path"||role=="profile");const bool loftRole=modelingKind=="loft"&&role=="sections";if(loftRole)captureLoftSessionStart();if(sweepRole||loftRole){rebuildTaskPanel(false);showModelingSources();}setMessage(loftRole?juce::String("Selecting LOFT SECTIONS: select sketches in the viewport or model tree - Done to finish, Esc to cancel selection."):sweepRole?(role=="path"?"Selecting the PATH: select a sketch in the viewport or model tree (or click model edges) - Esc to cancel.":"Selecting the PROFILE: select a sketch in the viewport or model tree - Esc to cancel."):role=="path"?"Choose a path sketch in the tree, or click connected edges in a model view.":"Choose the "+role+" in the tree or model view.",0);};
     const auto slot=[&](const char* key,const char* label,const juce::String& id,const char* role)
-    {form->addSlot(key,label,id.isEmpty()?juce::String("Choose ")+label:featureName(id),accentColour,id.isEmpty(),[beginPick,role]{beginPick(role,juce::String(role)=="path"?djehuti::cad::CadSelection::Mode::edge:djehuti::cad::CadSelection::Mode::body);},"Choose the referenced source geometry.");};
+    {const bool picking=modelingKind=="sweep"&&modelingPick==role&&(juce::String(role)=="profile"||juce::String(role)=="path");
+        auto& button=form->addSlot(key,picking&&id.isNotEmpty()?juce::String(label)+" (replacing "+featureName(id)+")":juce::String(label),picking?juce::String(juce::String(role)=="path"?"Select a path sketch or edges":"Select a profile sketch")+" - Esc to cancel":id.isEmpty()?juce::String("Choose ")+label:featureName(id),accentColour,id.isEmpty()||picking,[beginPick,role]{beginPick(role,juce::String(role)=="path"?djehuti::cad::CadSelection::Mode::edge:djehuti::cad::CadSelection::Mode::body);},picking?"Selection mode is active: select a sketch in the viewport or model tree. Esc cancels without changing the reference.":"Choose the referenced source geometry.");
+        if(picking){button.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff1f7fa8));button.setColour(juce::TextButton::textColourOffId,juce::Colours::white);}};
     const bool surface=djehuti::cad::isSurfaceType(modelingKind);const auto geometryKind=modelingKind=="surface"?p["method"].toString():modelingKind;
     if(surface){addSurfaceFields();if(geometryKind!="sweep"&&geometryKind!="loft")return;}
     if(!surface)slot("advTarget","Target body",p["target"].toString(),"target");
@@ -2067,7 +2283,8 @@ void CadWorkspacePanel::addModelingFields()
     }
     if(geometryKind=="loft")
     {
-        form->addSlot("advSections","Ordered sections",juce::String(p["sections"].size())+" selected",accentColour,p["sections"].size()<2,[beginPick]{beginPick("sections",djehuti::cad::CadSelection::Mode::body);},"Click sketches in the desired section order.");
+        {const bool picking=modelingPick=="sections";auto& sections=form->addSlot("advSections",picking?"Selecting loft section sketches":"Ordered sections",juce::String(p["sections"].size())+" selected"+(picking?" - Done to finish, Esc to cancel":""),accentColour,picking||p["sections"].size()<2,[beginPick]{beginPick("sections",djehuti::cad::CadSelection::Mode::body);},picking?"Selection mode is active: select sketches in the viewport or model tree in section order. Done accepts; Esc restores the list from before this session.":"Click sketches in the desired section order.");
+            if(picking){sections.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff1f7fa8));sections.setColour(juce::TextButton::textColourOffId,juce::Colours::white);form->addButton("advSectionsDone","Done",[this]{postUiAction([safe=juce::Component::SafePointer<CadWorkspacePanel>(this)]{if(safe!=nullptr)safe->finishLoftSelection();});},"Accept the current ordered sections and leave selection mode.");}}
         form->addToggle("adv_ruled","Ruled transitions",(bool)p["ruled"],"Use ruled segments; disable for smooth OCCT transitions.");form->addChoice("advAlignment","Correspondence",{"Automatic","Manual"},p["alignment"].toString()=="auto"?0:1,"Manual requires matching edge counts and honors per-section edge/seam choices.");
         for(int i=0;i<p["sections"].size();++i)
         {
@@ -2119,6 +2336,67 @@ void CadWorkspacePanel::addDinFields()
         number("screwAdvanceMm", "Friction screw advance", 0.0, "mm", "0 to 0.9 mm; about 0.7 mm touches the rail flange.");
     }
     form->addNote("dinNote", "The hook, spring clip, release lug and screw block keep fixed positions from the alignment corner, so they never change with these dimensions. Tabs are edited with the cad_din tool.", 3);
+}
+
+// Lettering fields (CadText.h). The same feature definition is edited by the cad_text tool; Preview shows an isolated draft.
+void CadWorkspacePanel::addTextFields()
+{
+    const auto p = modelingSettings;
+    const auto number = [&](const char* key, const char* caption, double value, const char* unit, const char* tip) { form->addNumber(juce::String("adv_") + key, caption, value, unit, tip, 3); };
+    form->addMultiline("advTextContent", "Text", p["text"].toString(), "The lettering. Press Return for a new line. Uppercase, lowercase, digits and punctuation are supported.");
+    form->addChoice("advTextFont", "Font", { "Sans-serif", "Condensed", "Monospaced", "Stencil" }, juce::StringArray { "sans", "condensed", "monospaced", "stencil" }.indexOf(p["font"].toString()), "Stencil keeps the inside of letters such as O, A and B attached to the letter by bridges, so they can be cut out.");
+    number("heightMm", "Text height", (double) p["heightMm"], "mm", "Height of the capital letters.");
+    number("spacingPercent", "Character spacing", (double) p["spacingPercent"], "%", "Extra space between characters, as a percentage of the text height. Negative values tighten.");
+    number("lineSpacingPercent", "Line spacing", (double) p["lineSpacingPercent"], "%", "Distance between baselines of multiple lines, as a percentage of the text height.");
+    form->addChoice("advTextAlign", "Alignment", { "Left", "Center", "Right" }, juce::StringArray { "left", "center", "right" }.indexOf(p["align"].toString()), "Alignment about the text anchor point.");
+    form->addChoice("advTextOperation", "Operation", { "Extruded text (new solid)", "Raised / embossed", "Engraved", "Recessed with inlay solid" }, juce::StringArray { "extrude", "emboss", "engrave", "inlay" }.indexOf(p["operation"].toString()), "Extruded text is a standalone solid. Raised adds to the body; engraved cuts into it. Recessed cuts the body and also makes a separate matching letter solid you can give another material or colour.");
+    number("depthMm", "Height / depth", (double) p["depthMm"], "mm", "Thickness of extruded text, raised height, engraving depth or recess depth.");
+    number("clearanceMm", "Fit clearance", (double) p["clearanceMm"], "mm", "Inlay only: the inlay letters are made this much smaller on every side than the recess.");
+    const auto reference = p["reference"];
+    form->addChoice("advTextPlane", "Placed on", { "XY plane", "XZ plane", "YZ plane", "Planar face" }, juce::StringArray { "XY", "XZ", "YZ", "face" }.indexOf(reference["type"].toString()), "The plane the lettering lies on; it reads correctly viewed from the plane's outward side.");
+    form->addButton("advTextPick", "Pick planar face...", [this]
+    {
+        juce::String ignored; const auto current = readModelingForm(ignored); if (current.isObject()) modelingSettings = current;
+        clearModelingView(); modelingPick = "reference"; if (selection != nullptr) selection->setMode(djehuti::cad::CadSelection::Mode::face); showModelingSources();
+        setMessage("Click a planar face of the model to place the text on.", 0);
+    }, "Choose a persistently named planar face; the text follows it if the model changes.");
+    form->addNote("advTextFace", reference["face"].toString().isNotEmpty() ? "Face: " + featureName(reference["feature"].toString()) + " / " + reference["face"].toString() : juce::String("No face chosen yet."), 2);
+    form->addSlot("advTextTarget", "Body", p["target"].toString().isEmpty() ? juce::String("Choose body") : featureName(p["target"].toString()), accentColour, p["target"].toString().isEmpty(), [this]
+    {
+        juce::String ignored; const auto current = readModelingForm(ignored); if (current.isObject()) modelingSettings = current;
+        clearModelingView(); modelingPick = "target"; if (selection != nullptr) selection->setMode(djehuti::cad::CadSelection::Mode::body); showModelingSources();
+        setMessage("Choose the body to raise, engrave or inlay the lettering on.", 0);
+    }, "The body the lettering is added to or cut from.");
+    number("uMm", "Position across", (double) p["uMm"], "mm", "Anchor offset along the text direction, from the face centre or plane origin.");
+    number("vMm", "Position up", (double) p["vMm"], "mm", "Anchor offset perpendicular to the text direction.");
+    number("rotationDegrees", "Rotation", (double) p["rotationDegrees"], "deg", "Rotation about the plane normal.");
+    form->addToggle("advTextReverse", "Flip to the other side", (bool) reference.getProperty("reverse", false), "Place the text on the opposite side of the plane.");
+    form->addNote("advTextNote", "The text is a real, editable solid feature: change any value later and it regenerates. Inlay creates a second, separate lettering solid.", 3);
+    form->addButton("modelingPreview", "Preview", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->previewModeling(); }); }, "Evaluate and display an isolated draft without live document or Undo changes.");
+    form->addButton("modelingClearPreview", "Clear preview", [this] { clearModelingView(); showModelingSources(); validateTask(); }, "Restore the source geometry for picking.");
+}
+
+void CadWorkspacePanel::readTextForm(juce::var& p, juce::String& error) const
+{
+    juce::ignoreUnused(error);
+    auto* o = p.getDynamicObject();
+    const auto pick = [&](const char* field, const juce::StringArray& values) { return values[juce::jlimit(0, values.size() - 1, form->choice(field))]; };
+    if (auto* editor = dynamic_cast<juce::TextEditor*>(form->control("advTextContent"))) o->setProperty("text", editor->getText());
+    o->setProperty("font", pick("advTextFont", { "sans", "condensed", "monospaced", "stencil" }));
+    o->setProperty("align", pick("advTextAlign", { "left", "center", "right" }));
+    const auto operation = pick("advTextOperation", { "extrude", "emboss", "engrave", "inlay" });
+    o->setProperty("operation", operation);
+    auto reference = juce::var(new juce::DynamicObject());
+    const auto plane = pick("advTextPlane", { "XY", "XZ", "YZ", "face" });
+    reference.getDynamicObject()->setProperty("type", plane);
+    reference.getDynamicObject()->setProperty("reverse", form->toggle("advTextReverse"));
+    reference.getDynamicObject()->setProperty("feature", plane == "face" ? p["reference"]["feature"].toString() : juce::String());
+    reference.getDynamicObject()->setProperty("face", plane == "face" ? p["reference"]["face"].toString() : juce::String());
+    o->setProperty("reference", reference);
+    auto target = p["target"].toString();
+    if (operation == "extrude") target = {};
+    else if (target.isEmpty() && plane == "face") target = p["reference"]["feature"].toString();
+    o->setProperty("target", target);
 }
 
 // Parametric T-slot rail fields: the same feature definition the cad_tslot tool edits.
@@ -2421,6 +2699,16 @@ bool CadWorkspacePanel::pickSurface(const djehuti::cad::CadPick& pick)
     clearModelingView();rebuildTaskPanel(false);showModelingSources();if(surfacePreviewWanted){surfacePreviewDue=juce::Time::getMillisecondCounterHiRes()+250;wakeFrames();}return true;
 }
 
+void CadWorkspacePanel::captureLoftSessionStart()
+{
+    auto* snapshot=new juce::DynamicObject();for(const auto* key:{"sections","offsets","reverseSections","seamAngles"}){auto values=modelingSettings[key];snapshot->setProperty(key,values.isArray()?juce::var(*values.getArray()):juce::var(juce::Array<juce::var>()));}loftSessionStart=juce::var(snapshot);
+}
+
+void CadWorkspacePanel::finishLoftSelection()
+{
+    if(modelingKind!="loft"||modelingPick!="sections")return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;modelingPick={};clearModelingView();rebuildTaskPanel(false);showModelingSources();setMessage(juce::String(modelingSettings["sections"].size())+" loft section"+(modelingSettings["sections"].size()==1?"":"s")+" selected. Press Ordered sections to add more.",0);
+}
+
 void CadWorkspacePanel::editLoftSection(int index,int action)
 {
     juce::String ignored;auto p=readModelingForm(ignored);if(!p.isObject()||index<0||index>=p["sections"].size())return;const int next=index+action;if(action!=0&&(next<0||next>=p["sections"].size()))return;
@@ -2429,7 +2717,7 @@ void CadWorkspacePanel::editLoftSection(int index,int action)
 
 void CadWorkspacePanel::pickModeling(const djehuti::cad::CadPick& pick)
 {
-    if(modelingKind=="gear"||!pick.valid()||pick.featureId==editingModelingId)return;if(djehuti::cad::isSurfaceType(modelingKind)&&pickSurface(pick))return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;auto* o=modelingSettings.getDynamicObject();const auto* sketch=service->document().findSketch(pick.featureId);
+    if(modelingKind=="gear"||!pick.valid()||pick.featureId==editingModelingId)return;if(modelingKind=="sweep"&&modelingPick!="profile"&&modelingPick!="path")return;if(modelingKind=="loft"&&modelingPick!="sections")return;if(djehuti::cad::isSurfaceType(modelingKind)&&pickSurface(pick))return;juce::String ignored;const auto current=readModelingForm(ignored);if(current.isObject())modelingSettings=current;auto* o=modelingSettings.getDynamicObject();const auto* sketch=service->document().findSketch(pick.featureId);
     if(modelingPick=="profile"||modelingPick=="region"||modelingPick=="sections")
     {
         if(sketch==nullptr){showError("Choose a sketch in the feature tree.");return;}
@@ -2447,7 +2735,8 @@ void CadWorkspacePanel::pickModeling(const djehuti::cad::CadPick& pick)
         {auto* args=new juce::DynamicObject();args->setProperty("action","edges");args->setProperty("target",pick.featureId);const auto list=service->chamferCommand(args);if(!(bool)list["ok"]||pick.edge>=list["edges"].size())return;auto path=modelingSettings["path"];if(path["feature"].toString()!=pick.featureId){path=juce::var(new juce::DynamicObject());path.getDynamicObject()->setProperty("feature",pick.featureId);path.getDynamicObject()->setProperty("edges",juce::Array<juce::var>());path.getDynamicObject()->setProperty("reverse",false);}auto edges=path["edges"];const auto token=list["edges"][pick.edge]["reference"];bool present=false;for(const auto& v:*edges.getArray())if(v==token)present=true;if(!present)edges.append(token);path.getDynamicObject()->setProperty("edges",edges);o->setProperty("path",path);}
         else {showError("Choose a path sketch or a model edge.");return;}
     }
-    clearModelingView();rebuildTaskPanel(false);showModelingSources();
+    const bool sweepDone=modelingKind=="sweep"&&sketch!=nullptr&&(modelingPick=="profile"||modelingPick=="path");const auto doneRole=modelingPick;if(sweepDone)modelingPick={}; // A chosen sketch ends selection mode.
+    clearModelingView();rebuildTaskPanel(false);showModelingSources();if(sweepDone)setMessage(juce::String(doneRole=="path"?"Path":"Profile")+" set to "+featureName(pick.featureId)+". Press the "+(doneRole=="path"?"Path":"Profile")+" button to change it.",0);
 }
 
 void CadWorkspacePanel::previewModeling()
@@ -2794,6 +3083,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             title = "Model"; instruction = "Select a body or sketch in the tree or the model view, or choose a command above.";
             showAccept = showCancel = false;
             form->addNote({}, "Create Sketch starts a sketch on an origin plane. Extrude turns a closed sketch into a body. Subtract removes a Tool body from a Target body.", 4);
+            addParameterSection();
             break;
         case Task::body:
         {
@@ -2807,6 +3097,14 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             form->addHeader("Material");
             form->addNote("assignedMaterial", "Material: " + materialName, 2);
             form->addButton("materials", "Materials and Sheet Stock...", [this] { showMaterialsManager(); }, "Browse engineering materials and assign, change or clear this part's material.");
+            {
+                juce::String colourText = "none (default)";
+                const auto& appearance = document.manufacturingData().appearance;
+                if (const auto found = appearance.find(selectedId); found != appearance.end()) colourText = djehuti::cad::mfg::colourToHex(found->second);
+                form->addHeader("Appearance");
+                form->addNote("appearanceColour", "Colour: " + colourText + " (separate from the material)", 2);
+                form->addButton("colour", "Colour...", [this, id = selectedId] { showCadColourDialog(service, id, [this] { updateHighlights(); rebuildTaskPanel(true); }); }, "Choose the appearance colour of this part: RGB or hex entry, named colours or a custom colour.");
+            }
             if (f->type == "box")
             {
                 form->addHeader("Dimensions");
@@ -2901,6 +3199,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                     });
                 }, "Reopen Fillet to add, remove or change edges.");
             }
+            addFeatureExpressionSection(f->id);
             const juce::String placement = f->type == "box" ? "Corner " : f->type == "cylinder" ? "Base centre " : "Offset ";
             form->addHeader("Placement (world)");
             form->addNumber("x", placement + "X", f->x, "mm", "World X position.");
@@ -2926,11 +3225,46 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             form->addText("name", "Name", f->name, "Friendly sketch name.");
             form->addButton("rename", "Rename", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe == nullptr || safe->form == nullptr) return; juce::String e; if (!safe->service->rename(safe->selectedId, safe->form->text("name"), e)) safe->showError(e); else { safe->refreshFromDocument(true); safe->rebuildTaskPanel(false); safe->setMessage("Sketch renamed.", 0); } }); }, "Apply the new sketch name.");
             if (sketch != nullptr) form->addNote({}, (sketch->onFace() ? "On " + supportText(*sketch) : sketch->plane + " plane  |  offset " + juce::String(sketch->offset) + " mm") + "  |  " + juce::String((int) sketch->entities.size()) + " entities", sketch->onFace() ? 2 : 1);
+            if (sketch != nullptr)
+            {
+                const auto sketchIdentity = sketch->id; const auto info = service->sketchPlaneInfo(sketchIdentity);
+                const auto at = [](const juce::var& v) { return "(" + juce::String((double) v[0], 2) + ", " + juce::String((double) v[1], 2) + ", " + juce::String((double) v[2], 2) + ")"; };
+                const bool associative = (bool) info["associative"];
+                form->addHeader("Plane");
+                form->addNote({}, info["relationship"].toString() + ". Origin " + at(info["origin"]) + " mm, normal " + at(info["normal"]) + ".", 4);
+                const auto apply = [this, sketchIdentity](juce::var spec, const juce::String& what)
+                {
+                    postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), sketchIdentity, spec, what]
+                    {
+                        if (safe == nullptr) return;
+                        juce::String e;
+                        if (!safe->service->setSketchPlane(sketchIdentity, spec, e)) { safe->showError(e); return; }
+                        safe->refreshFromDocument(true); safe->rebuildTaskPanel(false); safe->setMessage(what + " " + safe->service->sketchPlaneInfo(sketchIdentity)["relationship"].toString() + ".", 0);
+                    });
+                };
+                const auto plain = [](std::initializer_list<std::pair<const char*, juce::var>> fields) { juce::var v(new juce::DynamicObject()); for (const auto& f : fields) v.getDynamicObject()->setProperty(f.first, f.second); return v; };
+                form->addNumber("planeOffset", associative ? "Offset from support" : "Move along normal", associative ? sketch->offset : 0.0, "mm", associative ? "Offset of this plane from the face or reference it follows; it keeps following." : "Moves the plane along its own normal; the sketch geometry keeps its 2D coordinates.");
+                form->addButton("planeOffsetApply", "Apply offset", [this, apply, plain] { apply(plain({ { "offset", form->number("planeOffset") } }), "Plane moved."); }, "Moves the sketch plane; everything built on this sketch regenerates (Undo restores it).");
+                form->addNumber("planeAngle", "Angle", 0.0, "deg", "Angle for the buttons below.");
+                form->addButton("planeSpin", "Spin about normal", [this, apply, plain, associative] { apply(plain({ { "spin", form->number("planeAngle") } }), associative ? "Plane spun." : "Plane spun."); }, associative ? "Sets the spin of the sketch axes about the normal (it keeps following its support)." : "Turns the sketch axes about the plane's normal.");
+                if (!associative)
+                {
+                    form->addButton("planeTiltU", "Tilt about U axis", [this, apply, plain] { apply(plain({ { "relation", "angle" }, { "angle", form->number("planeAngle") }, { "about", "u" } }), "Plane tilted."); }, "Rotates the plane about its own U axis through its origin.");
+                    form->addButton("planeTiltV", "Tilt about V axis", [this, apply, plain] { apply(plain({ { "relation", "angle" }, { "angle", form->number("planeAngle") }, { "about", "v" } }), "Plane tilted."); }, "Rotates the plane about its own V axis through its origin.");
+                    djehuti::cad::CadFaceInfo support; juce::String reason;
+                    if (selectedSupport(support, reason))
+                    {
+                        juce::var base(new juce::DynamicObject()); base.getDynamicObject()->setProperty("type", "face"); base.getDynamicObject()->setProperty("feature", support.featureId); base.getDynamicObject()->setProperty("face", support.token);
+                        form->addButton("planeAlignFace", "Align to selected face", [apply, plain, base] { apply(plain({ { "base", base } }), "Plane aligned once to the face."); }, "One-time alignment to the selected face: the plane moves onto it and then stays put if the body changes.");
+                    }
+                }
+            }
             form->addHeader("Use sketch");
             form->addButton("extrude", "Extrude...", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->startTask(Task::extrude); }); }, "Extrude this sketch's closed profile.");
             form->addButton("revolve", "Revolve...", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->startTask(Task::revolve); }); }, "Revolve this sketch around an axis.");
             form->addButton("cut", "Cut Sketch...", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->startTask(Task::cut); }); }, "Cut this sketch's profile from a body.");
             const auto id = selectedId;
+            form->addButton("visibility", f->visible ? "Hide" : "Show", [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->toggleVisibility(id); }); }, "Toggle visibility in the model view; the sketch is kept.");
             form->addButton("delete", "Delete", [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->deleteFeature(id); }); }, "Delete this sketch (Undo restores it).");
             break;
         }
@@ -2953,7 +3287,39 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                 form->addSlot("plane" + plane, plane + " plane", sketchPlane == plane ? "Selected" : "Choose", targetColour, sketchPlane == plane,
                               [this, plane] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), plane] { if (safe != nullptr) { safe->sketchPlane = plane; safe->rebuildTaskPanel(true); } }); }, tip);
             }
-            form->addNumber("offset", "Offset", 0.0, "mm", "Distance of the sketch plane from the origin along its normal.");
+            {
+                djehuti::cad::CadFaceInfo support; juce::String reason; const bool haveFace = selectedSupport(support, reason);
+                form->addHeader("Placed plane");
+                form->addSlot("planeFREE", "Free plane in space", sketchPlane == "FREE" ? "Selected" : "Choose", targetColour, sketchPlane == "FREE",
+                              [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) { safe->sketchPlane = "FREE"; safe->rebuildTaskPanel(true); } }); },
+                              "A plane anywhere in 3D space, set by an origin and rotation angles. It is placed once and does not follow anything.");
+                if (haveFace)
+                    form->addSlot("planeALIGN", "Aligned to the selected face", sketchPlane == "ALIGN" ? "Selected" : "Choose", targetColour, sketchPlane == "ALIGN",
+                                  [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) { safe->sketchPlane = "ALIGN"; safe->rebuildTaskPanel(true); } }); },
+                                  "One-time alignment to " + support.token + ": the plane starts on the face, optionally tilted, then stays where it is if the body changes. Use 'Selected face' above for a plane that follows the face.");
+                if (sketchPlane == "FREE")
+                {
+                    form->addNumber("planeOx", "Origin X", 0.0, "mm", "World position of the sketch origin.");
+                    form->addNumber("planeOy", "Origin Y", 0.0, "mm", "World position of the sketch origin.");
+                    form->addNumber("planeOz", "Origin Z", 0.0, "mm", "World position of the sketch origin.");
+                    form->addNumber("planeRx", "Rotate about X", 0.0, "deg", "Extrinsic X, Y, Z rotation of the plane (as body placement). The sketch normal starts along +Z.");
+                    form->addNumber("planeRy", "Rotate about Y", 0.0, "deg", "Extrinsic X, Y, Z rotation of the plane.");
+                    form->addNumber("planeRz", "Rotate about Z", 0.0, "deg", "Extrinsic X, Y, Z rotation of the plane.");
+                    form->addNote({}, "Placed once. The plane does not follow any body; move or tilt it later from the sketch's Plane section.", 2);
+                }
+                else if (sketchPlane == "ALIGN")
+                {
+                    form->addNumber("planeTiltU", "Tilt about face U", 0.0, "deg", "Rotate the plane about the face's U axis through its origin (90 makes it perpendicular to the face).");
+                    form->addNumber("planeTiltV", "Tilt about face V", 0.0, "deg", "Then rotate about the face's V axis.");
+                    form->addNote({}, "One-time alignment: the plane does not follow the face afterwards.", 2);
+                }
+                else if (sketchPlane == "FACE")
+                {
+                    form->addNumber("planeSpin", "Spin", 0.0, "deg", "Rotate the sketch axes about the face normal. Still follows the face.");
+                    form->addNote({}, "Associative: the sketch follows the face (and its offset and spin) when the body changes.", 2);
+                }
+            }
+            form->addNumber("offset", "Offset", 0.0, "mm", "Distance of the sketch plane from the origin plane, face or placed plane, along its normal.");
             break;
         }
         case Task::sketchEdit:
@@ -2970,6 +3336,8 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                 interaction.onChange=[this]{lineClickAndDrag=form->choice("lineInteraction")==1;sketchCanvas->cancelGesture();};
                 form->addButton("finishLineSequence","End line sequence (Enter)",[this]{sketchCanvas->cancelGesture();setMessage("Line sequence finished. Click to start another.",0);},"Keep completed segments and the Line tool; discard only the uncommitted preview.");
             }
+            if (tool == "polygon") form->addNumber("polygonSides", "Sides", polygonSides, "", "Number of sides of the next polygon, 3 to 128.", 0);
+            if (tool == "slot") form->addNumber("slotWidth", "Slot width", slotWidth, "mm", "Width of the next slot (twice the end-arc radius). Edit an arc's radius afterwards to change one end.");
             if (entity == nullptr)
             {
                 title = featureName(editingSketchId) + "  |  " + (sketch != nullptr && sketch->onFace() ? "on " + supportText(*sketch) : plane + " plane");
@@ -2977,9 +3345,15 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                             : tool == "rectangle" ? "Rectangle: drag from one corner to the opposite corner. Esc cancels the gesture."
                             : tool == "circle" ? "Circle: drag from the centre outwards. Esc cancels the gesture."
                             : tool == "curve" ? "Curve: drag from start to end (ends snap like lines). Then, with Select, drag its square handles to shape it."
+                            : tool == "point" ? "Point: click to place a reference point. Points are not part of any profile."
+                            : tool == "arc" ? "Arc: click the start, click the end, then click a point on the arc. Ends snap to existing endpoints. Esc cancels."
+                            : tool == "polygon" ? "Polygon: drag from the centre to a vertex. The side count is in the panel. Esc cancels the gesture."
+                            : tool == "slot" ? "Slot: drag between the two end centres. The width is in the panel. Esc cancels the gesture."
+                            : tool == "spline" ? "Spline: click fit points; double-click or press Enter to finish; Esc cancels. Move fit points afterwards with cad_sketch_spline."
                             : "Select: click an entity to edit it; drag a vertex (ring on hover) or a curve handle to move it; double-click a line to insert a vertex. Ctrl+Z undoes, Ctrl+Y redoes.";
                 accept = "Finish Sketch"; showCancel = false;
                 form->addNote({}, "Choose Line, Rectangle, Circle or Curve above to draw. The tool stays active until you pick another tool or press Esc. Finish Sketch keeps all completed geometry.", 4);
+                if (tool == "select") addGeometricConstraintSection();
                 break;
             }
             form->addButton("deleteSketchEntities","Delete selected geometry",[this]{postUiAction([safe=juce::Component::SafePointer<CadWorkspacePanel>(this)]{if(safe!=nullptr)safe->deleteSelectedSketchEntities();});},"Delete selected entities and their constraints; Ctrl+Z restores them.");
@@ -3081,6 +3455,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
                     if(auto* editor=dynamic_cast<juce::TextEditor*>(form->control(key))) editor->onTextChange=[this]{syncLineProperties(true);};
             }
             form->addHeader("Constraint");
+            { juce::var solverStatus; juce::String solverError; if (service->sketchSolveStatus(editingSketchId, solverStatus, solverError)) form->addNote("solverStatus", "Sketch: " + solverStatus["summary"].toString(), 3); }
             const auto types = juce::StringArray::fromTokens(applicableConstraintTypes(), ",", {});
             auto& typeBox = form->addChoice("constraintType", "Type", types, 0, "Constraint to add to the selected entity.");
             form->addNumber("constraintValue", "Value", 0.0, "mm", "Value for the dimensional constraint.");
@@ -3099,6 +3474,7 @@ void CadWorkspacePanel::rebuildTaskPanel(bool keepValues)
             };
             typeBox.onChange = syncValue;
             syncValue();
+            addGeometricConstraintSection();
             if (!circle)
             {
                 form->addHeader("Vertices");
@@ -3328,8 +3704,11 @@ void CadWorkspacePanel::validateTask()
             for (const auto* key : { "rx", "ry", "rz" }) requireNumber(key, juce::String("Rotation ") + juce::String(key).getLastCharacters(1).toUpperCase());
             break;
         case Task::createSketch:
-            if (sketchPlane.isEmpty()) problem = "Choose the selected face or the XY, XZ or YZ plane.";
-            if (sketchPlane != "FACE") requireNumber("offset", "Offset");
+            if (sketchPlane.isEmpty()) problem = "Choose the selected face, the XY, XZ or YZ plane, or a free plane.";
+            requireNumber("offset", "Offset");
+            if (sketchPlane == "FREE") for (const auto* key : { "planeOx", "planeOy", "planeOz", "planeRx", "planeRy", "planeRz" }) requireNumber(key, "The plane placement");
+            if (sketchPlane == "ALIGN") { requireNumber("planeTiltU", "The tilt"); requireNumber("planeTiltV", "The tilt"); }
+            if (sketchPlane == "FACE") requireNumber("planeSpin", "The spin");
             break;
         case Task::sketchEntity:
             requirePositive("dimension", "The dimension");
@@ -3437,7 +3816,8 @@ void CadWorkspacePanel::validateTask()
     {
         if(auto* button=form->control("modelingPreview"))button->setEnabled(problem.isEmpty());
         if(modelingKind=="gear"){juce::String e;const auto current=readModelingForm(e);form->setCaption("gearDerived",current.isObject()?gearDerivedText(current):e);}
-        if(!djehuti::cad::isSurfaceType(modelingKind)&&modelingKind!="mill")form->setRowVisible("advTarget",form->choice("advOperation")!=0);
+        if(modelingKind=="text"){const int operation=form->choice("advTextOperation"),reference=form->choice("advTextPlane");form->setRowVisible("adv_clearanceMm",operation==3);form->setRowVisible("advTextPick",reference==3);form->setRowVisible("advTextFace",reference==3);form->setRowVisible("advTextTarget",operation!=0);}
+        else if(!djehuti::cad::isSurfaceType(modelingKind)&&modelingKind!="mill")form->setRowVisible("advTarget",form->choice("advOperation")!=0);
         if(modelingKind=="sweep")for(const auto* component:{"X","Y","Z"})form->setRowVisible(juce::String("advBinormal")+component,form->choice("advOrientation")==2);
         if(modelingKind=="mill")
         {
@@ -3531,6 +3911,38 @@ void CadWorkspacePanel::acceptTask()
         }
         case Task::sketch: enterSketch(selectedId); return;
         case Task::createSketch:
+            if (sketchPlane == "FREE" || sketchPlane == "ALIGN" || (sketchPlane == "FACE" && (form->number("offset") != 0.0 || form->number("planeSpin") != 0.0)))
+            {
+                juce::var spec(new juce::DynamicObject()); auto* o = spec.getDynamicObject();
+                const auto numbers = [](double a, double b, double c2) { juce::Array<juce::var> v; v.add(a); v.add(b); v.add(c2); return juce::var(v); };
+                if (sketchPlane == "FREE")
+                {
+                    o->setProperty("mode", "free"); o->setProperty("origin", numbers(form->number("planeOx"), form->number("planeOy"), form->number("planeOz")));
+                    o->setProperty("rotation", numbers(form->number("planeRx"), form->number("planeRy"), form->number("planeRz")));
+                }
+                else
+                {
+                    djehuti::cad::CadFaceInfo support; juce::String reason;
+                    if (!selectedSupport(support, reason)) { showError(reason); return; }
+                    juce::var base(new juce::DynamicObject()); base.getDynamicObject()->setProperty("type", "face"); base.getDynamicObject()->setProperty("feature", support.featureId); base.getDynamicObject()->setProperty("face", support.token);
+                    o->setProperty("base", base);
+                    if (sketchPlane == "FACE") { o->setProperty("associate", true); o->setProperty("spin", form->number("planeSpin")); }
+                    else
+                    {
+                        juce::Array<juce::var> turns;
+                        for (const auto& [axis, key] : { std::pair<const char*, const char*> { "u", "planeTiltU" }, { "v", "planeTiltV" } })
+                            if (form->number(key) != 0.0) { juce::var turn(new juce::DynamicObject()); turn.getDynamicObject()->setProperty("axis", axis); turn.getDynamicObject()->setProperty("angle", form->number(key)); turns.add(turn); }
+                        if (!turns.isEmpty()) o->setProperty("rotate", juce::var(turns));
+                    }
+                }
+                o->setProperty("offset", form->number("offset"));
+                if (!service->createSketchPlane(spec, id, e)) { showError(e); return; }
+                if (selection != nullptr) selection->clear();
+                refreshFromDocument(true);
+                enterSketch(id);
+                setMessage(featureName(id) + " created. " + service->sketchPlaneInfo(id)["relationship"].toString() + ". Choose a drawing tool.", 0);
+                return;
+            }
             if (sketchPlane == "FACE")
             {
                 djehuti::cad::CadFaceInfo support; juce::String reason;
@@ -3759,7 +4171,7 @@ void CadWorkspacePanel::cancelTask()
 void CadWorkspacePanel::enterSketch(const juce::String& sketchId)
 {
     if (service->document().findSketch(sketchId) == nullptr) { showError("Select an existing sketch to edit."); return; }
-    editingSketchId = selectedId = sketchId; sketchSelection.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    editingSketchId = selectedId = sketchId; sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchConstraintId.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
     task = Task::sketchEdit; commandMessage.clear(); validationMessage.clear();
     modelView.setVisible(false); sketchCanvas->setVisible(true);
     sketchCanvas->setSketch(sketchId); sketchCanvas->setSelection({}, {}); sketchCanvas->setTool("select");
@@ -3774,7 +4186,7 @@ void CadWorkspacePanel::finishSketch()
     if (editingSketchId.isEmpty()) return;
     const auto sketchId = editingSketchId;
     sketchCanvas->cancelGesture(); sketchCanvas->setTool("select");
-    editingSketchId.clear(); sketchSelection.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    editingSketchId.clear(); sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchConstraintId.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
     sketchCanvas->setVisible(false); modelView.setVisible(true); modelView.setSnapshot(service->snapshot());
     selectedId = sketchId; task = Task::sketch;
     commandMessage = "Sketch finished. Use Extrude or Cut Sketch with this profile."; commandSeverity = 0; validationMessage.clear();
@@ -3786,7 +4198,7 @@ void CadWorkspacePanel::finishSketch()
 void CadWorkspacePanel::setSketchTool(const juce::String& tool)
 {
     sketchCanvas->setTool(tool);
-    if (juce::StringArray{"line","rectangle","circle","ellipse","curve"}.contains(tool)) { sketchSelection.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear(); sketchCanvas->setSelection({}, {}); task = Task::sketchEdit; }
+    if (juce::StringArray{"line","rectangle","circle","ellipse","curve","point","arc","polygon","slot","spline"}.contains(tool)) { sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchConstraintId.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear(); sketchCanvas->setSelection({}, {}); task = Task::sketchEdit; }
     sketchCanvas->grabKeyboardFocus();
     syncTreeSelection();updateToolbar();
     rebuildTaskPanel(false);
@@ -3820,6 +4232,509 @@ void CadWorkspacePanel::addConstraint()
     setMessage(type.substring(0, 1).toUpperCase() + type.substring(1) + " constraint added.", 0);
 }
 
+// ---- Order 3: geometric constraints from the picked geometry -------------------------------------------------------------------------------------
+namespace
+{
+juce::String constraintTitle(const juce::String& type)
+{
+    if (type == "hdistance") return "Horizontal distance";
+    if (type == "vdistance") return "Vertical distance";
+    if (type == "pdistance") return "Aligned distance";
+    if (type == "linedistance") return "Distance to line";
+    if (type == "equalLength") return "Equal length";
+    if (type == "equalRadius") return "Equal radius";
+    if (type == "pointOn") return "Point on";
+    return type.substring(0, 1).toUpperCase() + type.substring(1);
+}
+}
+
+double CadWorkspacePanel::measuredRelationAngle() const
+{
+    const auto* sketch = service->document().findSketch(editingSketchId); if (sketch == nullptr) return 0.0;
+    const djehuti::cad::CadSketchEntity* a = nullptr; const djehuti::cad::CadSketchEntity* b = nullptr;
+    for (const auto& e : sketch->entities) { if (sketchPicks.size() > 0 && e.id == sketchPicks[0]) a = &e; if (sketchPicks.size() > 1 && e.id == sketchPicks[1]) b = &e; }
+    const double pi = juce::MathConstants<double>::pi;
+    double degrees = 0.0;
+    if (a != nullptr && b == nullptr && a->type == "line") degrees = std::atan2(a->y2 - a->y1, a->x2 - a->x1) * 180.0 / pi;
+    else if (a != nullptr && b == nullptr && a->type == "arc") degrees = djehuti::cad::sketchgeom::arcSweep(*a) * 180.0 / pi;
+    else if (a != nullptr && b != nullptr && a->type == "line" && b->type == "line")
+    {
+        const double ax = a->x2 - a->x1, ay = a->y2 - a->y1, bx = b->x2 - b->x1, by = b->y2 - b->y1;
+        degrees = std::atan2(ax * by - ay * bx, ax * bx + ay * by) * 180.0 / pi;
+    }
+    return std::round(degrees * 1000.0) / 1000.0;
+}
+
+// Reads the picked geometry (entities in click order; selected vertices) as the tokens a constraint needs, or says what to pick.
+bool CadWorkspacePanel::constraintTokens(const juce::String& type, juce::String& first, juce::String& second, juce::String& third, double& value, juce::String& problem) const
+{
+    const auto* sketch = service->document().findSketch(editingSketchId);
+    if (sketch == nullptr) { problem = "No sketch is open."; return false; }
+    const auto typeOf = [&](const juce::String& id) { for (const auto& e : sketch->entities) if (e.id == id) return e.type; return juce::String(); };
+    const auto& picks = sketchPicks;
+    first = second = third = {}; value = 0.0;
+    const auto pickTwo = [&](const char* what)
+    {
+        if (picks.size() < 2) { problem = juce::String("Pick two ") + what + ": click the first, Shift-click the second. The first stays where it is and the second moves."; return false; }
+        first = picks[0]; second = picks[1]; return true;
+    };
+    if (type == "parallel" || type == "perpendicular" || type == "collinear" || type == "equalLength") return pickTwo("lines");
+    if (type == "equalRadius" || type == "concentric") return pickTwo("circles or arcs");
+    if (type == "tangent") return pickTwo("curves (line, circle, arc or spline end)");
+    if (type == "angle")
+    {
+        if (picks.isEmpty()) { problem = "Pick a line (angle to the horizontal), two lines (angle from the first to the second) or an arc (its sweep)."; return false; }
+        first = picks[0]; if (picks.size() > 1) second = picks[1];
+        if (form == nullptr || !form->numberValid("relAngle")) { problem = "The angle must be a number in degrees."; return false; }
+        value = form->number("relAngle"); return true;
+    }
+    // Relations that name points: vertices picked on the canvas, then point entities, circle/ellipse centres and arc centres.
+    juce::StringArray points;
+    for (const auto& ref : sketchVertexRefs) points.add(ref);
+    for (const auto& id : picks)
+    {
+        const auto t = typeOf(id);
+        if (t == "point" || t == "circle" || t == "ellipse") points.add(id);
+        else if (t == "arc" && type == "symmetric") points.add(id + ":c1");
+    }
+    const auto ownerOf = [](const juce::String& token) { return token.upToFirstOccurrenceOf(":", false, false); };
+    if (type == "midpoint" || type == "pointOn")
+    {
+        if (points.isEmpty()) { problem = "Pick a point (Shift-click a vertex, or pick a sketch point or circle) and then the " + juce::String(type == "midpoint" ? "line" : "line or curve") + " it relates to."; return false; }
+        first = points[0];
+        for (const auto& id : picks)
+        {
+            if (id == ownerOf(first)) continue;
+            const auto t = typeOf(id);
+            if (type == "midpoint" ? t == "line" : (t == "line" || t == "circle" || t == "arc" || t == "ellipse" || t == "bezier" || t == "spline")) { second = id; break; }
+        }
+        if (second.isEmpty()) { problem = type == "midpoint" ? "Also pick the line whose midpoint it is (Shift-click it)." : "Also pick the line or curve it lies on (Shift-click it)."; return false; }
+        return true;
+    }
+    if (type == "symmetric")
+    {
+        if (points.size() < 2) { problem = "Pick two points (Shift-click vertices, or pick sketch points or circle centres), then choose the mirror line below or pick a line."; return false; }
+        first = points[0]; second = points[1];
+        const int axis = form != nullptr ? form->choice("symAxis") : 0;
+        if (axis == 1) third = "axis:x";
+        else if (axis == 2) third = "axis:y";
+        else
+        {
+            for (const auto& id : picks) if (typeOf(id) == "line" && id != ownerOf(first) && id != ownerOf(second)) { third = id; break; }
+            if (third.isEmpty()) { problem = "Pick the mirror line (Shift-click it), or choose Horizontal axis or Vertical axis."; return false; }
+        }
+        return true;
+    }
+    problem = "Unknown constraint: " + type; return false;
+}
+
+void CadWorkspacePanel::addGeometricConstraint(const juce::String& type)
+{
+    juce::String first, second, third, problem, id, e; double value = 0.0;
+    if (!constraintTokens(type, first, second, third, value, problem)) { showError(problem); return; }
+    if (!service->addSketchConstraint(editingSketchId, type, first, second, value, id, e, third)) { showError(e); return; }
+    sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchVertexRef.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    sketchCanvas->setSelectedPoint({}); sketchCanvas->setSelection({}, {});
+    task = Task::sketchEdit;
+    sketchConstraintId = id;
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    juce::var status; juce::String ignored; service->sketchSolveStatus(editingSketchId, status, ignored);
+    setMessage(constraintTitle(type) + " added. " + status["summary"].toString(), 0);
+}
+
+void CadWorkspacePanel::selectSketchConstraint(const juce::String& id)
+{
+    // One thing is selected at a time: choosing a constraint releases the geometry, so Delete removes the constraint and never the geometry.
+    sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchVertexRef.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    sketchCanvas->setSelectedPoint({}); sketchCanvas->setSelection({}, {});
+    task = Task::sketchEdit;
+    sketchConstraintId = id;
+    rebuildTaskPanel(true); sketchCanvas->repaint();
+    juce::var list; juce::String err;
+    if (service->document().sketchConstraintList(editingSketchId, list, err))
+        if (auto* items = list["constraints"].getArray())
+            for (const auto& c : *items) if (c["id"].toString() == id) { setMessage(c["description"].toString() + (c["state"].toString() == "ok" ? juce::String() : ": " + c["state"].toString()) + ". Delete removes it.", c["state"].toString() == "ok" ? 0 : 1); break; }
+}
+
+bool CadWorkspacePanel::deleteSelectedConstraint()
+{
+    if (sketchConstraintId.isEmpty()) return false;
+    juce::String e; const auto id = sketchConstraintId;
+    const bool ok = isReferenceDimension(id) ? service->deleteSketchDimension(editingSketchId, id, e) : service->deleteSketchConstraint(editingSketchId, id, e);
+    if (!ok) { showError(e); return true; }
+    sketchConstraintId.clear();
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    setMessage("Constraint " + id + " deleted. Ctrl+Z restores it.", 0);
+    return true;
+}
+
+void CadWorkspacePanel::addGeometricConstraintSection()
+{
+    if (form == nullptr || editingSketchId.isEmpty()) return;
+    juce::var list; juce::String err;
+    if (!service->document().sketchConstraintList(editingSketchId, list, err)) return;
+    const auto status = list["status"]; const auto state = status["state"].toString();
+    form->addHeader("Geometric constraints");
+    {
+        juce::String text = state == "fullyConstrained" ? "Fully constrained." : state == "underConstrained" ? "Under-constrained: " + status["summary"].toString()
+                          : state == "redundant" ? "Redundant: " + status["summary"].toString() : "Conflicting: " + status["summary"].toString();
+        if (state == "underConstrained")
+            if (auto* freeList = status["freeEntities"].getArray())
+            {
+                juce::StringArray names; for (const auto& v : *freeList) if (names.size() < 4) names.add(friendlyEntity(v.toString()));
+                if (!names.isEmpty()) text << " Free: " << names.joinIntoString(", ") << (freeList->size() > names.size() ? ", ..." : "") << ".";
+            }
+        form->addNote("constraintState", text, 3);
+    }
+    form->addNumber("relAngle", "Angle value", measuredRelationAngle(), "deg", "Value used by the Angle button; it starts at the angle the picked geometry has now.", 3);
+    form->addChoice("symAxis", "Symmetric about", { "Picked line", "Horizontal axis", "Vertical axis" }, 0, "The mirror for the Symmetric button: a line you picked, or the sketch's own horizontal or vertical axis.");
+    struct Relation { const char* type; const char* label; const char* tip; };
+    static const Relation relations[] = {
+        { "parallel", "Parallel", "Pick two lines (click one, Shift-click the other). The second turns parallel to the first." },
+        { "perpendicular", "Perpendicular", "Pick two lines. The second turns square to the first." },
+        { "collinear", "Collinear", "Pick two lines. The second lies on the first's line." },
+        { "tangent", "Tangent", "Pick a line, circle, arc or spline end and another curve (arc/circle pairs, line and circle/arc, spline end and line/circle/arc/spline end). The first stays where it is." },
+        { "concentric", "Concentric", "Pick two circles or arcs. The second moves onto the first's centre." },
+        { "equalLength", "Equal length", "Pick two lines. The second takes the first's length." },
+        { "equalRadius", "Equal radius", "Pick two circles or arcs. The second takes the first's radius." },
+        { "midpoint", "Midpoint", "Shift-click a vertex (or pick a point or circle centre), then Shift-click a line. The point moves to the line's midpoint." },
+        { "symmetric", "Symmetric", "Pick two points (Shift-click vertices, or pick sketch points or circle centres) and a mirror line, or choose the horizontal or vertical axis below." },
+        { "angle", "Angle", "Pick a line (angle to the horizontal), two lines (angle from the first to the second) or an arc (its sweep); set the value above." },
+        { "pointOn", "Point on", "Shift-click a vertex (or pick a point or circle centre), then Shift-click a line, circle, arc, ellipse or Bezier. The point moves onto it." } };
+    for (const auto& r : relations)
+        form->addButton(juce::String("relation_") + r.type, r.label, [this, type = juce::String(r.type)] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), type] { if (safe != nullptr) safe->addGeometricConstraint(type); }); }, r.tip);
+
+    addDimensionSection();
+    const auto* items = list["constraints"].getArray();
+    if (items == nullptr || items->isEmpty()) { form->addNote({}, "No constraints yet. Pick geometry, then choose a relation.", 2); addParameterSection(); return; }
+    form->addHeader("Constraints (" + juce::String(items->size()) + ")");
+    const juce::var* selected = nullptr;
+    for (const auto& c : *items)
+    {
+        const auto id = c["id"].toString(), type = c["type"].toString(), cstate = c["state"].toString();
+        if (type == "coincident") continue;   // joints are shown by the geometry; they are removed with it
+        juce::String label = constraintTitle(type) + ": " + friendlyEntity(c["first"].toString().upToFirstOccurrenceOf(":", false, false));
+        if (c["second"].toString().isNotEmpty()) label << " / " << friendlyEntity(c["second"].toString().upToFirstOccurrenceOf(":", false, false));
+        const bool active = id == sketchConstraintId; if (active) selected = &c;
+        form->addSlot("constraint_" + id, label, cstate == "ok" ? juce::String("OK") : cstate == "redundant" ? juce::String("Redundant") : juce::String("Conflict"),
+                      cstate == "conflict" ? juce::Colour(0xffe5605a) : cstate == "redundant" ? juce::Colour(0xffe9ad62) : targetColour, active,
+                      [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->selectSketchConstraint(id); }); },
+                      c["description"].toString() + ". Click to select; its geometry is highlighted.");
+    }
+    if (selected == nullptr) { addParameterSection(); return; }
+    const auto id = (*selected)["id"].toString(), type = (*selected)["type"].toString(), cstate = (*selected)["state"].toString();
+    form->addHeader("Selected constraint");
+    juce::String info = (*selected)["description"].toString() + ".";
+    for (const auto* key : { "conflicts", "redundant" })
+        if (auto* diagnostics = status[key].getArray())
+            for (const auto& d : *diagnostics) if (auto* ids = d["constraints"].getArray()) for (const auto& v : *ids) if (v.toString() == id) info << " " << d["message"].toString();
+    form->addNote("constraintInfo", info, 5);
+    if (djehuti::cad::sketchsolver::isDimensionType(type))
+    {
+        const bool angle = type == "angle"; const double value = (double) (*selected)["value"]; const auto expression = (*selected)["expression"].toString();
+        const auto plain = juce::String(value, 4).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + (angle ? " deg" : " mm");
+        form->addText("constraintEdit", angle ? "Angle or formula" : "Value or formula", expression.isNotEmpty() ? expression : plain,
+                      "A number with a unit (12 mm, 1.5 in, 45 deg) or a formula over the named parameters (wallThickness * 2, sin(30 deg) * armLength). A bare number uses the display unit.");
+        form->addButton("constraintApply", "Apply value", [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id]
+        {
+            if (safe == nullptr || safe->form == nullptr) return;
+            juce::String e;
+            if (!safe->service->setDimensionExpression(safe->editingSketchId, id, safe->form->text("constraintEdit"), e)) { safe->showError(e); return; }
+            safe->refreshFromDocument(true); safe->rebuildTaskPanel(true); safe->sketchCanvas->repaint(); safe->setMessage("Dimension changed.", 0);
+        }); }, "Change the dimension's value or formula (one undo step). A value the other constraints cannot satisfy is refused and nothing changes.");
+        form->addButton("dimensionMode", "Make reference (measure only)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->toggleSelectedDimensionMode(); }); },
+                        "Turn this driving dimension into a reference dimension: it keeps measuring but no longer controls the geometry, which stays where it is.");
+    }
+    form->addButton("constraintDelete", "Delete constraint", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->deleteSelectedConstraint(); }); }, "Remove this constraint (Delete key); Ctrl+Z restores it.");
+    addParameterSection();
+}
+
+// ---- Order 4: dimensions and parameters --------------------------------------------------------------------------------------------------------------
+namespace
+{
+juce::String dimensionTitle(const juce::String& type)
+{
+    if (type == "hdistance") return "Horizontal distance";
+    if (type == "vdistance") return "Vertical distance";
+    if (type == "pdistance") return "Aligned distance";
+    if (type == "linedistance") return "Distance to line";
+    if (type == "length" || type == "distance") return "Length";
+    return type.substring(0, 1).toUpperCase() + type.substring(1);
+}
+}
+
+bool CadWorkspacePanel::isReferenceDimension(const juce::String& id) const
+{
+    juce::var list; juce::String err;
+    if (!service->document().sketchDimensionList(editingSketchId, list, err)) return false;
+    if (auto* items = list["dimensions"].getArray()) for (const auto& d : *items) if (d["id"].toString() == id) return d["mode"].toString() == "reference";
+    return false;
+}
+
+// Reads the picked geometry as the dimension it implies (or the one chosen in the panel), or says what to pick.
+bool CadWorkspacePanel::dimensionTokens(juce::String& type, juce::String& first, juce::String& second, juce::String& problem) const
+{
+    const auto* sketch = service->document().findSketch(editingSketchId);
+    if (sketch == nullptr) { problem = "No sketch is open."; return false; }
+    const auto typeOf = [&](const juce::String& id) { for (const auto& e : sketch->entities) if (e.id == id) return e.type; return juce::String(); };
+    const auto ownerOf = [](const juce::String& token) { return token.upToFirstOccurrenceOf(":", false, false); };
+    juce::StringArray points, lines, curves, arcs;
+    for (const auto& ref : sketchVertexRefs) points.add(ref);
+    for (const auto& id : sketchPicks)
+    {
+        const auto t = typeOf(id);
+        if (t == "line") lines.add(id); else if (t == "circle" || t == "arc") curves.add(id);
+        if (t == "arc") arcs.add(id + ":c1");
+        if (t == "point" || t == "circle" || t == "ellipse") points.add(id);
+    }
+    static const char* const kinds[] = { "", "length", "radius", "diameter", "angle", "hdistance", "vdistance", "pdistance", "linedistance" };
+    type = kinds[juce::jlimit(0, 8, form != nullptr ? juce::jmax(0, form->choice("dimType")) : 0)];
+    const auto lineApart = [&]() -> juce::String { for (const auto& l : lines) { bool owns = false; for (const auto& p : points) if (ownerOf(p) == l) owns = true; if (!owns) return l; } return {}; };
+    if (type.isEmpty())
+    {
+        if (points.size() >= 2) type = "pdistance";
+        else if (points.size() == 1 && lineApart().isNotEmpty()) type = "linedistance";
+        else if (lines.size() >= 2) type = "angle";
+        else if (lines.size() == 1) type = "length";
+        else if (!curves.isEmpty()) type = "radius";
+        else { problem = "Pick what to dimension: a line (length), a circle or arc (radius), two lines (angle), two points (Shift-click vertices) or a point and a line."; return false; }
+    }
+    first = second = {};
+    if (type == "length") { if (lines.isEmpty()) { problem = "Pick a line to dimension its length."; return false; } first = lines[0]; return true; }
+    if (type == "radius" || type == "diameter") { if (curves.isEmpty()) { problem = "Pick a circle or an arc."; return false; } first = curves[0]; return true; }
+    if (type == "angle")
+    {
+        if (lines.size() >= 2) { first = lines[0]; second = lines[1]; return true; }
+        if (lines.size() == 1) { first = lines[0]; return true; }
+        for (const auto& id : curves) if (typeOf(id) == "arc") { first = id; return true; }
+        problem = "Pick a line (angle to the horizontal), two lines or an arc (its sweep)."; return false;
+    }
+    if (type == "linedistance")
+    {
+        const auto line = lineApart();
+        if (points.isEmpty() || line.isEmpty()) { problem = "Pick a point (Shift-click a vertex, or pick a point or circle) and a line that does not own it."; return false; }
+        first = points[0]; second = line; return true;
+    }
+    for (const auto& a : arcs) if (points.size() < 2) points.add(a);
+    if (points.size() < 2) { problem = "Pick two points: Shift-click two vertices, or pick points, circles or arcs (their centres)."; return false; }
+    first = points[0]; second = points[1]; return true;
+}
+
+void CadWorkspacePanel::placeDimension(bool reference)
+{
+    juce::String type, first, second, problem, id, e;
+    if (!dimensionTokens(type, first, second, problem)) { showError(problem); return; }
+    const auto text = form != nullptr ? form->text("dimExpr") : juce::String();
+    if (!service->addSketchDimension(editingSketchId, type, first, second, reference ? juce::String() : text, reference, id, e)) { showError(e); return; }
+    sketchSelection.clear(); sketchPicks.clear(); sketchVertexRefs.clear(); sketchVertexRef.clear(); sketchEntityId.clear(); sketchSecondEntityId.clear();
+    sketchCanvas->setSelectedPoint({}); sketchCanvas->setSelection({}, {});
+    task = Task::sketchEdit; sketchConstraintId = id;
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    juce::var status; juce::String ignored; service->sketchSolveStatus(editingSketchId, status, ignored);
+    setMessage(dimensionTitle(type) + (reference ? " reference dimension added (it only measures). " : " dimension added. ") + status["summary"].toString(), 0);
+}
+
+void CadWorkspacePanel::toggleSelectedDimensionMode()
+{
+    if (sketchConstraintId.isEmpty()) return;
+    const bool makeDriving = isReferenceDimension(sketchConstraintId); juce::String e;
+    if (!service->setDimensionMode(editingSketchId, sketchConstraintId, makeDriving, e)) { showError(e); return; }
+    refreshFromDocument(true); rebuildTaskPanel(false); sketchCanvas->repaint();
+    setMessage(makeDriving ? "The dimension now drives the geometry." : "The dimension now only measures; the geometry stayed where it was.", 0);
+}
+
+void CadWorkspacePanel::setDimensionLabelFromCanvas(const juce::String& id, double u, double v)
+{
+    juce::String e;
+    if (!service->setDimensionLabel(editingSketchId, id, u, v, e)) { showError(e); return; }
+    refreshFromDocument(true); sketchCanvas->repaint();
+}
+
+void CadWorkspacePanel::addDimensionSection()
+{
+    if (form == nullptr || editingSketchId.isEmpty()) return;
+    juce::var list; juce::String err;
+    if (!service->document().sketchDimensionList(editingSketchId, list, err)) return;
+    form->addHeader("Dimensions");
+    form->addChoice("dimType", "Dimension", { "Auto (from selection)", "Length", "Radius", "Diameter", "Angle", "Horizontal distance", "Vertical distance", "Aligned distance", "Distance to line" }, 0,
+                    "Auto picks the dimension from what is selected: a line gives its length, a circle or arc its radius, two lines an angle, two vertices a distance, a vertex and a line a perpendicular distance.");
+    form->addText("dimExpr", "Value or formula", "", "Leave empty to dimension the current size. A number with a unit (12 mm, 1.5 in, 45 deg) or a formula over the named parameters (wallThickness * 2, holeDiameter / 2).");
+    {
+        juce::String type, a, b, problem;
+        const bool ok = dimensionTokens(type, a, b, problem);
+        form->addNote("dimensionHint", ok ? "Ready: " + dimensionTitle(type) + (b.isNotEmpty() ? " between " + friendlyEntity(a.upToFirstOccurrenceOf(":", false, false)) + " and " + friendlyEntity(b.upToFirstOccurrenceOf(":", false, false)) : " of " + friendlyEntity(a.upToFirstOccurrenceOf(":", false, false))) + "."
+                                         : problem, 3);
+    }
+    form->addButton("dimPlace", "Dimension (driving)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->placeDimension(false); }); },
+                    "Add a driving dimension for the selected geometry. It takes part in the solve; type another value or a formula later to change it.");
+    form->addButton("dimReference", "Reference dimension (measure only)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->placeDimension(true); }); },
+                    "Add a dimension that only measures the selected geometry. It follows the geometry, is shown in parentheses and never moves anything.");
+    const auto* items = list["dimensions"].getArray(); if (items == nullptr) return;
+    int references = 0; for (const auto& d : *items) if (d["mode"].toString() == "reference") ++references;
+    if (references > 0) form->addHeader("Reference dimensions (" + juce::String(references) + ")");
+    for (const auto& d : *items)
+    {
+        if (d["mode"].toString() != "reference") continue;
+        const auto id = d["id"].toString(); const bool active = id == sketchConstraintId;
+        juce::String label = dimensionTitle(d["type"].toString()) + ": " + friendlyEntity(d["first"].toString().upToFirstOccurrenceOf(":", false, false));
+        if (d["second"].toString().isNotEmpty()) label << " / " << friendlyEntity(d["second"].toString().upToFirstOccurrenceOf(":", false, false));
+        form->addSlot("dimension_" + id, label, d["text"].toString(), d["state"].toString() == "ok" ? juce::Colour(0xff9aa7ad) : juce::Colour(0xffe5605a), active,
+                      [this, id] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id] { if (safe != nullptr) safe->selectSketchConstraint(id); }); },
+                      "A reference dimension: it measures the geometry and never changes it. Click to select.");
+        if (active)
+        {
+            form->addNote("dimensionInfo", "Reference dimension " + id + ": " + d["text"].toString() + ". It measures only; make it driving to control the geometry with it.", 3);
+            form->addButton("dimensionMode", "Make driving", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->toggleSelectedDimensionMode(); }); },
+                            "Let this dimension control the geometry at its current value. Refused when the sketch is already fully constrained there.");
+            form->addButton("dimensionDelete", "Delete dimension", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->deleteSelectedConstraint(); }); }, "Remove this reference dimension (Delete key); Ctrl+Z restores it.");
+        }
+    }
+}
+
+void CadWorkspacePanel::selectParameter(const juce::String& name)
+{
+    selectedParameter = name; rebuildTaskPanel(false);
+}
+
+void CadWorkspacePanel::applyDisplaySettings()
+{
+    if (form == nullptr) return;
+    djehuti::cad::CadDisplaySettings settings = service->displaySettings(); juce::String e;
+    static const char* const lengthUnits[] = { "mm", "cm", "m", "in", "ft" };
+    settings.lengthUnit = lengthUnits[juce::jlimit(0, 4, juce::jmax(0, form->choice("dispLength")))];
+    settings.angleUnit = form->choice("dispAngle") == 1 ? "rad" : "deg";
+    if (!form->numberValid("dispLenDec") || !form->numberValid("dispAngDec")) { showError("The number of decimals must be a whole number from 0 to 9."); return; }
+    settings.lengthDecimals = (int) form->number("dispLenDec"); settings.angleDecimals = (int) form->number("dispAngDec");
+    if (!service->setDisplaySettings(settings, e)) { showError(e); return; }
+    refreshFromDocument(true); rebuildTaskPanel(false); if (sketchCanvas != nullptr) sketchCanvas->repaint();
+    setMessage("Display units changed. The geometry and every formula keep their meaning.", 0);
+}
+
+void CadWorkspacePanel::parameterAction(const juce::String& action)
+{
+    if (form == nullptr) return;
+    const auto name = form->text("paramName"), expression = form->text("paramExpr"), description = form->text("paramDesc");
+    juce::String e;
+    const auto finished = [&](const juce::String& message)
+    {
+        refreshFromDocument(true); rebuildTaskPanel(false); if (sketchCanvas != nullptr) sketchCanvas->repaint(); setMessage(message, 0);
+    };
+    if (action == "check")
+    {
+        const auto result = service->evaluateExpression(expression);
+        form->setCaption("paramResult", (bool) result["ok"] ? "= " + result["text"].toString() + " (" + result["kind"].toString() + ")" : result["error"].toString());
+        return;
+    }
+    if (action == "add") { if (!service->addParameter(name, expression, description, e)) { showError(e); return; } selectedParameter = name; finished("Parameter " + name + " added."); return; }
+    if (action == "clear") { selectedParameter.clear(); rebuildTaskPanel(false); return; }
+    if (selectedParameter.isEmpty()) { showError("Select a parameter in the list first."); return; }
+    if (action == "delete")
+    {
+        const auto old = selectedParameter;
+        if (!service->deleteParameter(old, e)) { showError(e); return; }
+        selectedParameter.clear(); finished("Parameter " + old + " deleted. Ctrl+Z restores it."); return;
+    }
+    if (action == "update")
+    {
+        bool renamed = false;
+        if (name != selectedParameter)
+        {
+            if (!service->renameParameter(selectedParameter, name, e)) { showError(e); return; }
+            renamed = true;
+        }
+        if (!service->setParameter(name, expression, description, e))
+        {
+            if (renamed) { juce::String ignored; service->undo(ignored); }   // the rename and the edit are one change: neither stays
+            showError(e); return;
+        }
+        selectedParameter = name; finished("Parameter " + name + " updated; everything that uses it was recalculated."); return;
+    }
+}
+
+// Feature parameters (Order 5): each parameterizable property of the selected feature shows its formula (or its current value), the evaluated result and
+// accepts a number, a formula or a named parameter. Only fields that were edited are applied.
+void CadWorkspacePanel::addFeatureExpressionSection(const juce::String& featureId)
+{
+    juce::String err; const auto list = service->featurePropertyList(featureId, err);
+    const auto* props = list.getArray(); if (form == nullptr || props == nullptr || props->isEmpty()) return;
+    featureExpressionInitial.clear();
+    form->addHeader("Parameters");
+    form->addNote({}, "Type a number, a formula such as plateThickness / 2, or a parameter name. Units: mm cm m in ft deg rad. Clear a field to turn it back into a plain number.", 2);
+    for (const auto& p : *props)
+    {
+        const auto key = "fx_" + p["property"].toString(); const auto expression = p["expression"].toString();
+        const auto shown = expression.isNotEmpty() ? expression : p["text"].toString();
+        featureExpressionInitial[key] = shown;
+        form->addText(key, p["label"].toString() + (expression.isNotEmpty() ? "  = " + p["text"].toString() + "  (fx)" : juce::String()), shown, "A number, or a formula using named parameters; counts must come out whole.");
+    }
+    form->addButton("fxApply", "Apply parameters", [this, featureId] { applyFeatureExpressionFields(featureId); }, "Apply the edited fields; the feature and everything that depends on it is rebuilt. An invalid formula changes nothing.");
+}
+
+void CadWorkspacePanel::applyFeatureExpressionFields(const juce::String& featureId)
+{
+    if (form == nullptr) return;
+    juce::String err; const auto list = service->featurePropertyList(featureId, err); const auto* props = list.getArray(); if (props == nullptr) { showError(err); return; }
+    std::vector<std::pair<juce::String, juce::String>> edits; std::vector<juce::String> labels;
+    for (const auto& p : *props)
+    {
+        const auto key = "fx_" + p["property"].toString(); const auto text = form->text(key).trim();
+        const auto before = featureExpressionInitial.find(key);
+        if (before == featureExpressionInitial.end() || text == before->second) continue;
+        const bool numericShown = p["expression"].toString().isEmpty();
+        // a field that was showing the plain value and is cleared simply stays a number
+        if (text.isEmpty() && numericShown) continue;
+        edits.push_back({ p["property"].toString(), text }); labels.push_back(p["label"].toString());
+    }
+    const int applied = (int) edits.size();
+    // One transaction for every edited field: one undo step, and any invalid field rejects the whole apply.
+    if (applied > 0 && !service->setFeatureExpressions(featureId, edits, err)) { showError(err + " Nothing was changed."); refreshFromDocument(true); rebuildTaskPanel(false); return; }
+    refreshFromDocument(true); rebuildTaskPanel(false);
+    setMessage(applied == 0 ? juce::String("No parameter fields were changed.") : "Applied " + juce::String(applied) + " parameter field(s); dependent geometry was rebuilt.", 0);
+}
+
+void CadWorkspacePanel::addParameterSection()
+{
+    if (form == nullptr) return;
+    const auto report = service->parameterReport();
+    const auto* items = report["parameters"].getArray();
+    form->addHeader("Parameters (" + juce::String(items != nullptr ? items->size() : 0) + ")");
+    const auto& display = service->displaySettings();
+    form->addChoice("dispLength", "Display length in", { "mm", "cm", "m", "in", "ft" }, juce::StringArray { "mm", "cm", "m", "in", "ft" }.indexOf(display.lengthUnit),
+                    "How lengths are shown. The stored geometry is always millimetres; changing this changes no dimension.");
+    form->addChoice("dispAngle", "Display angles in", { "deg", "rad" }, display.angleUnit == "rad" ? 1 : 0, "How angles are shown.");
+    form->addText("dispLenDec", "Length decimals", juce::String(display.lengthDecimals), "Displayed precision only; values are stored in full precision.");
+    form->addText("dispAngDec", "Angle decimals", juce::String(display.angleDecimals), "Displayed precision only.");
+    form->addButton("dispApply", "Apply display settings", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->applyDisplaySettings(); }); }, "Change how quantities are displayed (one undo step).");
+    juce::var selected;
+    if (items != nullptr)
+        for (const auto& p : *items)
+        {
+            const auto name = p["name"].toString(); const bool active = name == selectedParameter; if (active) selected = p;
+            form->addSlot("param_" + name, name, (bool) p["ok"] ? p["text"].toString() : juce::String("Error"), (bool) p["ok"] ? targetColour : juce::Colour(0xffe5605a), active,
+                          [this, name] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this), name] { if (safe != nullptr) safe->selectParameter(name); }); },
+                          p["expression"].toString() + (p["description"].toString().isNotEmpty() ? "  -  " + p["description"].toString() : juce::String()) + ". Click to edit.");
+        }
+    form->addText("paramName", "Name", selected.isObject() ? selected["name"].toString() : juce::String(), "Letters, digits and underscores, starting with a letter: wallThickness.");
+    form->addText("paramExpr", "Value or formula", selected.isObject() ? selected["expression"].toString() : juce::String(), "3 mm, 45 deg, or a formula such as wallThickness * 2 or sin(30 deg) * armLength. Functions: sin cos tan asin acos atan atan2 sqrt abs min max round floor ceil pow exp ln log10 hypot; constants pi, e.");
+    form->addText("paramDesc", "Description", selected.isObject() ? selected["description"].toString() : juce::String(), "What the parameter is for (optional).");
+    juce::String note = "Type a name and a value such as 3 mm, or a formula such as wallThickness * 2, then Add parameter.";
+    if (selected.isObject())
+    {
+        note = (bool) selected["ok"] ? "= " + selected["text"].toString() + " (" + selected["kind"].toString() + ")" : "Error: " + selected["error"].toString();
+        juce::StringArray users; if (auto* u = selected["usedBy"].getArray()) for (const auto& v : *u) users.add(v.toString());
+        note << (users.isEmpty() ? juce::String(". Nothing uses it yet.") : ". Used by " + users.joinIntoString(", ") + ".");
+    }
+    form->addNote("paramResult", note, 4);
+    form->addButton("paramAdd", "Add parameter", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("add"); }); }, "Create a named parameter from the fields above (one undo step).");
+    form->addButton("paramCheck", "Check expression", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("check"); }); }, "Evaluate the expression without storing it, and show its value or what is wrong.");
+    if (selected.isObject())
+    {
+        form->addButton("paramUpdate", "Update selected (rename / edit)", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("update"); }); }, "Apply the name, formula and description to the selected parameter. Renaming rewrites every formula that uses it; every dependent dimension, sketch and solid is recalculated, or nothing changes.");
+        form->addButton("paramDelete", "Delete selected", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("delete"); }); }, "Remove the selected parameter. Refused while a formula or dimension still uses it.");
+        form->addButton("paramClear", "Clear selection", [this] { postUiAction([safe = juce::Component::SafePointer<CadWorkspacePanel>(this)] { if (safe != nullptr) safe->parameterAction("clear"); }); }, "Deselect the parameter to enter a new one.");
+    }
+}
+
 void CadWorkspacePanel::sketchGeometryAdded(const juce::String& what,const juce::String& entityOrGroup)
 {
     refreshFromDocument(true);
@@ -3831,15 +4746,16 @@ void CadWorkspacePanel::sketchGeometryAdded(const juce::String& what,const juce:
 void CadWorkspacePanel::updateToolbar()
 {
     const bool sketching = editingSketchId.isNotEmpty();
-    modelSelectionPalette->setAvailable(!sketching);
+    const bool shown = !presentationMode;
+    modelSelectionPalette->setAvailable(!sketching && shown);
     modelSelectionPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
-    selectionPalette->setAvailable(sketching);
+    selectionPalette->setAvailable(sketching && shown);
     selectionPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
-    sketchPalette->setAvailable(sketching);
+    sketchPalette->setAvailable(sketching && shown);
     sketchPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
     if (modifyPalette)
     {
-        modifyPalette->setAvailable(!sketching);
+        modifyPalette->setAvailable(!sketching && shown);
         modifyPalette->refresh([this](const auto& c){return uiCommandEnabled(c);},[this](const auto& c){return uiToolActive(c);});
     }
     for (auto* b : { &sketchButton, &boxButton, &cylinderButton, &extrudeButton, &revolveButton, &latheButton, &cutButton, &filletButton, &chamferButton, &holeButton, &subtractButton, &unionButton, &intersectButton, &fitButton, &resetViewButton, &viewsButton, &instanceButton, &jointButton, &couplingButton, &linkButton, &ikButton, &bodyModeButton, &faceModeButton, &edgeModeButton }) b->setVisible(!sketching);
@@ -3873,6 +4789,17 @@ void CadWorkspacePanel::updateToolbar()
 
 void CadWorkspacePanel::updateHighlights()
 {
+    {
+        // Appearance colours of bodies, shared by their instances. Highlights below still take precedence.
+        std::vector<std::pair<juce::String, juce::Colour>> bases;
+        const auto& document = service->document();
+        for (const auto& [featureId, argb] : document.manufacturingData().appearance)
+        {
+            bases.push_back({ featureId, juce::Colour(argb) });
+            for (const auto& instance : document.mechanicsData().instances) if (instance.featureId == featureId) bases.push_back({ instance.id, juce::Colour(argb) });
+        }
+        modelView.setBaseColours(std::move(bases));
+    }
     std::vector<std::pair<juce::String, juce::Colour>> highlights;
     const bool command = isCommandTask();
     // While a face or edge is picked, the body is not highlighted, so the picked subshape stands out.
@@ -3932,7 +4859,8 @@ void CadWorkspacePanel::showFeatureMenu(const juce::String& id)
         if (task == Task::boolean) { menu.addItem(5, "Use as Target"); menu.addItem(6, "Use as Tool"); }
         if (task == Task::fillet) { menu.addItem(11, "Use as Fillet Target"); }
     }
-    if (f->type != "sketch") menu.addItem(7, f->visible ? "Hide" : "Show");
+    menu.addItem(7, f->visible ? "Hide" : "Show");
+    if (isSolid(id)) menu.addItem(13, "Colour...");
     if (isSolid(id) && f->visible) menu.addItem(9, "Export...");
     menu.addSeparator(); menu.addItem(8, "Delete");
     menu.showMenuAsync(juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<CadWorkspacePanel>(this), id](int result)
@@ -3949,6 +4877,7 @@ void CadWorkspacePanel::showFeatureMenu(const juce::String& id)
             case 7: safe->toggleVisibility(id); break;
             case 8: safe->deleteFeature(id); break;
             case 9: showCadExportDialog(safe->service, { id }); break;
+            case 13: showCadColourDialog(safe->service, id, [safe] { if (safe != nullptr) safe->updateHighlights(); }); break;
             case 12: safe->selectFeature(id); safe->startTask(Task::revolve); break;
             case 10: safe->selectFeature(id); safe->startTask(Task::fillet); break;
             case 11: safe->targetId = id; safe->filletEdges.clear(); safe->updateHighlights(); safe->rebuildTaskPanel(true); break;
@@ -4472,6 +5401,41 @@ void CadWorkspacePanel::previewJoint(bool reset)
     setMessage("Previewing " + joint->name + " at " + juce::String(form->number("preview"), 3) + " " + uiUnit(joint->type) + ". The document is unchanged.", 0);
 }
 
+// The objects the visibility commands act on: the multi-selection if there is one, otherwise the selected feature. Whole features only (not faces or edges).
+juce::StringArray CadWorkspacePanel::visibilityTargets() const
+{
+    juce::StringArray ids;
+    if(selection!=nullptr)for(const auto& p:selection->items())if(p.face<0&&p.edge<0&&p.drawId.isNotEmpty()&&service->document().find(p.drawId)!=nullptr)ids.addIfNotAlreadyThere(p.drawId);
+    if(ids.isEmpty()&&selectedId.isNotEmpty()&&service->document().find(selectedId)!=nullptr)ids.add(selectedId);
+    return ids;
+}
+// Hide, show, isolate or show everything. Visibility is display state only: nothing is suppressed or rebuilt, hidden objects stay in the document
+// and stay available to modeling operations, and each command is one undoable step.
+bool CadWorkspacePanel::applyVisibilityCommand(const juce::String& command)
+{
+    if(editingSketchId.isNotEmpty()){setMessage("Finish the sketch to hide or show objects.",1);return false;}
+    const auto& document=service->document();const auto targets=visibilityTargets();juce::StringArray ids;bool visible=true;juce::String error,message;
+    if(command=="showAllObjects"){for(const auto& f:document.features())if(!f.visible)ids.add(f.id);message=juce::String(ids.size())+(ids.size()==1?" object is":" objects are")+" shown.";}
+    else
+    {
+        if(targets.isEmpty()){setMessage("Select an object first.",1);return false;}
+        if(command=="toggleSelectedVisibility"){bool anyShown=false;for(const auto& id:targets)if(document.find(id)->visible)anyShown=true;visible=!anyShown;}
+        else visible=command!="hideSelected";
+        ids=targets;message=juce::String(targets.size())+(targets.size()==1?" object is ":" objects are ")+(visible?"shown.":"hidden. Nothing is deleted or suppressed; Show brings them back.");
+        if(command=="isolateSelected")
+        {
+            int others=0;for(const auto& f:document.features())if(!targets.contains(f.id)&&f.visible)++others;
+            if(!service->isolateFeatures(targets,error)){showError(error);return false;}
+            refreshFromDocument(true);modelView.markDirty();tree.repaint();if(task==Task::body||task==Task::sketch)rebuildTaskPanel(false);
+            setMessage(juce::String(others)+" other objects are hidden; the selection is shown. Show All Objects restores them.",0);return true;
+        }
+    }
+    if(!service->setVisibility(ids,visible,error)){showError(error);return false;}
+    refreshFromDocument(true);modelView.markDirty();tree.repaint();
+    if(task==Task::body||task==Task::sketch)rebuildTaskPanel(false);
+    setMessage(message,0);return true;
+}
+
 void CadWorkspacePanel::toggleVisibility(const juce::String& id)
 {
     if(isReference(id)){toggleReferenceVisible(id);return;}
@@ -4930,8 +5894,8 @@ bool CadWorkspacePanel::executeUiCommand(const juce::String& command)
     if(command=="snapToolbar"){snapPalette->toggleVisible();return true;}
     if(command=="dockSnapToolbar"){snapPalette->toggleDocked();return true;}
     if(command=="references"){showReferenceControls();return true;}
-    if(editingSketchId.isNotEmpty()&&juce::StringArray{"sketchBox","sketchCircleSelect","sketchFreehand","sketchMultiple","ellipse","sketchRotate","sketchMirror","sketchSplit","sketchPaste","sketchCopy"}.contains(command))
-    {if(command=="sketchCopy")return sketchCanvas->copySelection();setSketchTool(command=="sketchBox"?"box_select":command=="sketchCircleSelect"?"circle_select":command=="sketchFreehand"?"freehand_select":command=="sketchMultiple"?"multi_select":command=="sketchRotate"?"rotate":command=="sketchMirror"?"mirror":command=="sketchSplit"?"split":command=="sketchPaste"?"paste":command);return true;}
+    if(editingSketchId.isNotEmpty()&&juce::StringArray{"sketchBox","sketchCircleSelect","sketchFreehand","sketchMultiple","ellipse","sketchRotate","sketchMirror","sketchSplit","sketchPaste","sketchCopy","sketchPoint","sketchArc","sketchPolygon","sketchSlot","sketchSpline"}.contains(command))
+    {if(command=="sketchCopy")return sketchCanvas->copySelection();setSketchTool(command=="sketchPoint"?"point":command=="sketchArc"?"arc":command=="sketchPolygon"?"polygon":command=="sketchSlot"?"slot":command=="sketchSpline"?"spline":command=="sketchBox"?"box_select":command=="sketchCircleSelect"?"circle_select":command=="sketchFreehand"?"freehand_select":command=="sketchMultiple"?"multi_select":command=="sketchRotate"?"rotate":command=="sketchMirror"?"mirror":command=="sketchSplit"?"split":command=="sketchPaste"?"paste":command);return true;}
     if(command=="deleteSketchEntities")return deleteSelectedSketchEntities();
     if(command=="selectionToolbox"){if(editingSketchId.isNotEmpty())selectionPalette->toggleVisible();else modelSelectionPalette->toggleVisible();return true;}
     if(command=="dockSelectionToolbox"){if(editingSketchId.isNotEmpty())selectionPalette->toggleDocked();else modelSelectionPalette->toggleDocked();return true;}
@@ -4942,6 +5906,7 @@ bool CadWorkspacePanel::executeUiCommand(const juce::String& command)
     if(command=="flyMode"){modelView.setFlyMode(!modelView.isFlyMode());modelView.grabKeyboardFocus();return true;}
     if(command=="orbitPoint"){modelView.chooseOrbitPoint();return true;}
     if(command=="showAllSketches"||command=="hideAllSketches"){showSketches(command=="showAllSketches");return true;}
+    if(command=="hideSelected"||command=="showSelected"||command=="isolateSelected"||command=="showAllObjects"||command=="toggleSelectedVisibility")return applyVisibilityCommand(command);
     if (command == "pointer" || command == "boxSelect" || command == "circleSelect"||command=="multipleSelect")
     {
         if(selection&&(task==Task::fillet||task==Task::chamfer))selection->setMode(djehuti::cad::CadSelection::Mode::edge);
@@ -4967,6 +5932,7 @@ bool CadWorkspacePanel::executeUiCommand(const juce::String& command)
     if(djehuti::cad::isModelingType(command)){startTask(Task::modeling,command);return true;}
     if(djehuti::cad::isReplicationType(command)){startTask(Task::replication,command);return true;}
     if (command == "materials") { showMaterialsManager(); return true; }
+    if (command == "layout") { if (onOpenLayout) onOpenLayout(); else setMessage("Open Window > Manufacturing Layout.", 0); return true; }
     if (command == "export") { showExportDialog(); return true; }
     if (command == "interference") { checkInterference(false); return true; }
     if (command == "clearInterference") { clearInterference(); return true; }
@@ -4985,15 +5951,17 @@ bool CadWorkspacePanel::uiCommandEnabled(const juce::String& command) const
 {
     const bool sketch = editingSketchId.isNotEmpty();
     if(surfaceCreationMethod(command).isNotEmpty())return !sketch;
-    if(juce::StringArray{"sketchBox","sketchCircleSelect","sketchFreehand","sketchMultiple","ellipse","sketchRotate","sketchMirror","sketchSplit","sketchPaste","sketchCopy"}.contains(command))return sketch;
+    if(juce::StringArray{"sketchBox","sketchCircleSelect","sketchFreehand","sketchMultiple","ellipse","sketchRotate","sketchMirror","sketchSplit","sketchPaste","sketchCopy","sketchPoint","sketchArc","sketchPolygon","sketchSlot","sketchSpline"}.contains(command))return sketch;
     if(command=="deleteSketchEntities")return sketch&&sketchEntityId.isNotEmpty();
     if(command=="dockSketchToolbox"||command=="references")return sketch;
+    if(command=="hideSelected"||command=="showSelected"||command=="isolateSelected"||command=="toggleSelectedVisibility")return !sketch&&!visibilityTargets().isEmpty();
+    if(command=="showAllObjects"){if(sketch)return false;for(const auto& f:service->document().features())if(!f.visible)return true;return false;}
     if(juce::StringArray{"extrude","revolve","lathe","cut","fillet","chamfer","hole","subtract","union","intersect"}.contains(command))return !sketch;
     if(command=="cursor"||command=="cursorPlace"||command=="cursorReset"||command=="cursorToSelection"||command=="referenceNew")return true;
     if(command=="referenceTransform")return !sketch;
     if(command=="gearPair"||command=="transform"||command=="transformLocal"||command=="insertComponent"||command.startsWith("view")||djehuti::cad::isModelingType(command)||djehuti::cad::isReplicationType(command))return !sketch;
     if (juce::StringArray{"sketchSelect","line","rectangle","circle","curve","constrain","fitSketch","finishSketch"}.contains(command)) return sketch;
-    if (juce::StringArray{"bodyMode","faceMode","edgeMode","pointer","boxSelect","circleSelect","multipleSelect","selectAll","clearSelection","focusSelected","orbitSelected","flyMode","orbitPoint","interference","materials"}.contains(command)) return !sketch;
+    if (juce::StringArray{"bodyMode","faceMode","edgeMode","pointer","boxSelect","circleSelect","multipleSelect","selectAll","clearSelection","focusSelected","orbitSelected","flyMode","orbitPoint","interference","materials","layout"}.contains(command)) return !sketch;
     if (command == "clearInterference") return interferenceActive;
     return true;
 }
@@ -5001,7 +5969,7 @@ bool CadWorkspacePanel::uiToolActive(const juce::String& command) const
 {
     if(editingSketchId.isNotEmpty())
     {
-        const std::pair<const char*,const char*> modes[]{{"sketchBox","box_select"},{"sketchCircleSelect","circle_select"},{"sketchFreehand","freehand_select"},{"sketchMultiple","multi_select"},{"sketchRotate","rotate"},{"sketchMirror","mirror"},{"sketchSplit","split"},{"sketchPaste","paste"}};
+        const std::pair<const char*,const char*> modes[]{{"sketchBox","box_select"},{"sketchCircleSelect","circle_select"},{"sketchFreehand","freehand_select"},{"sketchMultiple","multi_select"},{"sketchRotate","rotate"},{"sketchMirror","mirror"},{"sketchSplit","split"},{"sketchPaste","paste"},{"sketchPoint","point"},{"sketchArc","arc"},{"sketchPolygon","polygon"},{"sketchSlot","slot"},{"sketchSpline","spline"}};
         for(const auto& mode:modes)if(command==mode.first)return sketchCanvas->tool()==mode.second;
     }
 
@@ -5057,7 +6025,7 @@ juce::var CadWorkspacePanel::automationState()
     const auto& document = service->document();
     auto* state = new juce::DynamicObject();
     state->setProperty("symmetry",service->document().sketchSymmetryState(editingSketchId));
-    state->setProperty("cursor",cursorState());state->setProperty("marker",markerState());state->setProperty("manipulator",modelView.manipulatorState());state->setProperty("transformTool",transformTool);state->setProperty("modifyToolbar",modifyPalette->state());state->setProperty("snapToolbar",snapPalette->state());state->setProperty("snapping",snapPreferences->state());state->setProperty("references",referenceState());
+    state->setProperty("cursor",cursorState());state->setProperty("marker",markerState());state->setProperty("manipulator",modelView.manipulatorState());state->setProperty("transformTool",transformTool);{int shownPalettes=0;for(juce::Component* t:{(juce::Component*)modifyPalette.get(),(juce::Component*)snapPalette.get(),(juce::Component*)modelSelectionPalette.get(),(juce::Component*)selectionPalette.get(),(juce::Component*)sketchPalette.get()})if(t!=nullptr&&t->isVisible())++shownPalettes;state->setProperty("toolbarsOnScreen",shownPalettes);}state->setProperty("modifyToolbar",modifyPalette->state());state->setProperty("snapToolbar",snapPalette->state());state->setProperty("snapping",snapPreferences->state());state->setProperty("references",referenceState());
     state->setProperty("modelingPreview",modelingPreviewActive);
     state->setProperty("replicationPreview",replicationPreviewActive);
     state->setProperty("chamferPreview",chamferPreviewActive);
@@ -5201,6 +6169,13 @@ juce::var CadWorkspacePanel::automation(const juce::var& args)
         else { commandMessage.clear(); commandSeverity = 0; sketchCanvas->automateGesture(args, error); }
     }
     else if (action == "camera") { commandMessage.clear(); commandSeverity = 0; modelView.controlCamera(args, error); }
+    else if (action == "presentation")
+    {
+        const auto shown = args["shown"], full = args.getProperty("value", {});
+        if (!shown.isBool()) error = "Presentation needs shown true or false (value {fullScreen} is optional).";
+        else if (!full.isVoid() && !(full.isObject() && (!full.hasProperty("fullScreen") || full["fullScreen"].isBool()))) error = "Presentation value must be {fullScreen: true|false}.";
+        else { commandMessage.clear(); commandSeverity = 0; setPresentation((bool)shown, full.isObject() && (bool)full.getProperty("fullScreen", false), error); }
+    }
     else if (action == "document")
     {
         commandMessage.clear(); commandSeverity = 0;
@@ -5602,7 +6577,7 @@ bool CadWorkspacePanel::configureReferences(const juce::var& value,juce::String&
     referencePreferencesChanged();return true;
 }
 void CadWorkspacePanel::referencePreferencesChanged()
-{++referenceSerial;sketchCanvas->referencesChanged();sketchCanvas->repaint();tree.repaint();updateFloatingTools();}
+{++referenceSerial;sketchCanvas->referencesChanged();sketchCanvas->revealReferences();sketchCanvas->repaint();tree.repaint();updateFloatingTools();}
 void CadWorkspacePanel::showReferenceControls()
 {
     if(editingSketchId.isEmpty())return;auto panel=std::make_unique<CadReferenceControls>(referenceState());
@@ -5639,7 +6614,46 @@ bool runCadWorkflowUiCheck(juce::var& report)
     const auto controls=panel.modifyPalette->state()["controls"];check(controls.size()==22,"Modify toolbar exposes every existing Modify command");
     for(const auto& v:*controls.getArray())
     {const auto name=v["command"].toString();check(panel.modifyPalette->invoke(name)&&panel.uiToolActive(name),"Modify icon dispatch and active indicator: "+name);panel.cancelTask();}
-    panel.workspaceMenu.invoke(44);check(panel.task==CadWorkspacePanel::Task::modeling&&panel.modelingKind=="sweep","Original Modify menu retains shared dispatch");panel.cancelTask();
+    panel.workspaceMenu.invoke(44);check(panel.task==CadWorkspacePanel::Task::modeling&&panel.modelingKind=="sweep","Original Modify menu retains shared dispatch");
+    {
+        juce::String s1,s2;service->createSketch("XY",0,s1,error);service->createSketch("YZ",0,s2,error);const auto esc=juce::KeyPress(juce::KeyPress::escapeKey);
+        check(panel.modelingPick=="profile","Sweep opens with Profile selection active");
+        panel.pickModeling({s1,s1,-1,-1});check(panel.modelingSettings["profile"].toString()==s1&&panel.modelingPick.isEmpty(),"Sweep profile pick sets the field and ends selection mode");
+        panel.pickModeling({s2,s2,-1,-1});check(panel.modelingSettings["profile"].toString()==s1,"Later clicks do not replace the Sweep profile");
+        panel.modelingPick="path";panel.keyPressed(esc);check(panel.modelingPick.isEmpty()&&panel.modelingSettings["path"]["sketch"].toString().isEmpty(),"Esc ends Sweep path selection without changing the reference");
+        panel.modelingPick="path";panel.pickModeling({s2,s2,-1,-1});check(panel.modelingSettings["path"]["sketch"].toString()==s2&&panel.modelingPick.isEmpty()&&panel.modelingSettings["profile"].toString()==s1,"Sweep path pick sets only the path and ends selection mode");
+        panel.modelingPick="profile";panel.modelingPick="path";panel.pickModeling({s1,s1,-1,-1});check(panel.modelingSettings["profile"].toString()==s1&&panel.modelingSettings["path"]["sketch"].toString()==s1,"Switching roles deactivates the previous one");
+        panel.cancelTask();service->undo(error);service->undo(error);error.clear();
+    }
+    panel.cancelTask();
+    panel.workspaceMenu.invoke(45);
+    {
+        juce::String l1,l2,l3;service->createSketch("XY",0,l1,error);service->createSketch("XY",10,l2,error);service->createSketch("XY",20,l3,error);const auto esc=juce::KeyPress(juce::KeyPress::escapeKey);
+        const auto count=[&]{return panel.modelingSettings["sections"].size();};const auto idAt=[&](int i){return panel.modelingSettings["sections"][i].toString();};
+        check(panel.task==CadWorkspacePanel::Task::modeling&&panel.modelingKind=="loft"&&panel.modelingPick=="sections","Loft opens with section selection mode active");
+        check(panel.modelView.wantsSketchPick!=nullptr&&panel.modelView.wantsSketchPick(),"Loft selection mode enables viewport sketch picking");
+        panel.modelingPick={};panel.modelingPick="sections";panel.captureLoftSessionStart();
+        check(panel.modelingPick=="sections","Pressing Ordered sections enters Loft selection mode");
+        panel.pickModeling({l1,l1,-1,-1});panel.pickModeling({l2,l2,-1,-1});panel.pickModeling({l1,l1,-1,-1});
+        check(count()==2&&idAt(0)==l1&&idAt(1)==l2&&panel.modelingPick=="sections","Loft picks add sections in order, ignore duplicates and stay armed");
+        panel.finishLoftSelection();
+        check(panel.modelingPick.isEmpty()&&count()==2,"Done ends Loft selection and keeps the ordered list");
+        panel.pickModeling({l3,l3,-1,-1});check(count()==2,"Clicks after Done do not change the Loft sections");
+        panel.keyPressed(esc);check(panel.task!=CadWorkspacePanel::Task::modeling,"Esc outside selection mode still cancels the Loft task");
+    }
+    panel.cancelTask();panel.workspaceMenu.invoke(45);
+    {
+        juce::String l1,l2,l3;const auto& doc=service->document();juce::ignoreUnused(doc);
+        const auto esc=juce::KeyPress(juce::KeyPress::escapeKey);const auto ids=[&]{juce::StringArray a;for(const auto& f:service->document().features())if(f.type=="sketch")a.add(f.id);return a;}();
+        l1=ids[ids.size()-3];l2=ids[ids.size()-2];l3=ids[ids.size()-1];
+        const auto count=[&]{return panel.modelingSettings["sections"].size();};
+        panel.pickModeling({l1,l1,-1,-1});panel.pickModeling({l2,l2,-1,-1});panel.finishLoftSelection();
+        panel.modelingPick="sections";panel.captureLoftSessionStart();panel.pickModeling({l3,l3,-1,-1});check(count()==3,"A second Loft session appends a section");
+        panel.keyPressed(esc);check(panel.modelingPick.isEmpty()&&count()==2&&panel.task==CadWorkspacePanel::Task::modeling,"Esc restores the pre-session Loft list and keeps the task open");
+        panel.editLoftSection(0,1);check(panel.modelingSettings["sections"][0].toString()==l2,"Loft section reorder still works");
+        panel.editLoftSection(0,0);check(count()==1,"Loft section removal still works");
+    }
+    panel.cancelTask();
     check((bool)call(R"({"action":"toolbar","field":"modify","value":{"horizontal":false,"docked":true,"edge":"right","x":24,"y":36}})")["ok"]&&panel.modifyPalette->isDocked()&&!panel.modifyPalette->isHorizontal(),"Modify vertical docking and position preferences");
     call(R"({"action":"toolbar","field":"snap","value":{"docked":true,"edge":"bottom","visible":false}})");const auto prefs=panel.viewState();
     {CadWorkspacePanel restored(service);restored.setSize(1500,950);restored.restoreViewState(prefs);check(restored.modifyPalette->isDocked()&&!restored.modifyPalette->isHorizontal()&&!restored.snapPalette->visiblePreference(),"Toolbar preferences round-trip through existing application settings");}

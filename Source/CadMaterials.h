@@ -36,7 +36,16 @@ struct CadMaterial
     std::optional<double> compressiveStrengthMPa; // optional
     std::optional<double> shearStrengthMPa;       // optional
     juce::String note;                        // free text, e.g. source of the values
+    // Thermal, hardness and processing properties (mostly for printed polymers). All optional: unspecified is never zero.
+    std::optional<double> elongationAtBreakPercent, shoreAHardness, shoreDHardness;
+    std::optional<double> heatDeflectionTempC, glassTransitionTempC, meltingTempC, meltingTempMaxC;   // melting range: low..high
+    std::optional<double> thermalConductivityWPerMK, thermalExpansionPerMK /* 1e-6 per K */, shrinkagePercent;
+    std::optional<double> nozzleTempMinC, nozzleTempMaxC, bedTempMinC, bedTempMaxC;
     juce::String family, specification, condition, source;
+    // Material identity only. Never a printer profile, filament colour or spool product.
+    juce::String grade, manufacturer, product;                // product = manufacturer's designation
+    juce::String moistureSensitivity, abrasiveness;           // "" (unspecified) | "low" | "moderate" | "high" / "none" | "low" | "moderate" | "high"
+    juce::String dataStatus;                                  // "" | "reference" (representative/typical) | "manufacturerCertified"
     // Origin of a document snapshot (or a customized catalog entry); never a live external link.
     juce::String catalogId;
     int catalogRevision = 0;
@@ -52,7 +61,7 @@ struct CadMaterialAssignment
 
 struct CadMaterials
 {
-    static constexpr int kSchemaVersion = 3;
+    static constexpr int kSchemaVersion = 4;
     int nextNumber = 1;
     std::vector<CadMaterial> materials;
     std::vector<CadMaterialAssignment> assignments;

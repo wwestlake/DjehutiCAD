@@ -18,7 +18,7 @@ class CadFloatingToolbar;
 class CadSketchSymmetryControls;
 namespace djehuti::cad::ui { struct SnapPreferences;struct ReferenceInput; }
 bool runSketchUsabilityCheck(juce::var& report);
-namespace djehuti::cad { bool runCadLatheCheck(juce::var&); }
+namespace djehuti::cad { bool runCadLatheCheck(juce::var&); bool runCadLoftCheck(juce::var&); }
 
 class CadWorkspacePanel final : public juce::Component,
                                 private juce::KeyListener,
@@ -62,6 +62,9 @@ public:
     juce::var checkInterference(bool referencePose);
     void clearInterference();
     void setInspectionLines(std::vector<djehuti::cad::CadOverlayLine> lines) { modelView.setInspectionLines(std::move(lines)); }
+    // Appearance colours of the document as the 3D view draws them (before any selection highlight).
+    void refreshAppearance() { updateHighlights(); }
+    juce::Colour appearanceShown(const juce::String& drawId, juce::Colour fallback) const { return modelView.baseColourOf(drawId, fallback); }
 
 private:
     friend bool runCadSaveProtectionCheck(juce::var&);
@@ -81,6 +84,7 @@ private:
     friend bool runAdvancedSketchCheck(juce::var&);
     friend bool runSketchUsabilityCheck(juce::var&);
     friend bool djehuti::cad::runCadLatheCheck(juce::var&);
+    friend bool djehuti::cad::runCadLoftCheck(juce::var&);
     friend bool runSketchLineRepairCheck(juce::var&);
     friend bool runCadWorkflowUiCheck(juce::var&);
     class SketchEntityItem;
@@ -111,6 +115,28 @@ private:
     void setSketchTool(const juce::String& tool);
     void chooseConstraint();
     void addConstraint();
+    // Order 3 constraint workflow: relations are created from the picked geometry, listed with their state, inspected, re-valued and deleted.
+    void addGeometricConstraint(const juce::String& type);
+    void addGeometricConstraintSection();
+    // Order 4: dimensions (the Dimension tool in the panel) and the document-level parameter editor.
+    void addDimensionSection();
+    void addParameterSection();
+    void addFeatureExpressionSection(const juce::String& featureId);
+    void applyFeatureExpressionFields(const juce::String& featureId);
+    std::map<juce::String, juce::String> featureExpressionInitial;   // the text each parameter field started with, so Apply only touches edited fields
+    bool dimensionTokens(juce::String& type, juce::String& first, juce::String& second, juce::String& problem) const;
+    void placeDimension(bool reference);
+    void toggleSelectedDimensionMode();
+    bool isReferenceDimension(const juce::String& id) const;
+    void setDimensionLabelFromCanvas(const juce::String& id, double u, double v);
+    void selectParameter(const juce::String& name);
+    void parameterAction(const juce::String& action);
+    void applyDisplaySettings();
+    bool constraintTokens(const juce::String& type, juce::String& first, juce::String& second, juce::String& third, double& value, juce::String& problem) const;
+    double measuredRelationAngle() const;
+    void selectSketchConstraint(const juce::String& id);
+    bool deleteSelectedConstraint();
+    void addSketchVertexToSelection(const juce::String& pointRef);
     void sketchGeometryAdded(const juce::String& what, const juce::String& entityOrGroup);
     void sketchEntityClicked(const juce::String& sketch, const juce::String& entity, bool second);
     void showSketchEntityMenu(const juce::String& sketch, const juce::String& entity, juce::Point<int> screenPosition);
@@ -118,6 +144,8 @@ private:
     void syncLineProperties(bool polar);
     bool lineAnglesInRadians = false;
     bool lineClickAndDrag = false;
+    int polygonSides = 6;          // Polygon tool
+    double slotWidth = 10.0;       // Slot tool, mm
     void updateFloatingTools();
     void symmetryOperation(const juce::var&);
     bool pickingSymmetryCentre=false;
@@ -194,6 +222,7 @@ private:
     juce::StringArray targetOptions(const juce::String& blank);
 public:
     std::function<void()> onOpenComponentLibrary;   // set by the application: shows the Component Library
+    std::function<void()> onOpenLayout;             // set by the application: shows the Manufacturing Layout workspace
     void focusInsertedComponent(const juce::String& instanceId);
 private:
     juce::PopupMenu sketchReferenceMenu(const juce::String& id) const;
@@ -203,10 +232,13 @@ private:
     bool insertSketchVertex(const juce::String& lineId, double u, double v);
     void updateToolbar();
     void updateHighlights();
+    std::uint64_t shownAppearanceRevision = ~0ull;
     void setMessage(const juce::String& text, int severity);
     void showError(const juce::String& error) { setMessage(error, 2); }
     void showFeatureMenu(const juce::String& id);
     void toggleVisibility(const juce::String& id);
+    juce::StringArray visibilityTargets() const;
+    bool applyVisibilityCommand(const juce::String& command);
     void deleteFeature(const juce::String& id);
     bool isSolid(const juce::String& id) const;
     juce::String featureName(const juce::String& id) const;
@@ -263,6 +295,11 @@ private:
     std::unique_ptr<juce::TreeViewItem> rootItem;
     juce::Component centre, side;
     Viewport3D modelView { 0 };
+    // Presentation mode (cad_ui action "presentation"): the 3D view covers the whole workspace with no menu, tree,
+    // properties, toolbars or overlays, for recording. fullScreen also maximises the window holding the workspace.
+    bool presentationMode = false, presentationFullScreen = false;
+    struct PresentationWindow { bool nativeTitleBar = true, resizable = true; int titleBarHeight = 0; juce::Rectangle<int> bounds; } presentationWindow;
+    bool setPresentation(bool on, bool fullScreen, juce::String& error);
     std::unique_ptr<SketchCanvas> sketchCanvas;
     std::unique_ptr<SketchToolPalette> sketchPalette, selectionPalette;
     std::map<juce::String,juce::TreeViewItem*> entityTreeItems;
@@ -276,11 +313,13 @@ private:
     Task task = Task::none;
     juce::String booleanKind, sketchPlane, formContext;
     juce::StringArray sketchSelection;
-    juce::String selectedId, editingSketchId, sketchEntityId, sketchSecondEntityId, sketchVertexRef;
+    juce::String selectedId, editingSketchId, sketchEntityId, sketchSecondEntityId, sketchVertexRef, sketchConstraintId, selectedParameter;
+    juce::StringArray sketchPicks, sketchVertexRefs;   // geometry as clicked (groups are expanded in sketchSelection); selected vertices
     juce::String profileId, targetId, toolId;
     std::vector<int> filletEdges;
     double filletRadius = 2.0;
     juce::String modelingKind,editingModelingId,modelingPick;
+    juce::var loftSessionStart; // Section lists when the current Loft selection session began; Esc restores them.
     juce::var modelingSettings;
     bool modelingPreviewActive=false,modelingSourcesActive=false;
     std::uint64_t modelingRevision=0;
@@ -294,6 +333,8 @@ private:
     juce::var readModelingForm(juce::String& error) const;
     void pickModeling(const djehuti::cad::CadPick&);
     void editLoftSection(int index,int action);
+    void captureLoftSessionStart();
+    void finishLoftSelection();
     void previewModeling();
     void clearModelingView();
     void showModelingSources();
@@ -306,6 +347,8 @@ private:
     void addGearFields();
     void addDinFields();
     void addTSlotFields();
+    void addTextFields();
+    void readTextForm(juce::var& parameters,juce::String& error) const;
     juce::String gearDerivedText(const juce::var& parameters) const;
     void addGearPairFields();
     juce::var readGearPairForm(juce::String& error) const;
