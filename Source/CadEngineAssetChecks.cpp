@@ -72,11 +72,14 @@ bool runCadEngineAssetCheck(juce::var& report)
         return json.isObject();
     };
 
+    svc.document().markSaved();
+    const auto revisionBeforeExport = svc.document().revision();
     CadExportPlan plan; juce::var json;
     bool ok = exportGlb(svc, "first.glb", "", plan, json, error);
     record(ok && plan.djehutiAssetScope == "assembly" && plan.djehutiAssetId.isEmpty() && json["asset"]["extras"].isObject() && json["asset"]["extras"]["djehuti_asset_id"].isVoid(),
            "first export without a link writes no djehuti_asset_id", error + " " + text(json["asset"]));
-    const bool cleanBefore = !svc.document().modified();
+    record(!svc.document().modified() && svc.document().revision() == revisionBeforeExport,
+           "exporting does not modify the document");
 
     auto reply = svc.engineAssetCommand(parse(R"({"action":"set","bridge_result":"{\"ok\":true,\"assetId\":\")" + idA + R"(\"}"})"));
     record((bool) reply["ok"] && reply["scope"] == "assembly" && reply["asset_id"] == idA, "cad_engine_asset set stores the Bridge result id for the whole assembly", text(reply));
@@ -123,7 +126,6 @@ bool runCadEngineAssetCheck(juce::var& report)
     reply = reopened.engineAssetCommand(parse(R"({"action":"clear"})"));
     ok = exportGlb(reopened, "cleared.glb", "", plan, json, error);
     record((bool) reply["ok"] && reply["asset_id"].isVoid() && ok && json["asset"]["extras"].isObject() && json["asset"]["extras"]["djehuti_asset_id"].isVoid(), "clearing a link stops writing the id", error);
-    record(cleanBefore, "exporting does not modify the document");
 
     auto* root = new juce::DynamicObject(); root->setProperty("ok", failures == 0); root->setProperty("failures", failures); root->setProperty("checks", checks); root->setProperty("folder", folder.getFullPathName());
     report = root;
