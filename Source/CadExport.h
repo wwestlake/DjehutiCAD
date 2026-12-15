@@ -3,6 +3,7 @@
 #include <optional>
 
 #include <JuceHeader.h>
+#include "CadEngineAsset.h"
 #include <TopoDS_Shape.hxx>
 #include <gp_Trsf.hxx>
 
@@ -66,6 +67,9 @@ struct CadExportSettings
     // basematerials are identical either way, and the application name stays "DjehutiCAD".
     bool bambuCompatibility = true;
     std::map<juce::String, CadFilamentSlot> filamentMap;   // by document material name; unmapped materials get no slot
+    // glTF/GLB only: Djehuti Engine asset id written to asset.extras.djehuti_asset_id (CadEngineAsset.h). Empty = use
+    // the id the document has linked to this export's scope, if any. Ignored by the other formats.
+    juce::String djehutiAssetId;
 };
 
 // One exported part: a copy of a source body and the placement applied to it exactly once.
@@ -99,6 +103,9 @@ struct CadExportPlan
     std::vector<CadExportPart> parts;
     double min[3] {}, max[3] {};
     juce::Array<juce::File> outputs;   // destination per part for STL, else one file
+    // glTF/GLB: the Engine asset id written into the file (empty = none, the Engine mints one on first import), the
+    // document scope key it is linked under, and where it came from: "settings", "document" or empty.
+    juce::String djehutiAssetId, djehutiAssetScope, djehutiAssetSource;
 };
 
 struct CadExportPartReport
@@ -168,7 +175,8 @@ CadMeshReport measureMesh(const CadExportPlan& plan, const std::vector<CadMeshQu
 // Arguments shared by the agent tool, FRust and nodes:
 // { format, path, parts: [ids] or "a,b", quality: low|standard|fine|custom, chordal_mm, angular_deg, units: mm|cm|m|in,
 //   up_axis: "z"|"y", overwrite, bambu: true|false (3MF, default true),
-//   filament_map: { "<material name>": slot | { slot, external } } or the text form of parseFilamentMap }
+//   filament_map: { "<material name>": slot | { slot, external } } or the text form of parseFilamentMap,
+//   djehuti_asset_id: "asset:<uuid>" (glTF/GLB only) }
 bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::String& error);
 // Message thread. Resolves the parts, copies their geometry and computes placed bounds and destinations.
 // With no output file it only previews the parts and bounds (outputs stays empty).

@@ -339,6 +339,9 @@ bool writeGltf(const CadExportPlan& plan, const MeshSet& meshes, bool binary, co
                              { "scene", 0 }, { "scenes", juce::Array<juce::var> { object({ { "name", plan.assemblyName }, { "nodes", rootList } }) } },
                              { "nodes", nodeList }, { "meshes", meshList }, { "materials", materials },
                              { "buffers", juce::Array<juce::var> { buffer } }, { "bufferViews", bufferViews }, { "accessors", accessors } });
+    // Djehuti Bridge stable id (Creation-Engine DJEHUTI_BRIDGE_PROTOCOL.md section 5; read by GltfLoader as asset.extras.djehuti_asset_id).
+    if (plan.djehutiAssetId.isNotEmpty())
+        if (auto* extras = document["asset"]["extras"].getDynamicObject()) extras->setProperty("djehuti_asset_id", plan.djehutiAssetId);
     const auto json = juce::JSON::toString(document, binary);
 
     juce::FileOutputStream out(file);

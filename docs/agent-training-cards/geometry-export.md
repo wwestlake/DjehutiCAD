@@ -35,3 +35,8 @@ metres, so `units` and `up_axis` are ignored for it.
 **Limits.** Feature history, sketches, constraints and simulation are not transferred. Blender (2.79 in the test machine) was
 used to import OBJ and PLY; glTF files were validated with a strict reader written for the check, not an external
 application.
+
+**Djehuti Engine re-sends.** glTF/GLB carry `asset.extras.djehuti_asset_id` when the export scope has a linked Engine
+asset id. After the first Bridge import, record the returned id with `cad_engine_asset` (`action: "set"`,
+`bridge_result` or `asset_id`, same `parts` as the export); later exports of that scope then update the same Engine
+asset. Never invent an id. See MANUFACTURING_EXPORT.md, "Djehuti Engine asset id".
