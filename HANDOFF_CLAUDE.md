@@ -1060,6 +1060,64 @@ nondegenerate oriented triangle normals are used as a finite fallback;
 degenerate triangles are omitted. Face boundaries remain separate while curved
 surfaces receive varying normals.
 
+### Camera animation and presentation mode
+
+`cad_ui` camera `operation: "animate"` takes `keys` (1 to 256, strictly
+increasing `seconds`, at most 600 s; each key may give yaw, pitch, distance,
+panX, panY and target, and missing values carry over from the previous key)
+and `ease` (`linear` or `smooth`). The view interpolates the path on its own
+60 Hz timer, so a recorded orbit needs no further API calls. `operation:
+"stop"` freezes the camera; any other camera operation except `state` and
+`capture`, a mouse press or a wheel move also stops it. `state` reports
+`animating`, `animationKeys`, `animationSeconds` and `animationElapsed`.
+
+`cad_ui` action `presentation` (`shown`, optional `value.fullScreen`) and View
+> Presentation Mode show only the active 3D view: toolbars, palettes, the
+overlay and the floor are hidden and restored on exit. Esc exits. It is refused
+while a sketch is being edited. Toolbars count as unavailable in `updateToolbar()`, so a
+document load cannot bring them back. `fullScreen` makes the workspace's own
+window (float it first with `cad_workspace` float for a 3D-only frame) borderless
+and the size of its display; kiosk mode is not used because JUCE leaves kiosk
+mode when the window loses focus. The UI state reports `toolbarsOnScreen`.
+
+Check: `tools/cad_api/camera_animation_check.py --pid <pid> [--scene file]`
+(validation, timing, stop/override, presentation, and committed memory over
+four 30 s orbits, limit 64 MB growth). Passed 13/13 on
+`CK_detail_garden.djo` with 13.1 MB growth; an empty document stays flat, so
+that growth comes from the large scene, not the animation.
+
+### 2D drawings (flat patterns and orthographic views)
+
+`cad_drawing` (Source/CadDrawing.cpp) is a read-only drawing command for
+mechanical specs and templates. Everything is at true size in millimetres and
+the SVG is sized in mm, so a print at 100% gives actual size.
+
+- `action: "face"` draws the exact outline of one planar face: the outer
+  boundary plus every hole, opening and cut-out. Use it for flat patterns, cutting
+  and covering templates, gaskets and panels. It is seen from outside the body,
+  or from inside with `mirror`. Any face that is not horizontal is drawn upright
+  (world Z up); a horizontal face keeps world Y up. Returns size, net area, hole
+  count, the 3D frame of the drawing, and loops with their points.
+- `action: "view"` draws one to seven orthographic hidden-line views (front,
+  back, top, bottom, left, right, iso) side by side with captions. OCCT
+  `HLRBRep_Algo` does the projection; `hidden` adds dashed hidden edges.
+- `path` writes an absolute .svg file and refuses to replace an existing file
+  without `overwrite`.
+
+The agent tool is `cad_drawing`. FRust has `djehuti_cad_drawing(args_json)`,
+which runs on the message thread through a hook, and the node designer has a
+**CAD Drawing (2D)** node. In the GUI, a solid's context menu has
+**Drawing (SVG)...**, which writes front, top and right views with hidden lines.
+
+Check: `tools/cad_api/drawing_check.py --out <folder> [--part file.djo --feature F
+--face-index N]` builds a 60 × 40 × 10 plate with an off-centre 8 mm hole and
+checks size, area, the hole loop, mirroring, upright vertical faces, view sizes,
+hidden lines, the SVG size and the error cases. With CK-WW06 (back face 3) it also
+draws a real wall's window opening.
+
+Not done yet: dimensions and annotations, title blocks, DXF or PDF output, and
+section views.
+
 ## Approved application icon
 
 The approved pictorial icon is a machined-metal gear housing / wireframe emblem

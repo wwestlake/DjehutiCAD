@@ -61,6 +61,8 @@ public:
         quality.addItem("Fine - surface 0.01 mm, angle 5 deg", 2);
         quality.addItem("Custom", 3);
         quality.addItem("Low - surface 0.2 mm, angle 28 deg (draft)", 4);
+        quality.addItem("High detail - surface 0.005 mm, angle 3 deg (rendering, normal-map baking)", 5);
+        quality.addItem("Game resolution - low polygon, 4% of feature size, angle 25 deg", 6);
         quality.setSelectedId(1, juce::dontSendNotification);
         unitsBox.addItem("Millimetres (mm)", 1); unitsBox.addItem("Centimetres (cm)", 2); unitsBox.addItem("Metres (m)", 3); unitsBox.addItem("Inches (in)", 4);
         unitsBox.setSelectedId(1, juce::dontSendNotification); unitsBox.onChange = [this] { refreshSummary(); };
@@ -69,7 +71,21 @@ public:
         addAndMakeVisible(unitsBox); addAndMakeVisible(upBox);
         quality.onChange = [this] { qualityChanged(); };
         addAndMakeVisible(quality);
+        relativeToggle.setColour(juce::ToggleButton::textColourId, kText); relativeToggle.setTooltip("Custom only: read the surface tolerance as a fraction of each feature's own size instead of millimetres, so a small and a large part get proportionate meshes.");
+        relativeToggle.onClick = [this] { qualityChanged(); }; addAndMakeVisible(relativeToggle);
+        countButton.setTooltip("Mesh the chosen parts at this quality without writing a file, and report the triangle count and accuracy."); countButton.onClick = [this] { countTriangles(); }; addAndMakeVisible(countButton);
+        countLabel.setColour(juce::Label::textColourId, kDim); addAndMakeVisible(countLabel);
         for (auto* e : { &chordal, &angular }) { e->setInputRestrictions(8, "0123456789."); e->onTextChange = [this] { refreshSummary(); }; addAndMakeVisible(*e); }
+        // Bambu Studio / OrcaSlicer filament metadata (3MF only). Slot numbers are the user's; nothing is guessed.
+        bambuToggle.setToggleState(true, juce::dontSendNotification);
+        bambuToggle.setColour(juce::ToggleButton::textColourId, kText);
+        bambuToggle.onClick = [this] { formatChanged(); };
+        filamentMap.setMultiLine(false); filamentMap.setTextToShowWhenEmpty("e.g. PETG - Standard = 1; TPU 95A = 2 external", kDim);
+        filamentMap.setTooltip("Material = filament number in your slicer project (1, 2, ...). Add \"external\" if that filament is an external spool. Unlisted materials keep the slicer's default filament.");
+        filamentMap.onTextChange = [this] { refreshSummary(); };
+        prefillFilamentMap();
+        for (juce::Component* c : { (juce::Component*) &bambuToggle, (juce::Component*) &filamentMap, (juce::Component*) &filamentLabel }) addAndMakeVisible(*c);
+        filamentLabel.setColour(juce::Label::textColourId, kDim);
         chordalUnit.setText("mm surface (chordal)", juce::dontSendNotification); angularUnit.setText("deg between facets", juce::dontSendNotification);
         for (auto* l : { &chordalUnit, &angularUnit }) { l->setColour(juce::Label::textColourId, kDim); addAndMakeVisible(*l); }
 
@@ -114,7 +130,7 @@ public:
         bar.setVisible(false);
         qualityChanged();
         formatChanged();
-        setSize(620, 750);
+        setSize(620, 774);
     }
 
     ~ExportDialog() override { stopTimer(); job.reset(); }
@@ -140,8 +156,19 @@ public:
         auto tolerances = area.removeFromTop(26).withTrimmedLeft(110); area.removeFromTop(8);
         chordal.setBounds(tolerances.removeFromLeft(60)); chordalUnit.setBounds(tolerances.removeFromLeft(150));
         angular.setBounds(tolerances.removeFromLeft(60)); angularUnit.setBounds(tolerances);
-        assetId.setBounds(row(assetLabel, 26));
-        assetNote.setBounds(area.removeFromTop(30).withTrimmedLeft(110)); area.removeFromTop(4);
+        auto counting = area.removeFromTop(26).withTrimmedLeft(110); area.removeFromTop(4);
+        relativeToggle.setBounds(counting.removeFromLeft(90)); countButton.setBounds(counting.removeFromLeft(110)); counting.removeFromLeft(8); countLabel.setBounds(counting);
+        if (currentFormat() == CadExportFormat::threeMF)
+        {
+            auto bambu = area.removeFromTop(24).withTrimmedLeft(110); area.removeFromTop(4);
+            bambuToggle.setBounds(bambu);
+            filamentMap.setBounds(row(filamentLabel, 26));
+        }
+        if (isGltf(currentFormat()))
+        {
+            assetId.setBounds(row(assetLabel, 26));
+            assetNote.setBounds(area.removeFromTop(30).withTrimmedLeft(110)); area.removeFromTop(4);
+        }
         auto out = row(outputLabel, 26);
         chooseButton.setBounds(out.removeFromRight(90)); out.removeFromRight(6); path.setBounds(out);
         auto bottom = area.removeFromBottom(30);
@@ -185,11 +212,23 @@ private:
         exporting::qualityPreset(qualityKey(), s.quality, ignored);
         s.units = unitsBox.getSelectedId() == 2 ? CadExportUnit::centimetre : unitsBox.getSelectedId() == 3 ? CadExportUnit::metre : unitsBox.getSelectedId() == 4 ? CadExportUnit::inch : CadExportUnit::millimetre;
         s.yUp = upBox.getSelectedId() == 2;
-        if (quality.getSelectedId() == 3) { s.quality.chordalMm = number(chordal); s.quality.angularDeg = number(angular); }
+        s.bambuCompatibility = bambuToggle.getToggleState();
+        filamentError = {};
+        if (s.format == CadExportFormat::threeMF && s.bambuCompatibility && !exporting::parseFilamentMap(filamentMap.getText(), s.filamentMap, filamentError)) s.filamentMap.clear();
+        if (quality.getSelectedId() == 3) { s.quality.chordalMm = number(chordal); s.quality.angularDeg = number(angular); s.quality.relative = relativeToggle.getToggleState(); }
         return s;
     }
 
-    juce::String qualityKey() const { return quality.getSelectedId() == 2 ? "fine" : quality.getSelectedId() == 3 ? "custom" : quality.getSelectedId() == 4 ? "low" : "standard"; }
+    // The hint names the materials this model actually uses; no slot is ever filled in for the user.
+    void prefillFilamentMap()
+    {
+        CadExportPlan preview; juce::String ignored; CadExportSettings all; all.format = CadExportFormat::step;
+        juce::StringArray names;
+        if (service->planExport(all, preview, ignored)) for (const auto& part : preview.parts) if (part.materialName.isNotEmpty()) names.addIfNotAlreadyThere(part.materialName);
+        if (!names.isEmpty()) filamentMap.setTextToShowWhenEmpty(names.joinIntoString(" = ?;  ") + " = ?   (slot number in your slicer project)", kDim);
+    }
+
+    juce::String qualityKey() const { return quality.getSelectedId() == 2 ? "fine" : quality.getSelectedId() == 3 ? "custom" : quality.getSelectedId() == 4 ? "low" : quality.getSelectedId() == 5 ? "detail" : quality.getSelectedId() == 6 ? "game" : "standard"; }
 
     void formatChanged()
     {
@@ -201,7 +240,10 @@ private:
         else if (f == CadExportFormat::threeMF || f == CadExportFormat::step) upBox.setSelectedId(1, juce::dontSendNotification);
         updateFileControls();
         for (juce::Component* c : { (juce::Component*) &assetLabel, (juce::Component*) &assetId, (juce::Component*) &assetNote }) c->setVisible(gltf);
-        for (juce::Component* c : { (juce::Component*) &quality, (juce::Component*) &qualityLabel, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &chordalUnit, (juce::Component*) &angularUnit }) c->setVisible(mesh);
+        for (juce::Component* c : { (juce::Component*) &quality, (juce::Component*) &qualityLabel, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &chordalUnit, (juce::Component*) &angularUnit, (juce::Component*) &relativeToggle, (juce::Component*) &countButton, (juce::Component*) &countLabel }) c->setVisible(mesh);
+        const bool threeMF = f == CadExportFormat::threeMF;
+        for (juce::Component* c : { (juce::Component*) &bambuToggle, (juce::Component*) &filamentLabel }) c->setVisible(threeMF);
+        filamentMap.setVisible(threeMF && bambuToggle.getToggleState());
         formatNote.setText(f == CadExportFormat::threeMF ? "Millimetre units; one named object per part, placed by its build transform. Slicer settings stay in the slicer."
                            : f == CadExportFormat::stl ? "Binary STL has no units: coordinates are millimetres. Several parts give one file per part (<name>-<part>.stl); use 3MF to keep an assembly in one file."
                            : f == CadExportFormat::glb ? "glTF 2.0 Binary: metres and Y up (the glTF rules), indexed triangles, normals, named nodes, assembly hierarchy, joint pivots and document material names."
@@ -211,6 +253,7 @@ private:
                            : "Exact B-rep solids in millimetres with part names and placements. Feature history, scripts, constraints and simulation are not transferred.", juce::dontSendNotification);
         const auto current = juce::File::isAbsolutePath(path.getText().trim()) ? juce::File(path.getText().trim()) : juce::File();
         if (current != juce::File()) path.setText(current.withFileExtension(exporting::extension(f)).getFullPathName(), juce::dontSendNotification);
+        resized();
         refreshSummary();
     }
 
@@ -230,8 +273,11 @@ private:
             CadMeshQuality q; juce::String ignored;
             exporting::qualityPreset(qualityKey(), q, ignored);
             chordal.setText(juce::String(q.chordalMm), juce::dontSendNotification); angular.setText(juce::String(q.angularDeg), juce::dontSendNotification);
+            relativeToggle.setToggleState(q.relative, juce::dontSendNotification);
         }
-        chordal.setEnabled(custom); angular.setEnabled(custom);
+        chordal.setEnabled(custom); angular.setEnabled(custom); relativeToggle.setEnabled(custom);
+        chordalUnit.setText(relativeToggle.getToggleState() ? "of feature size (chordal)" : "mm surface (chordal)", juce::dontSendNotification);
+        countLabel.setText({}, juce::dontSendNotification);   // the counts belong to the settings they were measured at
         refreshSummary();
     }
 
@@ -243,6 +289,7 @@ private:
         int checked = extraIds.size();
         for (auto* t : partToggles) if (t->getToggleState()) ++checked;
         if (checked == 0) { summary.setText("No parts checked.", juce::dontSendNotification); exportButton.setEnabled(false); return; }
+        if (filamentError.isNotEmpty()) { summary.setText({}, juce::dontSendNotification); status.setText(filamentError, juce::dontSendNotification); status.setColour(juce::Label::textColourId, kError); exportButton.setEnabled(false); return; }
         if (!service->planExport(s, preview, error)) { summary.setText({}, juce::dontSendNotification); status.setText(error, juce::dontSendNotification); status.setColour(juce::Label::textColourId, kError); exportButton.setEnabled(false); return; }
         summary.setText("Sizes in mm; file units " + exporting::unitName(exporting::effectiveUnits(s)) + ", " + (exporting::effectiveYUp(s) ? "Y up. " : "Z up. ") + preview.scope + ", overall " + juce::String(preview.max[0] - preview.min[0], 2) + " x " + juce::String(preview.max[1] - preview.min[1], 2)
                         + " x " + juce::String(preview.max[2] - preview.min[2], 2) + " mm (X x Y x Z).", juce::dontSendNotification);
@@ -272,6 +319,52 @@ private:
                           : id == linked ? "Written to asset.extras.djehuti_asset_id: a re-send updates the same Engine asset."
                                          : "Linked to this export scope on export and written to asset.extras.djehuti_asset_id.",
                           juce::dontSendNotification);
+    }
+
+    static juce::String describe(const CadMeshReport& report)
+    {
+        const auto& level = report.levels.front(); double worst = 0.0;
+        for (const auto& part : level.parts) worst = std::max(worst, part.volumeErrorPercent);
+        return juce::String(level.triangles) + " triangles, " + juce::String(worst, 2) + "% volume error";
+    }
+
+public:
+    // Chooses a quality, measures it now (no worker thread) and returns the dialog as an image.
+    juce::Image render(const juce::String& qualityKey)
+    {
+        const int id = qualityKey == "fine" ? 2 : qualityKey == "low" ? 4 : qualityKey == "detail" ? 5 : qualityKey == "game" ? 6 : 1;
+        quality.setSelectedId(id, juce::dontSendNotification); qualityChanged();
+        auto s = settings(); CadExportPlan plan; juce::String error;
+        if (!service->planExport(s, plan, error)) return {};
+        const auto report = exporting::measureMesh(plan, { s.quality });
+        if (!report.ok) return {};
+        countLabel.setText(describe(report), juce::dontSendNotification);
+        resized();
+        juce::Image image(juce::Image::RGB, getWidth(), getHeight(), true);
+        juce::Graphics g(image); g.fillAll(kBackground); paintEntireComponent(g, false);
+        return image;
+    }
+
+private:
+    // Meshes the checked parts at the chosen quality on a worker thread (plans on this thread, from copies of the geometry) and reports the sizes.
+    void countTriangles()
+    {
+        if (job != nullptr || counting) return;
+        auto s = settings(); juce::String error; CadExportPlan plan;
+        if (!exporting::validateQuality(s.quality, error) || !service->planExport(s, plan, error)) { countLabel.setText(error, juce::dontSendNotification); return; }
+        counting = true; countButton.setEnabled(false); countLabel.setText("Meshing...", juce::dontSendNotification);
+        auto shared = std::make_shared<CadExportPlan>(std::move(plan)); const auto quality = s.quality;
+        juce::Thread::launch([safe = juce::Component::SafePointer<ExportDialog>(this), shared, quality]
+        {
+            const auto report = exporting::measureMesh(*shared, { quality });
+            juce::MessageManager::callAsync([safe, report]
+            {
+                if (safe == nullptr) return;
+                safe->counting = false; safe->countButton.setEnabled(true);
+                if (!report.ok) { safe->countLabel.setText(report.error, juce::dontSendNotification); return; }
+                safe->countLabel.setText(describe(report), juce::dontSendNotification);
+            });
+        });
     }
 
     void choose(bool thenExport)
@@ -357,7 +450,7 @@ private:
 
     void setRunning(bool running)
     {
-        for (juce::Component* c : { (juce::Component*) &format, (juce::Component*) &quality, (juce::Component*) &unitsBox, (juce::Component*) &upBox, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &path,
+        for (juce::Component* c : { (juce::Component*) &bambuToggle, (juce::Component*) &filamentMap, (juce::Component*) &format, (juce::Component*) &quality, (juce::Component*) &unitsBox, (juce::Component*) &upBox, (juce::Component*) &chordal, (juce::Component*) &angular, (juce::Component*) &path,
                                     (juce::Component*) &chooseButton, (juce::Component*) &assetId, (juce::Component*) &exportButton, (juce::Component*) &partsView, (juce::Component*) &allButton, (juce::Component*) &noneButton })
             c->setEnabled(!running);
         if (!running) { qualityChanged(); updateFileControls(); }
@@ -375,7 +468,14 @@ private:
     juce::Label formatLabel { {}, "Format" }, partsLabel { {}, "Parts" }, unitsLabel { {}, "Units and size" }, placementLabel { {}, "Placement" },
                 qualityLabel { {}, "Mesh quality" }, fileUnitsLabel { {}, "Units / axes" }, outputLabel { {}, "Output" }, assetLabel { {}, "Engine asset" }, summary, placementNote, formatNote, assetNote, status, chordalUnit, angularUnit;
     juce::ComboBox format, quality, unitsBox, upBox;
-    juce::TextEditor chordal, angular, path, assetId;
+    juce::TextEditor chordal, angular, path, filamentMap, assetId;
+    juce::ToggleButton relativeToggle { "Relative" };
+    juce::TextButton countButton { "Count triangles" };
+    juce::Label countLabel;
+    bool counting = false;
+    juce::ToggleButton bambuToggle { "Bambu Studio / OrcaSlicer compatibility (filament numbers per object)" };
+    juce::Label filamentLabel { {}, "Filaments" };
+    mutable juce::String filamentError;
     juce::String assetScope;   // export scope the asset field shows; empty when the format is not glTF
     juce::OwnedArray<juce::ToggleButton> partToggles;
     juce::StringArray extraIds;
@@ -400,4 +500,14 @@ void showCadExportDialog(std::shared_ptr<djehuti::cad::CadCommandService> servic
     options.useNativeTitleBar = true;
     options.resizable = false;
     options.launchAsync();
+}
+
+bool renderCadExportDialog(std::shared_ptr<djehuti::cad::CadCommandService> service, const juce::String& qualityKey, const juce::File& png)
+{
+    if (service == nullptr) return false;
+    ExportDialog dialog(std::move(service), {});
+    const auto image = dialog.render(qualityKey);
+    if (!image.isValid()) return false;
+    png.deleteFile(); juce::FileOutputStream out(png);
+    return out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out);
 }

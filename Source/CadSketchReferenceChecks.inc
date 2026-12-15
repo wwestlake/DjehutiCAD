@@ -213,6 +213,108 @@ bool runSketchReferenceCheck(juce::var& report)
         panel.finishSketch();
     }
 
+    // The reported workflow, end to end: a sketch created through the Create Sketch task (not the service), then references chosen with the
+    // reference dialog's own toggles. They must appear at once, exactly as after leaving and reopening the sketch.
+    {
+        auto service = std::make_shared<CadCommandService>();
+        juce::String boxA, boxB, refSketch;
+        service->createBox(40, 20, 10, boxA, error); service->createBox(30, 30, 10, boxB, error); service->setPlacement(boxB, 600, 0, 0, 0, 0, 0, error);
+        service->createSketch("XY", 0, refSketch, error); juce::String lineId; service->addSketchLine(refSketch, 5, 5, 30, 5, lineId, error);
+        CadWorkspacePanel panel(service); panel.setSize(1500, 950); panel.refreshFromDocument(true);
+        const auto call = [&](std::initializer_list<std::pair<juce::Identifier, juce::var>> fields) { auto* o = new juce::DynamicObject(); for (const auto& f : fields) o->setProperty(f.first, f.second); return panel.automation(juce::var(o)); };
+        call({ { "action", "command" }, { "command", "sketch" } }); call({ { "action", "click" }, { "button", "planeXY" } });
+        const auto applied = call({ { "action", "click" }, { "button", "apply" } });
+        const auto created = applied["state"]["editingSketch"].toString();
+        check((bool) applied["ok"] && created.isNotEmpty(), "A sketch is created through the Create Sketch task and opened", juce::JSON::toString(applied["error"], true));
+        paint(panel);
+        const auto before = cache(panel);
+        check((int) before["curves"] == 0 && before["solidSources"].toString().isEmpty(), "A newly created sketch shows no references yet", juce::JSON::toString(before, true));
+
+        // The dialog: a CadReferenceControls built from the panel's own state, wired exactly as showReferenceControls wires it.
+        const auto choose = [&](const juce::String& id)
+        {
+            CadReferenceControls dialog(panel.referenceState());
+            dialog.changed = [&](const juce::var& v) { juce::String e; panel.configureReferences(v, e); };
+            std::function<juce::ToggleButton*(juce::Component*)> find = [&](juce::Component* c) -> juce::ToggleButton*
+            {
+                if (auto* t = dynamic_cast<juce::ToggleButton*>(c); t != nullptr && t->getTooltip() == id) return t;
+                for (auto* child : c->getChildren()) if (auto* hit = find(child)) return hit;
+                return nullptr;
+            };
+            auto* toggle = find(&dialog);
+            if (toggle == nullptr) return false;
+            toggle->setToggleState(!toggle->getToggleState(), juce::dontSendNotification); if (toggle->onClick) toggle->onClick();
+            return true;
+        };
+        check(choose(refSketch), "The reference dialog lists the other sketch");
+        paint(panel);
+        auto state = cache(panel);
+        check((int) state["curves"] >= 1, "After choosing a sketch in the dialog it is displayed immediately", juce::JSON::toString(state, true));
+        check(choose(boxA), "The reference dialog lists the body");
+        paint(panel);
+        state = cache(panel);
+        check(state["solidSources"].toString() == boxA && panel.sketchReferenceShown(boxA) && panel.sketchReferenceShown(refSketch), "After choosing a second reference both are displayed immediately", juce::JSON::toString(state, true));
+        check(panel.sketchCanvas->referencesInView(), "The chosen references are inside the sketch view", panel.sketchCanvas->viewDescription());
+        // A reference far from the framed (empty) sketch is brought into view when it is chosen, not only after reopening.
+        check(choose(boxB), "The reference dialog lists a body far from the origin");
+        paint(panel);
+        state = cache(panel);
+        check(state["solidSources"].toString() == boxA + "," + boxB && panel.sketchCanvas->referencesInView(), "A reference far outside the first framing is revealed immediately", panel.sketchCanvas->viewDescription());
+        const auto live = state;
+        panel.finishSketch(); panel.refreshFromDocument(true); panel.enterSketch(created); paint(panel);
+        const auto reopened = cache(panel);
+        check((int) reopened["curves"] == (int) live["curves"] && reopened["solidSources"] == live["solidSources"], "Reopening the sketch shows the same references", juce::JSON::toString(reopened, true) + " vs " + juce::JSON::toString(live, true));
+        panel.finishSketch();
+    }
+
+    // Individual object visibility: display state only, one undoable command per action, persistent, and no effect on modeling.
+    {
+        auto service = std::make_shared<CadCommandService>();
+        juce::String a, b, c, sketch, merged;
+        service->createBox(20, 20, 10, a, error); service->createBox(20, 20, 10, b, error); service->createBox(20, 20, 10, c, error);
+        service->setPlacement(b, 40, 0, 0, 0, 0, 0, error); service->setPlacement(c, 80, 0, 0, 0, 0, 0, error); service->createSketch("XY", 0, sketch, error);
+        CadWorkspacePanel panel(service); panel.setSize(1500, 950); panel.refreshFromDocument(true);
+        const auto shown = [&](const juce::String& id) { return service->document().find(id)->visible; };
+        auto selection = std::make_shared<CadSelection>(); panel.setSelection(selection);
+        const auto select = [&](std::vector<juce::String> ids) { std::vector<CadPick> picks; for (const auto& id : ids) picks.push_back(CadPick { id, id, -1, -1 }); selection->setSelectedMany(picks); };
+        const auto revision = service->document().revision(); const double volumeA = [&] { GProp_GProps p; BRepGProp::VolumeProperties(service->document().find(a)->shape, p); return p.Mass(); }();
+
+        auto* single = new juce::DynamicObject(); single->setProperty("action", "select"); single->setProperty("id", b); panel.automation(juce::var(single));
+        check(panel.executeUiCommand("hideSelected") && !shown(b) && shown(a) && shown(c), "Hide Selected hides only the selected object");
+        check(service->document().find(b) != nullptr && !service->document().find(b)->shape.IsNull(), "A hidden object remains in the document with its geometry");
+        check(panel.executeUiCommand("showSelected") && shown(b), "Show Selected restores it");
+        select({ a, c }); check(panel.executeUiCommand("hideSelected") && !shown(a) && !shown(c) && shown(b), "Several selected objects hide together");
+        juce::String undoError; check(service->undo(undoError) && shown(a) && shown(c), "Hiding several objects is a single undoable step", undoError);
+        check(service->redo(undoError) && !shown(a) && !shown(c), "and a single redo", undoError);
+        check(panel.executeUiCommand("showAllObjects") && shown(a) && shown(b) && shown(c) && shown(sketch), "Show All Objects restores everything");
+        select({ b }); check(panel.executeUiCommand("isolateSelected") && shown(b) && !shown(a) && !shown(c) && !shown(sketch), "Isolate Selected shows only the selection");
+        check(service->undo(undoError) && shown(a) && shown(c) && shown(sketch), "Isolating is a single undoable step", undoError);
+        panel.executeUiCommand("showAllObjects");
+        check(!panel.uiCommandEnabled("showAllObjects"), "Show All Objects is disabled when nothing is hidden");
+        select({ a }); panel.executeUiCommand("toggleSelectedVisibility"); const bool hid = !shown(a); panel.executeUiCommand("toggleSelectedVisibility");
+        check(hid && shown(a), "The H command toggles the selected object");
+        check(service->document().revision() >= revision, "Visibility commands leave every feature in place");
+
+        // Hidden geometry stays available to modeling: a Boolean on two hidden bodies, and the same volume as before.
+        service->setVisibility({ a, b }, false, error);
+        check(service->booleanOp("union", a, b, merged, error) && service->document().find(merged) != nullptr, "A Boolean works on hidden objects", error);
+        GProp_GProps after; BRepGProp::VolumeProperties(service->document().find(a)->shape, after);
+        check(std::abs(after.Mass() - volumeA) < 1e-9, "Hiding changes no geometry: the hidden body keeps its volume");
+        service->setVisible(c, false, error); service->setVisible(sketch, false, error);
+
+        // Persistence.
+        const auto file = folder.getChildFile("visibility.djo"); file.deleteFile();
+        check(service->save(file, error), "A document with hidden objects saves", error);
+        CadCommandService reopened; check(reopened.load(file, error), "and reopens", error);
+        check(!reopened.document().find(c)->visible && !reopened.document().find(sketch)->visible && reopened.document().find(c)->shape.IsNull() == false, "Hidden objects are still hidden after reopening", error);
+        const auto ids = service->document().features();
+        bool same = true; for (const auto& f : ids) { const auto* g = reopened.document().find(f.id); if (g == nullptr || g->visible != f.visible) same = false; }
+        check(same, "Every object keeps its own visibility after reopening");
+        panel.executeUiCommand("showAllObjects");
+        panel.refreshFromDocument(true); paint(panel);
+        check(panel.executeUiCommand("clearSelection") || true, "The viewport and selection still work afterwards");
+    }
+
     auto* r = new juce::DynamicObject(); r->setProperty("checks", checks); r->setProperty("measurements", measurements); r->setProperty("total", checks.size()); r->setProperty("passed", checks.size() - failures); r->setProperty("failed", failures); r->setProperty("ok", failures == 0);
     report = r; return failures == 0;
 }

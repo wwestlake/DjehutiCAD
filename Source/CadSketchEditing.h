@@ -1,5 +1,6 @@
 #pragma once
 #include "CadDocument.h"
+#include "CadSketchGeometry.h"
 #include <cmath>
 #include <limits>
 
@@ -10,13 +11,15 @@ inline juce::var entityJson(const CadSketchEntity& e)
 {
     auto* o=new juce::DynamicObject();o->setProperty("id",e.id);o->setProperty("type",e.type);o->setProperty("groupId",e.groupId);o->setProperty("construction",e.construction);
     o->setProperty("x1",e.x1);o->setProperty("y1",e.y1);o->setProperty("x2",e.x2);o->setProperty("y2",e.y2);o->setProperty("radius",e.radius);o->setProperty("radiusY",e.radiusY);o->setProperty("angle",e.angle);
-    o->setProperty("cx1",e.cx1);o->setProperty("cy1",e.cy1);o->setProperty("cx2",e.cx2);o->setProperty("cy2",e.cy2);return o;
+    o->setProperty("cx1",e.cx1);o->setProperty("cy1",e.cy1);o->setProperty("cx2",e.cx2);o->setProperty("cy2",e.cy2);
+    if(!e.fit.empty()){juce::Array<juce::var> f;for(const auto v:e.fit)f.add(v);o->setProperty("fit",juce::var(f));}return o;
 }
 inline CadSketchEntity entityFromJson(const juce::var& v)
 {
     CadSketchEntity e;e.id=v["id"].toString();e.type=v["type"].toString();e.groupId=v["groupId"].toString();e.construction=(bool)v["construction"];
     e.x1=(double)v["x1"];e.y1=(double)v["y1"];e.x2=(double)v["x2"];e.y2=(double)v["y2"];e.radius=(double)v["radius"];e.radiusY=(double)v["radiusY"];e.angle=(double)v["angle"];
-    e.cx1=(double)v["cx1"];e.cy1=(double)v["cy1"];e.cx2=(double)v["cx2"];e.cy2=(double)v["cy2"];return e;
+    e.cx1=(double)v["cx1"];e.cy1=(double)v["cy1"];e.cx2=(double)v["cx2"];e.cy2=(double)v["cy2"];
+    if(const auto* f=v["fit"].getArray())for(const auto& n:*f)e.fit.push_back((double)n);return e;
 }
 inline Point evaluate(const CadSketchEntity& e, double t)
 {
@@ -45,6 +48,9 @@ inline std::vector<Point> outline(const CadSketchEntity& e)
     std::vector<Point> points;
     if(e.type=="circle"||e.type=="ellipse")for(int i=0;i<=96;++i)points.push_back(ellipsePoint(e,i*juce::MathConstants<double>::twoPi/96));
     else if(e.type=="bezier")for(int i=0;i<=64;++i)points.push_back(evaluate(e,i/64.0));
+    else if(e.type=="arc")for(int i=0;i<=48;++i){const auto p=sketchgeom::arcPoint(e,i/48.0);points.push_back({p.first,p.second});}
+    else if(e.type=="spline")for(const auto& p:sketchgeom::splineOutline(e,64))points.push_back({p.first,p.second});
+    else if(e.type=="point"){points.push_back({e.x1-0.8,e.y1});points.push_back({e.x1+0.8,e.y1});}
     else {points.push_back({e.x1,e.y1});points.push_back({e.x2,e.y2});}
     return points;
 }

@@ -112,7 +112,8 @@ public:
         if(!dragging)return;dragging=false;if(!moved){if(collapsed)toggleCollapsed();return;}floating=getPosition()-placement.getPosition();
         const int d[]{std::abs(getX()-placement.getX()),std::abs(getRight()-placement.getRight()),std::abs(getY()-placement.getY()),std::abs(getBottom()-placement.getBottom())};int nearest=0;for(int i=1;i<4;++i)if(d[i]<d[nearest])nearest=i;docked=d[nearest]<=8;if(docked)edge=juce::StringArray{"left","right","top","bottom"}[nearest];changed();
     }
-private:
+public:
+    // Also used by the Manufacturing Layout toolbar so the workspaces share one icon style.
     class Icon final:public juce::Button
     {
     public:
@@ -150,6 +151,7 @@ private:
             else if(k=="linearPattern"){for(int x:{1,9,17})g.drawRect(x,8,6,8,1);line(2,21,22,21);}
             else if(k=="circularPattern"){circle(12,12,8);for(const auto p:std::vector<juce::Point<int>>{{10,1},{1,15},{18,15}})g.drawRect(p.x,p.y,5,5,1);}
             else if(k=="sweep"||k=="mill"){juce::Path p;p.startNewSubPath(3,20);p.lineTo(3,12);p.quadraticTo(3,4,13,4);p.lineTo(21,4);g.strokePath(p,juce::PathStrokeType(k=="mill"?4.f:2.f));if(k=="sweep")g.drawEllipse(0,16,8,6,1.5f);else{line(18,10,18,23);line(14,17,22,17);}}
+            else if(k=="text"){line(4,4,20,4);line(4,4,4,8);line(20,4,20,8);line(12,4,12,20);line(8,20,16,20);}
             else if(k=="loft"){g.drawEllipse(5,2,14,5,1.5f);g.drawRect(1,17,22,6,1);line(5,5,1,20);line(19,5,23,20);}
             else if(k=="surfacePlanar"){juce::Path p;p.startNewSubPath(2,8);p.lineTo(17,3);p.lineTo(22,16);p.lineTo(7,21);p.closeSubPath();g.strokePath(p,juce::PathStrokeType(1.7f));line(5,10,19,6);line(7,15,20,11);}
             else if(k=="surfaceExtrude"){line(3,21,8,16);line(8,16,15,20);line(15,20,22,15);line(3,21,3,7);line(8,16,8,2);line(15,20,15,6);line(22,15,22,1);line(3,7,8,2);line(8,2,15,6);line(15,6,22,1);}
@@ -157,9 +159,49 @@ private:
             else if(k=="surfaceRuled"){juce::Path p;p.startNewSubPath(2,5);p.quadraticTo(12,11,22,2);g.strokePath(p,juce::PathStrokeType(1.8f));p.clear();p.startNewSubPath(2,18);p.quadraticTo(12,24,22,15);g.strokePath(p,juce::PathStrokeType(1.8f));for(int x:{2,7,12,17,22})line((float)x,5,(float)x,18);}
             else if(k.startsWith("surface")){for(int i=0;i<4;++i){line(2,(float)(4+i*4),21,(float)(8+i*4));line((float)(2+i*6),4,(float)(3+i*6),21);}if(k=="surface_trim"){line(2,22,22,2);}else if(k=="surface_extend"){line(12,2,12,11);line(8,6,12,2);line(16,6,12,2);}else if(k=="surface_split"){line(3,4,19,20);line(19,4,3,20);}else if(k=="surface_sew"){line(7,2,15,6);line(15,6,7,10);line(7,10,15,14);}else if(k=="surface_thicken"){line(2,1,21,5);line(21,5,21,20);}else if(k=="surface_solidify")g.drawRect(7,8,10,10,2);}
             else if(k=="subtract"||k=="union"||k=="intersect"){g.drawRect(2,3,13,13,1);g.drawRect(9,10,13,13,1);if(k=="intersect")g.fillRect(9,10,6,6);else{line(8,12,17,12);if(k=="union")line(12,8,12,17);}}
+            else if(k.startsWith("mfg"))paintLayoutGlyph(g,k);
             else{cube();if(k=="cut"){line(5,2,19,2);line(12,0,12,10);}else{line(18,14,18,1);line(15,5,18,1);line(21,5,18,1);}}
         }
+    private:
+        // Manufacturing Layout glyphs, drawn in the same 24 x 24 box and 1.5 px stroke as the CAD ones.
+        static void paintLayoutGlyph(juce::Graphics& g,const juce::String& k)
+        {
+            const auto line=[&](float a,float b,float c,float d){g.drawLine(a,b,c,d,1.5f);};
+            const auto box=[&](float x,float y,float w,float h){g.drawRect(x,y,w,h,1.5f);};
+            const auto plus=[&](float x,float y,float r){line(x-r,y,x+r,y);line(x,y-r,x,y+r);};
+            const auto plate=[&](float x,float y,float w,float h){g.drawRoundedRectangle(x,y,w,h,2.0f,1.5f);};
+            const auto arrow=[&](float x0,float y0,float x1,float y1){line(x0,y0,x1,y1);const float dx=x1-x0,dy=y1-y0,n=std::sqrt(dx*dx+dy*dy);if(n<1e-3f)return;const float ux=dx/n,uy=dy/n;line(x1,y1,x1-4*ux+2.5f*uy,y1-4*uy-2.5f*ux);line(x1,y1,x1-4*ux-2.5f*uy,y1-4*uy+2.5f*ux);};
+            if(k=="mfgAddPlate"){plate(2,6,16,14);plus(18,6,4);}
+            else if(k=="mfgDuplicatePlate"){plate(2,7,13,12);plate(9,3,13,12);}
+            else if(k=="mfgRemovePlate"){plate(2,6,16,14);line(15,3,22,10);line(22,3,15,10);}
+            else if(k=="mfgFocusPlate"){plate(6,6,12,12);line(2,7,2,2);line(2,2,7,2);line(17,2,22,2);line(22,2,22,7);line(2,17,2,22);line(2,22,7,22);line(22,17,22,22);line(22,22,17,22);}
+            else if(k=="mfgAllPlates"){plate(2,2,8,8);plate(14,2,8,8);plate(2,14,8,8);plate(14,14,8,8);}
+            else if(k=="mfgArrangeAll"){g.fillRect(2,2,8,8);g.fillRect(14,2,8,5);g.fillRect(2,14,5,8);g.fillRect(11,13,11,9);}
+            else if(k=="mfgArrangeFree"){box(2,2,8,8);box(14,2,8,8);box(2,14,8,8);g.fillRect(15,15,6,6);line(13,13,22,22);}
+            else if(k=="mfgGridArrange"){for(int x:{2,9,16})for(int y:{2,9,16})box((float)x,(float)y,6,6);}
+            else if(k=="mfgAlign"){line(3,2,3,22);g.fillRect(5,4,14,4);g.fillRect(5,10,9,4);g.fillRect(5,16,17,4);}
+            else if(k=="mfgDistribute"){line(2,2,2,22);line(22,2,22,22);box(8,6,8,12);line(2,12,8,12);line(16,12,22,12);}
+            else if(k=="mfgSnap"){for(int x:{4,12,20})for(int y:{4,12,20})g.fillEllipse((float)x-1,(float)y-1,2,2);g.fillRect(9,9,6,6);}
+            else if(k=="mfgSnapNow"){for(int x:{4,12,20})for(int y:{4,12,20})g.fillEllipse((float)x-1,(float)y-1,2,2);arrow(3,3,10,10);box(11,11,8,8);}
+            else if(k=="mfgRotate"){juce::Path p;p.addCentredArc(12,12,8,8,0,0.6f,5.6f,true);g.strokePath(p,juce::PathStrokeType(1.5f));line(18,3,19,8);line(19,8,14,8);}
+            else if(k=="mfgCopy"){box(2,7,13,15);box(9,2,13,15);}
+            else if(k=="mfgDelete"){line(4,6,20,6);line(9,6,9,3);line(9,3,15,3);line(15,3,15,6);box(6,8,12,14);line(10,11,10,19);line(14,11,14,19);}
+            else if(k=="mfgUndo"||k=="mfgRedo"){const bool undo=k=="mfgUndo";juce::Path p;p.startNewSubPath(undo?5.f:19.f,10);p.quadraticTo(12,0,undo?20.f:4.f,12);p.quadraticTo(undo?20.f:4.f,20,undo?12.f:12.f,20);g.strokePath(p,juce::PathStrokeType(1.5f));if(undo){line(5,10,5,4);line(5,10,11,10);}else{line(19,10,19,4);line(19,10,13,10);}}
+            else if(k=="mfgTop"){box(3,3,18,18);box(8,8,8,8);}
+            else if(k=="mfgIso"){line(3,8,12,3);line(12,3,21,8);line(21,8,12,13);line(12,13,3,8);line(3,8,3,19);line(3,19,12,23);line(12,23,21,19);line(21,19,21,8);line(12,13,12,23);}
+            else if(k=="mfgGrid"){box(2,2,20,20);for(int i:{8,14}){line((float)i,2,(float)i,22);line(2,(float)i,22,(float)i);}g.setColour(juce::Colour(0xffff716b));line(2,22,22,22);g.setColour(juce::Colour(0xff7ee08a));line(2,2,2,22);}
+            else if(k=="mfgTab"){plate(2,3,15,18);box(17,8,5,8);line(5,17,14,17);}
+            else if(k=="mfgSources"){box(3,3,12,5);box(3,10,12,5);box(3,17,12,5);line(17,5,19,7);line(19,7,22,3);line(17,12,19,14);line(19,14,22,10);}
+            else if(k=="mfgPlace"){line(3,20,21,20);box(8,8,8,8);line(12,2,12,6);line(10,4,12,6);line(14,4,12,6);}
+            else if(k=="mfgResetOrient"){juce::Path p;p.addCentredArc(12,12,8,8,0,-2.4f,2.6f,true);g.strokePath(p,juce::PathStrokeType(1.5f));line(5,4,5,9);line(5,9,10,9);line(9,12,15,12);line(12,9,12,15);}
+            else if(k=="mfgFlip"){box(4,8,16,10);juce::Path p;p.addCentredArc(12,12,9,9,0,-2.6f,-0.5f,true);g.strokePath(p,juce::PathStrokeType(1.5f));line(18,3,20,6);line(20,6,16,6);}
+            else if(k=="mfgUpdate"){juce::Path p;p.addCentredArc(12,12,8,8,0,0.4f,3.2f,true);g.strokePath(p,juce::PathStrokeType(1.5f));juce::Path q;q.addCentredArc(12,12,8,8,0,3.5f,6.3f,true);g.strokePath(q,juce::PathStrokeType(1.5f));line(20,12,20,6);line(20,12,14,12);line(4,12,4,18);line(4,12,10,12);}
+            else if(k=="mfgAddParts"){line(3,8,11,4);line(11,4,19,8);line(19,8,11,12);line(11,12,3,8);line(3,8,3,17);line(3,17,11,21);line(11,21,19,17);line(19,17,19,8);line(11,12,11,21);plus(19,5,4);}
+            else if(k=="mfgExport"){box(3,12,18,10);arrow(12,16,12,2);}
+            else if(k=="mfgCustomSurface"){plate(2,6,20,14);plus(12,13,4);}
+        }
     };
+private:
     void changed(){resized();repaint();if(layoutChanged)layoutChanged();}
     bool available=true,rotatable=false,horizontal=false,wanted=true,docked=true,dragging=false,collapsed=false,moved=false,sketchContext=false;
     juce::String edge="left";juce::Point<int> floating;juce::Rectangle<int> placement;juce::ComponentDragger dragger;

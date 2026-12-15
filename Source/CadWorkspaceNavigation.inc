@@ -42,7 +42,7 @@ bool CadWorkspacePanel::handleModelKey(const juce::KeyPress& key)
         if(ids.isEmpty()&&selectedId.isNotEmpty())ids.add(selectedId);for(const auto& id:ids)deleteFeature(id);if(selection)selection->clear();return !ids.isEmpty();
     }
     if(mods.isAnyModifierKeyDown())return false;
-    const std::pair<int,const char*> commands[]{{'1',"bodyMode"},{'2',"faceMode"},{'3',"edgeMode"},{'V',"pointer"},{'B',"boxSelect"},{'C',"circleSelect"},{'M',"multipleSelect"},{'T',"transform"}};
+    const std::pair<int,const char*> commands[]{{'1',"bodyMode"},{'2',"faceMode"},{'3',"edgeMode"},{'V',"pointer"},{'B',"boxSelect"},{'C',"circleSelect"},{'M',"multipleSelect"},{'T',"transform"},{'H',"toggleSelectedVisibility"}};
     for(const auto& pair:commands)if(code==pair.first)return executeUiCommand(pair.second);return false;
 }
 bool CadWorkspacePanel::sketchShown(const juce::String& id) const

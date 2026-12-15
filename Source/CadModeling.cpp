@@ -1,7 +1,14 @@
+#include "CadSketchGeometry.h"
 #include "CadDocument.h"
 #include "CadGear.h"
 #include "CadDinRail.h"
 #include "CadTSlot.h"
+#include "CadText.h"
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <BRepGProp.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
@@ -124,6 +131,7 @@ juce::var modelingDefaults(const juce::String& type)
     if(gear::isGearType(type))return gear::defaults();
     if(din::isDinType(type))return din::defaults(type);
     if(tslot::isTSlotType(type))return tslot::defaults(type);
+    if(text::isTextType(type))return text::defaults();
     auto p=object();auto* o=p.getDynamicObject();o->setProperty("target","");
     if(type=="sweep")
     {o->setProperty("operation","new");o->setProperty("profile","");o->setProperty("path",pathDefault());o->setProperty("orientation","transport");o->setProperty("binormal",juce::Array<juce::var>{0,0,1});o->setProperty("alignProfile",true);o->setProperty("rollDegrees",0.0);o->setProperty("twistDegrees",0.0);o->setProperty("transition","round");}
@@ -151,7 +159,7 @@ juce::StringArray modelingDependencies(const juce::var& p)
         else {if(p["profile"].toString().isNotEmpty())ids.add(p["profile"].toString());if(method=="sweep")for(const auto* key:{"sketch","feature"})if(p["path"][key].toString().isNotEmpty())ids.addIfNotAlreadyThere(p["path"][key].toString());}
         return ids;
     }
-    for(const auto* key:{"profile","region","target","parent"})if(p[key].toString().isNotEmpty())ids.addIfNotAlreadyThere(p[key].toString());
+    for(const auto* key:{"profile","region","target","parent","inlayOf"})if(p[key].toString().isNotEmpty())ids.addIfNotAlreadyThere(p[key].toString());
     for(const auto* key:{"sections","sources"})if(const auto* values=p[key].getArray())for(const auto& v:*values)ids.addIfNotAlreadyThere(v.isObject()?v["feature"].toString():v.toString());
     for(const auto* key:{"sketch","feature"})if(p["tool"][key].toString().isNotEmpty())ids.addIfNotAlreadyThere(p["tool"][key].toString());
     for(const auto* key:{"sketch","feature"})if(p["toward"][key].toString().isNotEmpty())ids.addIfNotAlreadyThere(p["toward"][key].toString());
@@ -165,6 +173,7 @@ bool validateModeling(const juce::String& type,const juce::var& p,juce::String& 
     if(gear::isGearType(type))return gear::validate(p,error);
     if(din::isDinType(type))return din::validate(type,p,error);
     if(tslot::isTSlotType(type))return tslot::validate(type,p,error);
+    if(text::isTextType(type))return text::validate(p,error);
     const auto fail=[&](const juce::String& e){error=e;return false;};if(!isModelingType(type)||!p.isObject())return fail("Invalid modeling definition.");
     const auto defaults=modelingDefaults(type);for(const auto& v:p.getDynamicObject()->getProperties())if(!defaults.hasProperty(v.name))return fail("Unknown parameter: "+v.name.toString());
     if(!p["target"].isString())return fail("Target must be a stable body ID.");
@@ -226,6 +235,7 @@ TopoDS_Wire CadDocument::modelingPath(const juce::var& p,const CadSketchFrame* o
             if(e.type=="line")edges->Append(BRepBuilderAPI_MakeEdge(at(e.x1,e.y1),at(e.x2,e.y2)).Edge());
             else if(e.type=="circle")edges->Append(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(at(e.x1,e.y1),frame.normal,frame.u),e.radius)).Edge());
             else if(e.type=="bezier"){TColgp_Array1OfPnt poles(1,4);poles(1)=at(e.x1,e.y1);poles(2)=at(e.cx1,e.cy1);poles(3)=at(e.cx2,e.cy2);poles(4)=at(e.x2,e.y2);edges->Append(BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(new Geom_BezierCurve(poles))).Edge());}
+            else if(e.type=="arc"||e.type=="spline"){TopoDS_Edge built;if(!sketchgeom::makeSegmentEdge(e,frame,built,error))return {};edges->Append(built);}
             else {error="Unsupported path entity: "+e.type;return {};}
         }
         if(p["entities"].size()>0&&found.size()!=p["entities"].size()){error="A selected path entity no longer exists.";return {};}
@@ -246,6 +256,7 @@ TopoDS_Wire CadDocument::modelingPath(const juce::var& p,const CadSketchFrame* o
 TopoDS_Shape CadDocument::evaluateModeling(const CadFeature& feature,CadFaceOrigins& origins,juce::String& error,juce::StringArray& active,bool surfaceOutput)
 {
     if(isSurfaceType(feature.type))return evaluateSurface(feature,origins,error,active);
+    if(text::isTextType(feature.type))return evaluateText(feature,origins,error,active);
     if(tslot::isTSlotType(feature.type)){tslot::FaceNames names;auto shape=tslot::build(feature.type,feature.modeling,feature.id,names,error);if(shape.IsNull())return {};origins=names;return shape;}
     if(din::isDinType(feature.type)){din::FaceNames names;auto shape=din::build(feature.type,feature.modeling,feature.id,names,error);if(shape.IsNull())return {};origins=names;return shape;}
     if(gear::isGearType(feature.type)){gear::FaceNames names;auto shape=gear::build(feature.modeling,feature.id,names,error);if(shape.IsNull())return {};origins=names;return shape;}
@@ -350,6 +361,104 @@ TopoDS_Shape CadDocument::evaluateModeling(const CadFeature& feature,CadFaceOrig
     const auto delta=volume(result)-volume(target);if(mode=="add"?delta<=std::max(1e-8,volume(target)*1e-12):-delta<=std::max(1e-8,volume(target)*1e-12)){error="The operation does not change target material. Check placement, depth and mode.";return {};}nameRemaining(result,feature.id,origins);return result;
 }
 
+// Lettering (CadText.h): the letters are built from the font outlines in a local frame on the placement plane, then
+// extruded, embossed onto, engraved into or inlaid in the target. The inlay companion (operation "inlay_body") is the
+// matching letter solid, inset by the fit clearance, so changing the recess feature regenerates both.
+TopoDS_Shape CadDocument::evaluateText(const CadFeature& feature,CadFaceOrigins& origins,juce::String& error,juce::StringArray& active)
+{
+    auto p=feature.modeling;if(!text::validate(p,error))return {};
+    auto mode=p["operation"].toString();
+    if(mode=="inlay_body")
+    {
+        const auto* recess=find(p["inlayOf"].toString());
+        if(recess==nullptr||recess->type!="text"||recess->modeling["operation"].toString()!="inlay"){error="The inlay's recess feature is missing or is no longer an inlay.";return {};}
+        p=copyJson(recess->modeling);p.getDynamicObject()->setProperty("operation","inlay_body");p.getDynamicObject()->setProperty("inlayOf",recess->id);
+    }
+    // Placement frame: a principal plane or a named planar face. The text reads along u with v up, seen from the normal side.
+    CadSketchFrame frame;TopoDS_Face support;const auto reference=p["reference"];const auto kind=reference["type"].toString();
+    if(kind=="face"){if(!holeSupport(reference["feature"].toString(),reference["face"].toString(),frame,support,error,active))return {};GProp_GProps centre;BRepGProp::SurfaceProperties(support,centre);frame.origin=centre.CentreOfMass();}
+    else
+    {
+        frame.origin=gp_Pnt(0,0,0);
+        if(kind=="XY"){frame.normal=gp::DZ();frame.u=gp::DX();frame.v=gp::DY();}
+        else if(kind=="XZ"){frame.normal=gp_Dir(0,-1,0);frame.u=gp::DX();frame.v=gp::DZ();}
+        else {frame.normal=gp::DX();frame.u=gp::DY();frame.v=gp::DZ();}
+    }
+    if((bool)reference.getProperty("reverse",false)){frame.normal.Reverse();frame.u.Reverse();}
+    const auto anchor=frame.origin.Translated(gp_Vec(frame.u)*(double)p["uMm"]+gp_Vec(frame.v)*(double)p["vMm"]);
+    const auto rotated=frame.u.Rotated(gp_Ax1(anchor,frame.normal),(double)p["rotationDegrees"]*juce::MathConstants<double>::pi/180.0);
+    gp_Trsf place;place.SetDisplacement(gp_Ax3(),gp_Ax3(anchor,frame.normal,rotated));
+
+    text::LetterFaces letters;if(!text::buildLetterFaces(p,letters,error))return {};
+    const double depth=(double)p["depthMm"],overlap=0.05;
+    double below=0,above=depth,inset=0;
+    if(mode=="emboss"){below=overlap;above=depth;}
+    else if(mode=="engrave"||mode=="inlay"){below=depth;above=overlap;}
+    else if(mode=="inlay_body"){below=depth;above=0;inset=(double)p["clearanceMm"];}
+    auto raw=text::extrudeLetters(letters,below,above,inset,error);if(raw.IsNull())return {};
+    const auto tool=BRepBuilderAPI_Transform(raw,place,true).Shape();
+
+    // Persistent names for the planar letter faces (top, floor); side walls are named by their order.
+    CadFaceOrigins toolNames;int topIndex=0,floorIndex=0,wallIndex=0;
+    for(TopExp_Explorer ex(tool,TopAbs_FACE);ex.More();ex.Next())
+    {
+        const auto face=TopoDS::Face(ex.Current());BRepAdaptor_Surface surface(face);
+        if(surface.GetType()==GeomAbs_Plane)
+        {
+            auto n=surface.Plane().Axis().Direction();if(face.Orientation()==TopAbs_REVERSED)n.Reverse();
+            if(std::abs(n.Dot(frame.normal))>1-1e-6)
+            {
+                if(n.Dot(frame.normal)>0){toolNames.push_back({face,{feature.id+"/top:"+juce::String(topIndex++)}});continue;}
+                toolNames.push_back({face,{feature.id+"/floor:"+juce::String(floorIndex++)}});continue;
+            }
+        }
+        toolNames.push_back({face,{feature.id+"/wall:"+juce::String(wallIndex++)}});
+    }
+    if(mode=="extrude"||mode=="inlay_body")
+    {
+        // Separate letters may touch or overlap slightly (kerning), so the whole-compound self-intersection test of solid() does not apply; each letter is checked.
+        if(!BRepCheck_Analyzer(tool,true).IsValid()){error="The lettering produced invalid geometry.";return {};}
+        for(TopExp_Explorer ex(tool,TopAbs_SOLID);ex.More();ex.Next())if(!(volume(ex.Current())>1e-10)){error="A letter produced an empty or inverted solid.";return {};}
+        origins=toolNames;nameRemaining(tool,feature.id,origins);return tool;
+    }
+
+    CadFaceOrigins targetNames;const auto target=evaluate(p["target"].toString(),error,active,&targetNames);
+    if(target.IsNull()||!solid(target,error))return {};
+    if(!support.IsNull()&&mode!="engrave")
+    {
+        // Raised or inlaid letters must sit wholly on the chosen face; anything hanging over its edge would float in the air.
+        try
+        {
+            TopoDS_Compound footprint;BRep_Builder builder;builder.MakeCompound(footprint);
+            for(const auto& face:letters.faces)builder.Add(footprint,BRepBuilderAPI_Transform(face,place,true).Shape());
+            BRepAlgoAPI_Common common(footprint,support);common.Build();
+            GProp_GProps props;if(common.IsDone()&&!common.HasErrors())BRepGProp::SurfaceProperties(common.Shape(),props);
+            if(!common.IsDone()||common.HasErrors()||props.Mass()<letters.area*(1.0-1e-4)-1e-6)
+            {error="The lettering does not fit on the selected face ("+juce::String(juce::jlimit(0.0,100.0,100.0*(1.0-(common.IsDone()?props.Mass():0.0)/letters.area)),1)+"% of the letters hangs over its edge). Reduce the height, change the alignment or position, or choose a larger face.";return {};}
+        }
+        catch(const Standard_Failure&){error="The lettering could not be checked against the selected face.";return {};}
+    }
+    BRepBuilderAPI_Copy copied(target,true,false);auto all=mapNames(copied,targetNames,copied.Shape());all.insert(all.end(),toolNames.begin(),toolNames.end());TopoDS_Shape result;
+    const auto run=[&](auto& op)->bool
+    {
+        op.Build();bool good=op.IsDone()&&!op.HasErrors()&&!op.Shape().IsNull()&&TopExp_Explorer(op.Shape(),TopAbs_SOLID).More()&&BRepCheck_Analyzer(op.Shape(),true).IsValid();if(good)for(TopExp_Explorer ex(op.Shape(),TopAbs_SOLID);ex.More();ex.Next())if(!(volume(ex.Current())>1e-10))good=false;if(!good){error=juce::String(mode=="emboss"?"Embossing":"Cutting")+" the lettering failed: the Boolean operation could not combine the letters with the body. Try a slightly different depth, position or height.";return false;}
+        result=op.Shape();origins=mapNames(op,all,result);CadTopologyEvolution history;history.featureId=feature.id;
+        for(const auto kindOfShape:{TopAbs_FACE,TopAbs_EDGE})for(TopExp_Explorer ex(target,kindOfShape);ex.More();ex.Next()){const auto image=copied.ModifiedShape(ex.Current());for(TopTools_ListIteratorOfListOfShape it(op.Modified(image));it.More();it.Next())history.modified.push_back({ex.Current(),it.Value()});for(TopTools_ListIteratorOfListOfShape it(op.Generated(image));it.More();it.Next())history.generated.push_back({ex.Current(),it.Value()});if(op.IsDeleted(image))history.deleted.push_back(ex.Current());}
+        operationHistory.push_back(std::move(history));return true;
+    };
+    try
+    {
+        TopTools_ListOfShape arguments,tools;arguments.Append(copied.Shape());
+        for(TopExp_Explorer ex(tool,TopAbs_SOLID);ex.More();ex.Next())tools.Append(ex.Current());   // letters are separate tools so touching letters do not interfere
+        if(mode=="emboss"){BRepAlgoAPI_Fuse op;op.SetArguments(arguments);op.SetTools(tools);if(!run(op))return {};}
+        else {BRepAlgoAPI_Cut op;op.SetArguments(arguments);op.SetTools(tools);if(!run(op))return {};}
+    }
+    catch(const Standard_Failure& failure){error=juce::String("The lettering operation failed: ")+failure.GetMessageString();return {};}
+    const auto delta=volume(result)-volume(target);
+    if(mode=="emboss"?delta<=std::max(1e-8,volume(target)*1e-12):-delta<=std::max(1e-8,volume(target)*1e-12)){error=mode=="emboss"?"The raised lettering adds no material. Check that it lies on the body's surface.":"The lettering removes no material. Check that it lies on the body and that the depth is greater than zero.";return {};}
+    nameRemaining(result,feature.id,origins);return result;
+}
+
 std::shared_ptr<const CadRenderSnapshot> CadDocument::modelingPreview(const juce::String& type,const juce::var& args,juce::var& result,juce::String& error) const
 {
     CadDocument draft;draft.geometryCache=geometryCache;if(!draft.deserialize(serialize(),error))return {};auto request=copyJson(args);request.getDynamicObject()->setProperty("action",args["id"].toString().isEmpty()?"create":"update");result=draft.modelingCommand(type,request);if(!(bool)result["ok"]){error=result["error"].toString();return {};}
@@ -397,7 +506,7 @@ juce::var CadDocument::modelingCommand(const juce::String& type,const juce::var&
         for(const auto& dependency:modelingDependencies(p))if(dependency==id||find(dependency)==nullptr)return fail("invalid_reference","Missing or self-referencing source: "+dependency);
         auto created=id;juce::StringArray regions;const auto ok=mutate([&](juce::String& mutationError)
         {
-            if(action=="create"){CadFeature value;value.id=newId(type.toRawUTF8(),nextNumber++);value.type=type;value.name=(type=="surface"&&juce::StringArray{"planar","extrude","revolve","ruled"}.contains(p["method"].toString())?juce::StringArray{"Planar Surface","Extruded Surface","Revolved Surface","Ruled Surface"}[juce::StringArray{"planar","extrude","revolve","ruled"}.indexOf(p["method"].toString())]:modelingLabel(type))+" "+juce::String(nextNumber-1);items.push_back(value);created=value.id;}
+            if(action=="create"){CadFeature value;value.id=newId(type.toRawUTF8(),nextNumber++);value.type=type;value.name=(type=="text"?text::operationLabel(p["operation"].toString()):type=="surface"&&juce::StringArray{"planar","extrude","revolve","ruled"}.contains(p["method"].toString())?juce::StringArray{"Planar Surface","Extruded Surface","Revolved Surface","Ruled Surface"}[juce::StringArray{"planar","extrude","revolve","ruled"}.indexOf(p["method"].toString())]:modelingLabel(type))+" "+juce::String(nextNumber-1);items.push_back(value);created=value.id;}
             if(type=="surface_split")
             {
                 juce::StringArray available;
@@ -431,17 +540,36 @@ juce::var CadDocument::modelingCommand(const juce::String& type,const juce::var&
                 {items.erase(std::remove_if(items.begin(),items.end(),[&](const CadFeature& child){return available.contains(child.id);}),items.end());
                  auto& assigned=materials.assignments;assigned.erase(std::remove_if(assigned.begin(),assigned.end(),[&](const CadMaterialAssignment& value){return available.contains(value.featureId);}),assigned.end());}
             }
-            for(auto& value:items)if(value.id==created){value.modeling=p;value.firstOperand=isSurfaceType(type)?(modelingDependencies(p).isEmpty()?juce::String():modelingDependencies(p)[0]):type=="loft"?p["sections"][0].toString():type=="sweep"?p["profile"].toString():p["target"].toString();value.targetFeatureId=p["target"].toString();}
+            for(auto& value:items)if(value.id==created){const CadFeature before=value;value.modeling=p;releaseEditedFeatureExpressions(before);value.firstOperand=isSurfaceType(type)?(modelingDependencies(p).isEmpty()?juce::String():modelingDependencies(p)[0]):type=="loft"?p["sections"][0].toString():type=="sweep"?p["profile"].toString():p["target"].toString();value.targetFeatureId=p["target"].toString();}
             for(auto& value:items)
             {
                 const bool target=value.id==p["target"].toString();
-                if((target&&(isSurfaceType(type)||type=="mill"||p["operation"].toString()!="new"))||(!target&&modelingDependencies(p).contains(value.id)&&value.id!=p["reference"]["feature"].toString()))value.visible=false;
+                if((target&&(isSurfaceType(type)||type=="mill"||p["operation"].toString()!="new"))||(!target&&modelingDependencies(p).contains(value.id)&&value.id!=p["reference"]["feature"].toString()&&value.id!=p["inlayOf"].toString()))value.visible=false;
             }
             if(type=="surface_split")for(auto& value:items)if(value.id==created)value.visible=false;
+            if(type=="text")
+            {
+                // An inlay is a pair made in this one transaction: the recess (this feature) and the matching letter solid, a feature of its own that can take its own material or colour.
+                const bool wantsInlay=p["operation"].toString()=="inlay";juce::String companion;
+                for(const auto& child:items)if(child.type=="text"&&child.modeling["operation"].toString()=="inlay_body"&&child.modeling["inlayOf"].toString()==created)companion=child.id;
+                if(wantsInlay&&companion.isEmpty())
+                {
+                    CadFeature body;body.id=newId("text",nextNumber++);body.type="text";body.modeling=text::defaults();
+                    body.modeling.getDynamicObject()->setProperty("operation","inlay_body");body.modeling.getDynamicObject()->setProperty("inlayOf",created);
+                    for(const auto& value:items)if(value.id==created)body.name=value.name+" inlay";
+                    items.push_back(body);
+                }
+                else if(!wantsInlay&&companion.isNotEmpty())
+                {
+                    items.erase(std::remove_if(items.begin(),items.end(),[&](const CadFeature& child){return child.id==companion;}),items.end());
+                    auto& assigned=materials.assignments;assigned.erase(std::remove_if(assigned.begin(),assigned.end(),[&](const CadMaterialAssignment& value){return value.featureId==companion;}),assigned.end());
+                }
+            }
             return true;
         },error);
         if(!ok)return fail("modeling_failed",error.isEmpty()?"OCCT could not construct this feature. Check source geometry and parameters.":error);id=created;f=find(id);
     }
+    if(type=="text"&&f->modeling["operation"].toString()=="inlay")for(const auto& child:items)if(child.type=="text"&&child.modeling["operation"].toString()=="inlay_body"&&child.modeling["inlayOf"].toString()==id)out->setProperty("inlayId",child.id);
     out->setProperty("ok",true);out->setProperty("id",id);out->setProperty("type",f->type);out->setProperty("parameters",copyJson(f->modeling));if(isSurfaceType(type))out->setProperty("topology",surfaceTopology(f->shape));
     if(type=="surface_split"&&f->type=="surface_split")
     {juce::Array<juce::var> all;for(const auto& child:items)if(child.type=="surface_split_region"&&child.modeling["parent"].toString()==id)all.add(child.id);out->setProperty("regions",all);}
