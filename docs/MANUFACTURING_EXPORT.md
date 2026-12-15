@@ -72,11 +72,36 @@ constraints, joints or simulation behaviour.
 ## Colours and materials
 
 DjehutiCAD stores no display colour, so no format carries one. The document material assigned to a body (for
-example "PETG") is exported by name where the format has materials: OBJ/MTL `newmtl` and `usemtl`, glTF material
-`name` (and node `extras.material`). Unassigned parts use `Default`. Every material is neutral grey so that
-importers do not receive invented colours. 3MF carries no materials from DjehutiCAD on purpose: slicers assign
-filaments and would treat an invented base material as one. STL, PLY and STEP carry no material information
-from the document.
+example "PETG - Standard" or "TPU 95A") is its *identity*: it is exported by name wherever the format has a place for
+it, and never as a printer profile or filament.
+
+| Format | Material information |
+|---|---|
+| 3MF | Standard 3MF core-spec `basematerials` group: one entry per distinct material name, referenced by each object's `pid`/`pindex`. Every entry carries the same neutral placeholder grey, because the specification requires a colour. Unassigned parts have no association. |
+| STEP | XCAF material per source body (STEP material name and density). Written only when the material has a density; otherwise a warning says the material was not written. Shared by all instances of the body. |
+| OBJ | `.mtl` `newmtl` / `usemtl` with the material name (neutral grey). |
+| glTF / GLB | material `name` (and node `extras.material`), neutral grey. |
+| STL, PLY | none: the formats cannot carry it. |
+
+**Slicer limits.** Valid material data does not guarantee that a slicer maps it to a filament. Bambu Studio does not read
+3MF `basematerials`; it takes each object's filament from `Metadata/model_settings.config`. The 3MF `basematerials` are
+standard, so any compliant reader recovers each object's material name, but Bambu Studio uses its default filament for
+them unless the metadata below is present.
+
+**Bambu Studio / OrcaSlicer compatibility (3MF, on by default).** With the option on and a material-to-filament mapping,
+the 3MF also carries `Metadata/model_settings.config`: one `<object id=...>` per mapped part (id = the 3MF object id)
+with its `name` and a 1-based `extruder` number, the structure Bambu Studio writes itself. Turn the option off for a
+plain standard 3MF; the geometry and `basematerials` are the same either way and the file still names DjehutiCAD as its
+application.
+- The mapping is yours and lives only in the export settings (dialog field, or `bambu` and `filament_map` in the
+  `cad_export` arguments), never in the CAD material: `PETG - Standard = 1; TPU 95A = 2 external`. Slot numbers are the
+  position of the filament in the slicer project's list, 1 to 32. Nothing is guessed from the AMS or from material names.
+- Unmapped materials, and every object when there is no mapping, are written with no filament number and keep the
+  slicer's default; the export warns.
+- `external` records that you feed that filament from an external spool. A 3MF cannot say so: the export warns, and you
+  choose the external spool in Bambu Studio. Filament presets, colours and AMS slots are not written.
+- Written from Bambu's own file layout and importer source, checked with the automated export test; Bambu Studio itself
+  is not part of the automated check.
 
 ## Mesh quality (all mesh formats)
 

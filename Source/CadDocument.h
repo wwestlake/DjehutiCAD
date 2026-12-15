@@ -22,9 +22,12 @@
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 
+#include "CadExpression.h"
 #include "CadMechanics.h"
 #include "CadConstruction.h"
 #include "CadMaterials.h"
+#include "CadManufacturing.h"
+#include "CadPresentation.h"
 #include "CadSheetStock.h"
 #include "CadEngineeringCatalog.h"
 #include "CadAnalysisCases.h"
@@ -67,6 +70,8 @@ juce::String latheStationsText(const juce::var& stations);
 struct CadHoleParameters
 {
     juce::String face, style = "plain";
+    // Optional sketch-driven centre (Order 6): a point/circle/arc/ellipse entity of `sketch`. When set, U/V are derived from it at regeneration.
+    juce::String sketch, sketchEntity;
     double u = 0, v = 0, diameter = 6, depth = 10;
     bool throughAll = false;
     double headDiameter = 12, headDepth = 3, countersinkAngleDegrees = 90;
@@ -79,7 +84,7 @@ bool validateReplication(const juce::String& type, const juce::var&, juce::Strin
 juce::StringArray replicationDependencies(const juce::var&);
 inline bool isSurfaceType(const juce::String& type) { return juce::StringArray{"surface","surface_trim","surface_extend","surface_split","surface_split_region","surface_sew","surface_solidify","surface_thicken","surface_offset","surface_hollow"}.contains(type); }
 // "gear": parametric gear solid (CadGear.h), stored and edited through the same modeling command boundary.
-inline bool isModelingType(const juce::String& type) { return type=="sweep"||type=="loft"||type=="mill"||type=="gear"||type=="din_rail"||type=="din_bottom"||type=="din_clip"||type=="din_screw"||type=="tslot_rail"||type=="tslot_half"||isSurfaceType(type); }
+inline bool isModelingType(const juce::String& type) { return type=="sweep"||type=="loft"||type=="mill"||type=="gear"||type=="din_rail"||type=="din_bottom"||type=="din_clip"||type=="din_screw"||type=="tslot_rail"||type=="tslot_half"||type=="text"||isSurfaceType(type); }
 namespace gear { struct PairPlan; }
 juce::var surfaceDefaults(const juce::String&);
 bool validateSurface(const juce::String&,const juce::var&,juce::String&);
@@ -120,12 +125,47 @@ struct CadSketchEntity
     double cx1 = 0.0, cy1 = 0.0, cx2 = 0.0, cy2 = 0.0;
     // Ellipse semiaxes and local rotation in radians; circles keep their original representation.
     double radiusY = 1.0, angle = 0.0;
+    // type "point": x1,y1. "arc": start x1,y1, end x2,y2, centre cx1,cy1, radius, counter-clockwise from start to end.
+    // "spline": fit-point spline through x1,y1, the interior points `fit` (x,y pairs) and x2,y2. cx1,cy1 / cx2,cy2 hold the unit end tangent
+    // at the first / last point once a tangent constraint made that end explicit ((0,0) = the end follows the fit points).
+    std::vector<double> fit;
 };
 
 struct CadSketchConstraint
 {
-    juce::String id, type, firstEntity, secondEntity;
+    // Types: coincident, horizontal, vertical, fixed, length/distance, radius/diameter (Order 1); parallel, perpendicular, collinear, tangent, concentric,
+    // equalLength, equalRadius, midpoint, symmetric, angle, pointOn (Order 3, see docs/SKETCH_GEOMETRY_CONSTRAINTS.md). `thirdEntity` is the axis of a
+    // symmetric constraint ("line-3" or "axis:x" / "axis:y"); `value` is the angle in degrees for angle constraints.
+    juce::String id, type, firstEntity, secondEntity, thirdEntity;
     double value = 0.0;
+    // Order 4: a dimension (length, distance, radius, diameter, angle, hdistance, vdistance, pdistance, linedistance) may be driven by an expression over
+    // the document's named parameters; `value` is then its last evaluated result (mm, or degrees for angle) and the expression is the authority.
+    // labelU / labelV place the annotation as an offset (sketch units) from its default position; labelSet is false until the user moves it.
+    juce::String expression;
+    double labelU = 0.0, labelV = 0.0;
+    bool labelSet = false;
+};
+
+// A named document-level parameter (Order 4). `expression` is the authority ("3 mm", "wallThickness * 2"); the evaluated value is derived.
+struct CadParameter
+{
+    juce::String name, expression, description;
+};
+
+// A feature property driven by an expression (Order 5): the feature keeps its evaluated numeric value, the expression is the authority.
+// property names: extrude/cut "depth"; revolve "angle"; hole "diameter" "depth" "headDiameter" "headDepth" "countersinkAngle" "u" "v";
+// linearPattern "count1" "count2" "spacing1" "spacing2"; circularPattern "count" "angle".
+struct CadFeatureExpression
+{
+    juce::String feature, property, expression;
+};
+
+// How quantities are shown. Never affects stored geometry (always millimetres) or the meaning of any expression.
+struct CadDisplaySettings
+{
+    juce::String lengthUnit = "mm", angleUnit = "deg";
+    int lengthDecimals = 3, angleDecimals = 2;
+    bool isDefault() const { return lengthUnit == "mm" && angleUnit == "deg" && lengthDecimals == 3 && angleDecimals == 2; }
 };
 
 struct CadSketchMirror
@@ -137,13 +177,34 @@ struct CadSketchMirror
 };
 struct CadSketch
 {
+    // 1: before the simultaneous constraint solver (Fixed meant "first point at the origin"); 2: Fixed holds the geometry where it is. Absent in a stored sketch = 1.
+    int schema = 2;
     juce::String id, plane = "XY";    // "XY", "XZ", "YZ", or "FACE" for a sketch attached to a model face
     double offset = 0.0;
+    // Planes beyond the three origin planes. "CUSTOM": the frame below, placed once (free, or aligned once to something;
+    // alignedTo says what, and the plane does not follow it). "REF": follows the construction plane/cs planeReference
+    // (associative). "FACE" and "REF" take offset (along the normal) and planeSpin (degrees about the normal).
+    std::array<double, 9> frame { 0, 0, 0, 1, 0, 0, 0, 0, 1 };   // CUSTOM: origin, +u, normal
+    juce::String planeReference, alignedTo;
+    double planeSpin = 0.0;
     // Face attachment: the planar face named by its construction token on supportFeature (see CadFaceOrigins).
     juce::String supportFeature, supportFace;
     bool onFace() const { return supportFeature.isNotEmpty(); }
+    bool usesSchema3() const
+    {
+        if (plane == "CUSTOM" || plane == "REF" || planeSpin != 0.0 || (plane == "FACE" && offset != 0.0)) return true;
+        for (const auto& e : entities) if (e.type == "point" || e.type == "arc" || e.type == "spline") return true;
+        if (!referenceDimensions.empty()) return true;
+        for (const auto& c : constraints)
+            if (c.expression.isNotEmpty() || c.labelSet) return true;
+        for (const auto& c : constraints)
+            if (c.type != "coincident" && c.type != "horizontal" && c.type != "vertical" && c.type != "fixed" && c.type != "length" && c.type != "distance" && c.type != "radius" && c.type != "diameter") return true;
+        return false;
+    }
     std::vector<CadSketchEntity> entities;
     std::vector<CadSketchConstraint> constraints;
+    // Order 4: reference (non-driving) dimensions. They measure the geometry and never take part in the solve; their value is always measured on demand.
+    std::vector<CadSketchConstraint> referenceDimensions;
     juce::String symmetryMode="off";double symmetryX=0,symmetryY=0;
     std::vector<CadSketchMirror> mirrors;
     // Display only: features, other sketches and assembly instances shown as background references while this
@@ -242,6 +303,25 @@ public:
     bool addSketchLine(const juce::String& sketchId, double x1, double y1, double x2, double y2, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
     bool addSketchRectangle(const juce::String& sketchId, double x, double y, double width, double height, juce::String& groupId, juce::String& error);
     bool addSketchCircle(const juce::String& sketchId, double x, double y, double radius, juce::String& entityId, juce::String& error);
+    // Order 2 geometry (CadSketchShapes.cpp). Each call is one undoable command.
+    bool addSketchPoint(const juce::String& sketchId, double x, double y, juce::String& entityId, juce::String& error);
+    // Circular arc by centre, start point and end point (counter-clockwise from start to end; the radius is the start distance).
+    bool addSketchArc(const juce::String& sketchId, double cx, double cy, double startX, double startY, double endX, double endY, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
+    // Arc through three points (start, a point on it, end).
+    bool addSketchArcThrough(const juce::String& sketchId, double x1, double y1, double xm, double ym, double x2, double y2, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
+    // Regular polygon: `sides` lines in one group, joined by coincident constraints. circumradius is centre to vertex; rotation in degrees.
+    bool addSketchPolygon(const juce::String& sketchId, double cx, double cy, int sides, double circumradius, double rotationDegrees, juce::String& groupId, juce::String& error);
+    // Straight slot: two parallel lines closed by two semicircular arcs, between end-arc centres (x1,y1) and (x2,y2).
+    bool addSketchSlot(const juce::String& sketchId, double x1, double y1, double x2, double y2, double width, juce::String& groupId, juce::String& error);
+    // Fit-point spline through at least two points (a cubic through all of them; the ends are the first and last point).
+    bool addSketchSpline(const juce::String& sketchId, const std::vector<std::pair<double, double>>& points, juce::String& entityId, juce::String& error, const juce::String& firstConnection = {}, const juce::String& secondConnection = {});
+    // Moves one fit point of a spline (index 0 is the first point).
+    bool moveSketchSplinePoint(const juce::String& sketchId, const juce::String& splineId, int index, double x, double y, juce::String& error);
+    bool setSketchConstruction(const juce::String& sketchId, const juce::StringArray& entityIds, bool construction, juce::String& error);
+    // Sketch planes (CadSketchPlanes.cpp). spec: { mode: "free"|"align"|"through-points"|"reference", ... } (see docs/SKETCH_PLANES.md).
+    bool createSketchPlane(const juce::var& spec, juce::String& id, juce::String& error);
+    bool setSketchPlane(const juce::String& sketchId, const juce::var& spec, juce::String& error);
+    juce::var sketchPlaneInfo(const juce::String& sketchId) const;
     bool editSketchGeometry(const juce::String& sketchId, const juce::StringArray& selection,
                             const juce::String& operation, const juce::var& parameters,
                             juce::StringArray& resultIds, juce::String& error);
@@ -249,7 +329,44 @@ public:
     bool deleteSketchEntities(const juce::String& sketchId, const juce::StringArray& entityIds, juce::String& error);
     bool setSketchEntityDimension(const juce::String& sketchId, const juce::String& entityId, double value, juce::String& error);
     bool setSketchEntityPosition(const juce::String& sketchId, const juce::String& entityId, double x, double y, juce::String& error);
-    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error);
+    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error, const juce::String& thirdEntity = {});
+    // Order 3: constraint editing. A constraint is removed, or given a new value (length, distance, radius, diameter, angle), as one undoable command; the
+    // sketch is re-solved and an edit that cannot be satisfied is refused with nothing changed.
+    bool deleteSketchConstraint(const juce::String& sketchId, const juce::String& constraintId, juce::String& error);
+    bool setSketchConstraintValue(const juce::String& sketchId, const juce::String& constraintId, double value, juce::String& error);
+    // Every constraint with its description, state ("ok", "redundant" or "conflict") and the geometry it acts on, plus the sketch's solve report.
+    bool sketchConstraintList(const juce::String& sketchId, juce::var& list, juce::String& error) const;
+
+    // ---- Order 4: parametric dimensions, named parameters and expressions (CadParameters.cpp, docs/SKETCH_PARAMETRIC_DIMENSIONS.md) ----
+    // Every call is one undoable command; evaluation, solving and the rebuild of dependent solids are one transaction, so a failure changes nothing.
+    const std::vector<CadParameter>& namedParameters() const { return parameters; }
+    const CadDisplaySettings& displaySettings() const { return display; }
+    bool addParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error);
+    bool setParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error);
+    bool renameParameter(const juce::String& name, const juce::String& newName, juce::String& error);      // expressions that use it are rewritten
+    bool deleteParameter(const juce::String& name, juce::String& error);                                   // refused while anything uses it
+    bool setDisplaySettings(const CadDisplaySettings& settings, juce::String& error);
+    // { parameters: [{ name, expression, description, value, kind, text, error, usedBy: [...] }], display, ok }. Never changes the document.
+    juce::var parameterReport() const;
+    // Evaluates an expression against the current parameters without storing it: { ok, value (mm / rad / number), kind, text, error, references }.
+    juce::var evaluateExpression(const juce::String& expression, const juce::String& as = {}) const;
+    // Adds a dimension. `expression` empty = the current measured value; driving dimensions join the solve, reference ones only measure.
+    bool addSketchDimension(const juce::String& sketchId, const juce::String& type, const juce::String& first, const juce::String& second, const juce::String& expression, bool reference, juce::String& dimensionId, juce::String& error);
+    bool setDimensionExpression(const juce::String& sketchId, const juce::String& dimensionId, const juce::String& expression, juce::String& error);
+    bool setDimensionMode(const juce::String& sketchId, const juce::String& dimensionId, bool driving, juce::String& error);
+    bool deleteSketchDimension(const juce::String& sketchId, const juce::String& dimensionId, juce::String& error);
+    bool setDimensionLabel(const juce::String& sketchId, const juce::String& dimensionId, double offsetU, double offsetV, juce::String& error);
+    // Driving and reference dimensions of a sketch with their current values, expressions, states and display text.
+    bool sketchDimensionList(const juce::String& sketchId, juce::var& list, juce::String& error) const;
+    // Which dimension kind a pick suggests: "length", "radius", "angle", "pdistance", "linedistance", or empty. `entities` are constraint tokens.
+    juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const;
+    // Feature properties driven by expressions (Order 5). An empty expression releases the property; featurePropertyList lists what a feature offers.
+    bool setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error);
+    // Several properties of one feature in ONE transaction (one undo step; any failure rolls all of them back).
+    bool setFeatureExpressions(const juce::String& featureId, const std::vector<std::pair<juce::String, juce::String>>& edits, juce::String& error);
+    juce::var featurePropertyList(const juce::String& featureId, juce::String& error) const;
+    // Degrees of freedom and constraint state of a sketch: { state: fullyConstrained | underConstrained | redundant | conflicting, degreesOfFreedom, redundant: [...], conflicts: [...], summary }.
+    bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const;
     // Interactive editing; each call is one undoable command.
     // Position and dimension of an entity together (the entity panel's Apply).
     bool editSketchEntity(const juce::String& sketchId, const juce::String& entityId, bool move, double x, double y, bool resize, double value, juce::String& error);
@@ -314,6 +431,8 @@ public:
     bool booleanOp(const juce::String& kind, const juce::String& first, const juce::String& second, juce::String& id, juce::String& error);
     bool rename(const juce::String& id, const juce::String& name, juce::String& error);
     bool setVisible(const juce::String& id, bool visible, juce::String& error);
+    bool setVisibility(const juce::StringArray& ids, bool visible, juce::String& error);   // several features, one undoable command
+    bool isolateFeatures(const juce::StringArray& keep, juce::String& error);   // show these, hide all others, one undoable command
     bool remove(const juce::String& id, juce::String& error);
     bool createInstance(const juce::String& featureId, const juce::String& name, juce::String& id, juce::String& error);
     bool setInstancePlacement(const juce::String& id, const CadFrame& placement, juce::String& error);
@@ -339,6 +458,19 @@ public:
     bool removeMaterial(const juce::String& id, bool clearAssignments, juce::String& error);            // refused while assigned unless clearAssignments
     bool assignMaterial(const juce::String& featureId, const juce::String& materialId, juce::String& error);
     bool clearMaterialAssignment(const juce::String& featureId, juce::String& error);
+    // Appearance colour (default colour of a CAD part; independent of its material) and the manufacturing layout
+    // (mfg:: records, separate from the CAD model). Each call is one undoable command that does not rebuild geometry.
+    bool setAppearanceColour(const juce::String& featureId, std::optional<juce::uint32> argb, juce::String& error);   // empty clears
+    // Several appearance changes as ONE undoable command (an empty optional clears that part's colour).
+    bool setAppearanceColours(const std::map<juce::String, std::optional<juce::uint32>>& changes, juce::String& error);
+    bool setManufacturingLayout(const mfg::Layout& layout, juce::String& error);
+    // Presentation (exploded views): authored display data in its own container; one undoable command per change,
+    // no geometry rebuild, never alters placements, joints or exports.
+    bool setPresentation(const pres::PresentationData& next, juce::String& error);
+    const pres::PresentationData& presentationData() const { return presentation; }
+    std::uint64_t presentationRevision() const { return presentationSerial; }
+    const mfg::ManufacturingData& manufacturingData() const { return manufacturing; }
+    std::uint64_t manufacturingRevision() const { return manufacturingSerial; }   // advances on every colour or layout change, undo, redo and load
     bool createStock(const CadSheetStock&, juce::String& id, juce::String& error);
     bool updateStock(const juce::String& id, const CadSheetStock&, juce::String& error);
     bool removeStock(const juce::String& id, juce::String& error);
@@ -414,15 +546,35 @@ public:
 
 private:
     bool mutate(std::function<bool(juce::String&)> action, juce::String& error);
+    bool mutateManufacturing(std::function<bool(mfg::ManufacturingData&, juce::String&)> action, juce::String& error);
+    bool restoreManufacturingFromOCAF(juce::String& error);
+    bool restorePresentationFromOCAF(juce::String& error);
     bool rebuild(juce::String& error);
     TopoDS_Shape evaluate(const juce::String& id, juce::String& error, juce::StringArray& active, CadFaceOrigins* origins = nullptr);
     TopoDS_Shape place(const TopoDS_Shape& source, const CadFeature& feature, CadFaceOrigins* origins = nullptr) const;
     gp_Trsf placement(const CadFeature& feature) const;
     bool resolveSketchFrame(const CadSketch& sketch, CadSketchFrame& frame, juce::String& error, juce::StringArray& active);
+    // CadSketchPlanes.cpp: the frame of a placed plane (CUSTOM / REF); adjustFrame applies the offset and spin of a FACE or REF sketch.
+    bool resolvePlacedFrame(const CadSketch& sketch, CadSketchFrame& frame, juce::String& error) const;
+    static void adjustFrame(CadSketchFrame& frame, double offset, double spinDegrees);
+    // CadSketchPlanes.cpp: the plane a specification describes, as a new sketch's plane fields (nothing is created).
+    bool planeFromSpec(const juce::var& spec, CadSketch& plane, juce::String& error);
     bool supportFace(const CadFeature& feature, const juce::String& token, TopoDS_Face& face, juce::String& error) const;
     juce::String serialize() const;
     bool deserialize(const juce::String& json, juce::String& error);
     juce::String serializeSketches() const;
+    juce::String serializeParameters() const;
+    bool deserializeParameters(const juce::var& data, juce::String& error);
+    bool restoreParametersFromOCAF(juce::String& error);
+    // Evaluates every parameter in dependency order (a parameter is evaluated after everything it uses; ties keep definition order).
+    struct ParameterValue { expr::Quantity quantity; bool ok = false; juce::String error; };
+    bool evaluateParameters(const std::vector<CadParameter>& list, std::map<juce::String, ParameterValue>& values, juce::StringArray& order) const;
+    // Re-evaluates every dimension expression with the current parameters and re-solves the sketches whose values changed. Used inside mutate().
+    bool applyParameters(juce::String& error);
+    bool applyFeatureExpressions(const std::map<juce::String, ParameterValue>& values, juce::String& error);
+    // Numeric edits through the older feature commands replace the number, so the expression of any property they changed is released (inside mutate).
+    void releaseEditedFeatureExpressions(const CadFeature& before);
+    bool evaluateDimension(const CadSketchConstraint& c, const std::map<juce::String, ParameterValue>& values, double& value, juce::String& error) const;
     bool deserializeSketches(const juce::String& json, juce::String& error);
     bool restoreMechanicsFromOCAF(juce::String& error);
     bool restoreMaterialsFromOCAF(juce::String& error);
@@ -440,10 +592,14 @@ private:
     void registerSketchSymmetry(CadSketch&,const juce::StringArray&);
     bool updateSketchMirrors(CadSketch&,juce::String&) const;
     bool solveSketch(CadSketch& sketch, juce::String& error) const;
+    // The sketches as they were when the edit in progress began (set by mutate), so the solver can tell what the edit moved.
+    const std::vector<CadSketch>* sketchBaseline = nullptr;
     bool validateSketch(const CadSketch& sketch, juce::String& error) const;
     bool sketchProfiles(const CadSketch& sketch, const CadSketchFrame& frame, std::vector<TopoDS_Face>& faces, juce::String& error, std::vector<std::pair<TopoDS_Shape, juce::String>>* edgeEntities = nullptr) const;
     TopoDS_Shape extrudeSketch(const CadSketch& sketch, const CadSketchFrame& frame, double depth, bool reverse, juce::String& error, CadFaceOrigins* origins = nullptr, const juce::String& owner = {}) const;
     TopoDS_Shape revolveSketch(const CadFeature&, const CadSketch&, const CadSketchFrame&, CadFaceOrigins&, juce::String& error);
+    // Order 6: face-local (u,v) of the sketch entity a hole references, via the solved sketch and the hole support frame.
+    bool holeSketchCentre(const CadHoleParameters& p, const CadSketchFrame& support, double& u, double& v, juce::String& error, juce::StringArray& active);
     bool holeSupport(const juce::String& target, const juce::String& face, CadSketchFrame&, TopoDS_Face&, juce::String& error, juce::StringArray& active);
     TopoDS_Shape drillShape(const CadFeature&, const TopoDS_Shape& target, const CadFaceOrigins&, CadFaceOrigins&, juce::String& error, juce::StringArray& active);
     TopoDS_Shape replicateShape(const CadFeature&, CadFaceOrigins&, juce::String& error, juce::StringArray& active);
@@ -452,6 +608,7 @@ private:
     TopoDS_Wire modelingPath(const juce::var&,const CadSketchFrame* overrideFrame,juce::String&,juce::StringArray& active);
     bool modelingSection(const juce::String&,TopoDS_Face&,CadSketchFrame&,juce::String&,juce::StringArray& active);
     TopoDS_Shape evaluateModeling(const CadFeature&,CadFaceOrigins&,juce::String&,juce::StringArray& active,bool surfaceOutput=false);
+    TopoDS_Shape evaluateText(const CadFeature&,CadFaceOrigins&,juce::String&,juce::StringArray& active);
     TopoDS_Shape evaluateSurface(const CadFeature&,CadFaceOrigins&,juce::String&,juce::StringArray& active);
     bool surfaceCutTool(const juce::var& reference,TopoDS_Shape& shape,CadFaceOrigins& names,juce::String& error,juce::StringArray& active);
     bool splitRegionAnchors(const juce::var& parameters,juce::Array<juce::var>& anchors,juce::String& error) const;
@@ -482,6 +639,14 @@ private:
     std::map<juce::String, CadSketchFrame> sketchFrames;   // derived on rebuild
     CadMechanics mechanics;
     CadMaterials materials;
+    mfg::ManufacturingData manufacturing;
+    std::uint64_t manufacturingSerial = 0;
+    pres::PresentationData presentation;
+    std::uint64_t presentationSerial = 0;
+    std::vector<CadParameter> parameters;
+    std::vector<CadFeatureExpression> featureExpressions;
+    juce::String forcedSketch;   // applyParameters re-solves this sketch even when no expression value changed
+    CadDisplaySettings display;
     CadSheetStocks sheetStocks;
     CadAnalysisCases analysisCases;
     std::optional<kit::CadCraftKitMetadata> kitMetadata;
@@ -537,7 +702,42 @@ public:
     bool deleteSketchEntities(const juce::String& sketchId, const juce::StringArray& entityIds, juce::String& error) { return model.deleteSketchEntities(sketchId, entityIds, error); }
     bool setSketchEntityDimension(const juce::String& sketchId, const juce::String& entityId, double value, juce::String& error) { return model.setSketchEntityDimension(sketchId, entityId, value, error); }
     bool setSketchEntityPosition(const juce::String& sketchId, const juce::String& entityId, double x, double y, juce::String& error) { return model.setSketchEntityPosition(sketchId, entityId, x, y, error); }
-    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error) { return model.addSketchConstraint(sketchId, type, firstEntity, secondEntity, value, constraintId, error); }
+    bool addSketchConstraint(const juce::String& sketchId, const juce::String& type, const juce::String& firstEntity, const juce::String& secondEntity, double value, juce::String& constraintId, juce::String& error, const juce::String& thirdEntity = {}) { return model.addSketchConstraint(sketchId, type, firstEntity, secondEntity, value, constraintId, error, thirdEntity); }
+    bool deleteSketchConstraint(const juce::String& sketchId, const juce::String& constraintId, juce::String& error) { return model.deleteSketchConstraint(sketchId, constraintId, error); }
+    bool setSketchConstraintValue(const juce::String& sketchId, const juce::String& constraintId, double value, juce::String& error) { return model.setSketchConstraintValue(sketchId, constraintId, value, error); }
+    bool sketchConstraintList(const juce::String& sketchId, juce::var& list, juce::String& error) const { return model.sketchConstraintList(sketchId, list, error); }
+    // Order 4: parameters, expressions and dimensions (see CadDocument)
+    const std::vector<CadParameter>& namedParameters() const { return model.namedParameters(); }
+    const CadDisplaySettings& displaySettings() const { return model.displaySettings(); }
+    bool addParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error) { return model.addParameter(name, expression, description, error); }
+    bool setParameter(const juce::String& name, const juce::String& expression, const juce::String& description, juce::String& error) { return model.setParameter(name, expression, description, error); }
+    bool renameParameter(const juce::String& name, const juce::String& newName, juce::String& error) { return model.renameParameter(name, newName, error); }
+    bool deleteParameter(const juce::String& name, juce::String& error) { return model.deleteParameter(name, error); }
+    bool setDisplaySettings(const CadDisplaySettings& settings, juce::String& error) { return model.setDisplaySettings(settings, error); }
+    juce::var parameterReport() const { return model.parameterReport(); }
+    juce::var evaluateExpression(const juce::String& expression, const juce::String& as = {}) const { return model.evaluateExpression(expression, as); }
+    bool addSketchDimension(const juce::String& sketchId, const juce::String& type, const juce::String& first, const juce::String& second, const juce::String& expression, bool reference, juce::String& dimensionId, juce::String& error) { return model.addSketchDimension(sketchId, type, first, second, expression, reference, dimensionId, error); }
+    bool setDimensionExpression(const juce::String& sketchId, const juce::String& dimensionId, const juce::String& expression, juce::String& error) { return model.setDimensionExpression(sketchId, dimensionId, expression, error); }
+    bool setDimensionMode(const juce::String& sketchId, const juce::String& dimensionId, bool driving, juce::String& error) { return model.setDimensionMode(sketchId, dimensionId, driving, error); }
+    bool deleteSketchDimension(const juce::String& sketchId, const juce::String& dimensionId, juce::String& error) { return model.deleteSketchDimension(sketchId, dimensionId, error); }
+    bool setDimensionLabel(const juce::String& sketchId, const juce::String& dimensionId, double offsetU, double offsetV, juce::String& error) { return model.setDimensionLabel(sketchId, dimensionId, offsetU, offsetV, error); }
+    bool sketchDimensionList(const juce::String& sketchId, juce::var& list, juce::String& error) const { return model.sketchDimensionList(sketchId, list, error); }
+    juce::String suggestDimension(const juce::String& sketchId, const juce::StringArray& tokens) const { return model.suggestDimension(sketchId, tokens); }
+    bool setFeatureExpression(const juce::String& featureId, const juce::String& property, const juce::String& expression, juce::String& error) { return model.setFeatureExpression(featureId, property, expression, error); }
+    bool setFeatureExpressions(const juce::String& featureId, const std::vector<std::pair<juce::String, juce::String>>& edits, juce::String& error) { return model.setFeatureExpressions(featureId, edits, error); }
+    juce::var featurePropertyList(const juce::String& featureId, juce::String& error) const { return model.featurePropertyList(featureId, error); }
+    bool sketchSolveStatus(const juce::String& sketchId, juce::var& status, juce::String& error) const { return model.sketchSolveStatus(sketchId, status, error); }
+    bool addSketchPoint(const juce::String& s, double x, double y, juce::String& id, juce::String& error) { return model.addSketchPoint(s, x, y, id, error); }
+    bool addSketchArc(const juce::String& s, double cx, double cy, double x1, double y1, double x2, double y2, juce::String& id, juce::String& error) { return model.addSketchArc(s, cx, cy, x1, y1, x2, y2, id, error); }
+    bool addSketchArcThrough(const juce::String& s, double x1, double y1, double xm, double ym, double x2, double y2, juce::String& id, juce::String& error) { return model.addSketchArcThrough(s, x1, y1, xm, ym, x2, y2, id, error); }
+    bool addSketchPolygon(const juce::String& s, double cx, double cy, int sides, double radius, double rotation, juce::String& group, juce::String& error) { return model.addSketchPolygon(s, cx, cy, sides, radius, rotation, group, error); }
+    bool addSketchSlot(const juce::String& s, double x1, double y1, double x2, double y2, double width, juce::String& group, juce::String& error) { return model.addSketchSlot(s, x1, y1, x2, y2, width, group, error); }
+    bool addSketchSpline(const juce::String& s, const std::vector<std::pair<double, double>>& points, juce::String& id, juce::String& error) { return model.addSketchSpline(s, points, id, error); }
+    bool moveSketchSplinePoint(const juce::String& s, const juce::String& spline, int index, double x, double y, juce::String& error) { return model.moveSketchSplinePoint(s, spline, index, x, y, error); }
+    bool setSketchConstruction(const juce::String& s, const juce::StringArray& ids, bool construction, juce::String& error) { return model.setSketchConstruction(s, ids, construction, error); }
+    bool createSketchPlane(const juce::var& spec, juce::String& id, juce::String& error) { return model.createSketchPlane(spec, id, error); }
+    bool setSketchPlane(const juce::String& s, const juce::var& spec, juce::String& error) { return model.setSketchPlane(s, spec, error); }
+    juce::var sketchPlaneInfo(const juce::String& s) const { return model.sketchPlaneInfo(s); }
     bool editSketchEntity(const juce::String& sketchId, const juce::String& entityId, bool move, double x, double y, bool resize, double value, juce::String& error) { return model.editSketchEntity(sketchId, entityId, move, x, y, resize, value, error); }
     bool setSketchLineGeometry(const juce::String& sketchId, const juce::String& entityId, double x1, double y1, double x2, double y2, juce::String& error) { return model.setSketchLineGeometry(sketchId, entityId, x1, y1, x2, y2, error); }
     bool moveSketchPoint(const juce::String& sketchId, const juce::String& pointRef, double x, double y, juce::String& error) { return model.moveSketchPoint(sketchId, pointRef, x, y, error); }
@@ -568,6 +768,8 @@ public:
     bool booleanOp(const juce::String& kind, const juce::String& a, const juce::String& b, juce::String& id, juce::String& error);
     bool rename(const juce::String& id, const juce::String& name, juce::String& error) { return model.rename(id, name, error); }
     bool setVisible(const juce::String& id, bool value, juce::String& error) { return model.setVisible(id, value, error); }
+    bool setVisibility(const juce::StringArray& ids, bool value, juce::String& error) { return model.setVisibility(ids, value, error); }
+    bool isolateFeatures(const juce::StringArray& keep, juce::String& error) { return model.isolateFeatures(keep, error); }
     bool remove(const juce::String& id, juce::String& error) { return model.remove(id, error); }
     bool createInstance(const juce::String& featureId, const juce::String& name, juce::String& id, juce::String& error) { return model.createInstance(featureId, name, id, error); }
     bool setInstancePlacement(const juce::String& id, const CadFrame& placement, juce::String& error) { return model.setInstancePlacement(id, placement, error); }
@@ -625,6 +827,7 @@ public:
     // Manufacturing export (3MF, binary STL, STEP). planExport reads the document on the message thread and
     // copies the geometry; runExport works only on those copies, so it may run on a worker thread.
     bool planExport(const CadExportSettings& settings, CadExportPlan& plan, juce::String& error) const { return exporting::plan(model, settings, plan, error); }
+    juce::var meshCommand(const juce::var& args);   // mesh report for one or several quality levels (CadExport.cpp)
     static CadExportResult runExport(const CadExportPlan& plan, const std::function<bool(double, const juce::String&)>& progress = {}) { return exporting::run(plan, progress); }
 
 private:

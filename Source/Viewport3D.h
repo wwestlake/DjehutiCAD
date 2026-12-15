@@ -57,6 +57,17 @@ public:
     void resetCamera();
     juce::var cameraState() const;
     bool controlCamera(const juce::var&, juce::String& error);
+    // In-app camera animation (camera operation "animate"): keyframed yaw/pitch/distance/pan/target, interpolated
+    // on this view's 60 Hz timer so motion is smooth regardless of API round-trips. At most maxCameraKeys keys and
+    // maxCameraSeconds; the key list is allocated once when the animation starts and nothing is allocated per tick.
+    static constexpr int maxCameraKeys = 256;
+    static constexpr double maxCameraSeconds = 600.0;
+    bool isCameraAnimating() const { return camAnimating; }
+    void stopCameraAnimation();
+    // Presentation display: no title, status, guides, cursor, manipulator or floor grid; only the model is drawn.
+    void setPresentation(bool on);
+    bool isPresentation() const { return presentation; }
+    std::function<void()> onPresentationExit;   // Esc in presentation mode
     // Publishes a frame and requests one render only when the camera, pose, geometry, highlights or visibility
     // changed; returns true if it did. Hidden and minimised views do nothing.
     bool prepareFrame(float sharedAngle, std::uint64_t serial);
@@ -71,6 +82,9 @@ public:
     juce::String diagnostics() const;
     void setTitle(const juce::String& text) { title = text; repaint(); }
     void setHighlights(std::vector<std::pair<juce::String, juce::Colour>> next);
+    // Appearance colour of each body or instance (draw id); highlights and picks still take precedence.
+    void setBaseColours(std::vector<std::pair<juce::String, juce::Colour>> next);
+    juce::Colour baseColourOf(const juce::String& id, juce::Colour fallback) const;
     // World-mm lines drawn on top of the model (interference regions); empty clears them. Never affects picking or bounds.
     void setInspectionLines(std::vector<djehuti::cad::CadOverlayLine> next);
     juce::String pickBody(juce::Point<float> position) const;
@@ -95,6 +109,7 @@ public:
     struct Manipulator
     {
         bool active = false, local = false;
+        bool planar = false;   // only the X and Y arrows and the Z ring (parts that rest on a plate)
         juce::String drawId, label;
         std::array<float, 3> pivot {};
         std::array<std::array<float, 3>, 3> axes { { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } };
@@ -108,6 +123,15 @@ public:
     juce::Point<float> manipulatorHandle(int axis, bool rotate, float fraction) const;   // screen point on an arrow or ring
     // Standard named views (front, back, left, right, top, bottom, isometric) about the current orbit target.
     bool setStandardView(const juce::String& name);
+    // Frames a world box (millimetres) keeping the current view direction; used to focus one build plate.
+    void frameBox(const std::array<float, 3>& minimum, const std::array<float, 3>& maximum);
+    // Direct manipulation of whole bodies or instances on the horizontal plane (Manufacturing Layout). Off by default.
+    // onObjectPressed runs for every press on the view (empty id: background) and returns true when the object under the pointer
+    // may be dragged; a drag then reports the world-mm movement since the press (z is always 0) until finished.
+    void setObjectDragEnabled(bool on) { objectDragEnabled = on; if (!on) draggingObject = false; }
+    std::function<bool(const juce::String& drawId, const juce::ModifierKeys&)> onObjectPressed;
+    std::function<void(const juce::String& drawId, const std::array<float, 3>& delta, bool finished)> onObjectDragged;
+    std::function<bool(const juce::String& drawId, juce::Point<int> screenPosition)> onObjectContext;   // right click; true = handled
     // Construction display: references and the working cursor are painted over the model in screen space, so they
     // keep a constant size, are never hidden by solids and never take part in model bounds or body picking.
     struct ConstructionDraw
@@ -166,6 +190,9 @@ private:
     bool rayThrough(juce::Point<float> position, std::array<float, 3>& origin, std::array<float, 3>& direction) const;
     bool toScreen(const std::array<float, 3>& point, juce::Point<float>& screen) const;
     bool dragPoint(juce::Point<float> position, std::array<float, 3>& point) const;
+    bool objectDragEnabled = false, draggingObject = false;
+    juce::String dragObjectId;
+    std::array<float, 3> dragObjectStart {};
     bool targetDragEnabled = false, draggingTarget = false;
     juce::String dragTargetId;
     std::array<float, 3> dragPlanePoint {}, dragPlaneNormal {};
@@ -235,7 +262,7 @@ private:
     std::map<juce::String, Bounds> featureBounds;
     float clipRadius = emptySceneRadius;
     juce::SpinLock highlightLock;
-    std::vector<std::pair<juce::String, juce::Colour>> highlights;
+    std::vector<std::pair<juce::String, juce::Colour>> highlights, baseColours;
     struct MeshRange { juce::String featureId; GLsizei first = 0, count = 0; int faceIndex = -1; bool doubleSided = false; };
     std::shared_ptr<djehuti::cad::CadSelection> selection;
     std::uint64_t shownSelectionSerial = 0;
@@ -244,6 +271,12 @@ private:
     std::vector<MeshRange> meshRanges;
     std::atomic<bool> glReady { false };   // written on the GL thread
     juce::String glStatus = "Waiting for OpenGL context";
+    struct CameraKey { double seconds = 0, yaw = 0, pitch = 0, distance = 0, panX = 0, panY = 0, targetX = 0, targetY = 0, targetZ = 0; };
+    std::vector<CameraKey> camKeys;
+    bool camAnimating = false, camSmooth = false;
+    double camStartMs = 0;
+    void tickCameraAnimation();
+    bool presentation = false, presentationSavedFloor = true;
     std::array<GLsync, 3> fences {};
     std::array<GLuint, 3> frameBuffers {};
     DjehutiFramePacket lastFrame;

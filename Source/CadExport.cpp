@@ -3,6 +3,7 @@
 #include "CadExportMesh.h"
 
 #include <BRepBndLib.hxx>
+#include <BRepTools.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
@@ -25,7 +26,9 @@
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <XCAFApp_Application.hxx>
+#include <TCollection_HAsciiString.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_MaterialTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
 #include "lib3mf_implicit.hpp"
@@ -33,6 +36,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
@@ -290,20 +294,72 @@ bool effectiveYUp(const CadExportSettings& settings)
 bool qualityPreset(const juce::String& name, CadMeshQuality& quality, juce::String& error)
 {
     const auto key = name.trim().toLowerCase();
-    if (key.isEmpty() || key == "standard" || key == "medium") quality = { key == "medium" ? "medium" : "standard", 0.05, 15.0 };
-    else if (key == "low" || key == "coarse") quality = { "low", 0.2, 28.0 };
-    else if (key == "fine" || key == "high") quality = { key == "high" ? "high" : "fine", 0.01, 5.0 };
+    if (key.isEmpty() || key == "standard" || key == "medium") quality = { key == "medium" ? "medium" : "standard", 0.05, 15.0, false };
+    else if (key == "low" || key == "coarse") quality = { "low", 0.2, 28.0, false };
+    else if (key == "fine" || key == "high") quality = { key == "high" ? "high" : "fine", 0.01, 5.0, false };
+    // High detail: for rendering and as the source of normal-map baking. Game resolution: a lower-polygon mesh sized to each feature.
+    else if (key == "detail" || key == "high-detail" || key == "high_detail") quality = { "detail", 0.005, 3.0, false };
+    else if (key == "game" || key == "game-resolution" || key == "game_resolution") quality = { "game", 0.04, 25.0, true };
     else if (key == "custom") quality.preset = "custom";
-    else { error = "Unknown mesh quality \"" + name + "\"; use low, medium, high, standard, fine or custom."; return false; }
+    else { error = "Unknown mesh quality \"" + name + "\"; use game, low, medium, standard, fine, high, detail or custom."; return false; }
     return true;
 }
 
 bool validateQuality(const CadMeshQuality& quality, juce::String& error)
 {
-    if (!std::isfinite(quality.chordalMm) || quality.chordalMm < 0.001 || quality.chordalMm > 1.0)
+    if (quality.relative)
+    {
+        if (!std::isfinite(quality.chordalMm) || quality.chordalMm < 0.001 || quality.chordalMm > 0.5)
+        { error = "A relative surface tolerance must be between 0.001 and 0.5 (a fraction of the feature size)."; return false; }
+    }
+    else if (!std::isfinite(quality.chordalMm) || quality.chordalMm < 0.001 || quality.chordalMm > 1.0)
     { error = "Surface (chordal) tolerance must be between 0.001 and 1 mm."; return false; }
     if (!std::isfinite(quality.angularDeg) || quality.angularDeg < 0.5 || quality.angularDeg > 45.0)
     { error = "Angular tolerance must be between 0.5 and 45 degrees."; return false; }
+    return true;
+}
+
+namespace
+{
+constexpr int kMaxFilamentSlot = 32;
+
+bool addFilamentSlot(std::map<juce::String, CadFilamentSlot>& map, const juce::String& material, const juce::var& value, juce::String& error)
+{
+    CadFilamentSlot slot;
+    if (const auto* object = value.getDynamicObject()) { slot.slot = (int) object->getProperty("slot"); slot.external = (bool) object->getProperty("external"); }
+    else slot.slot = (int) value;
+    if (material.isEmpty()) { error = "A filament mapping needs a material name."; return false; }
+    if (slot.slot < 1 || slot.slot > kMaxFilamentSlot) { error = "Filament slot for " + material + " must be a whole number from 1 to " + juce::String(kMaxFilamentSlot) + "."; return false; }
+    map[material] = slot;
+    return true;
+}
+}
+
+bool parseFilamentMap(const juce::String& text, std::map<juce::String, CadFilamentSlot>& map, juce::String& error)
+{
+    map.clear();
+    juce::StringArray entries;
+    entries.addTokens(text.replace("\r", "\n"), ";\n", "");
+    for (auto entry : entries)
+    {
+        entry = entry.trim();
+        if (entry.isEmpty()) continue;
+        const auto equals = entry.lastIndexOfChar('=');
+        if (equals <= 0) { error = "Filament mapping \"" + entry + "\" must look like: material name = slot."; return false; }
+        const auto material = entry.substring(0, equals).trim();
+        juce::StringArray words; words.addTokens(entry.substring(equals + 1).trim(), " ,", "");
+        words.removeEmptyStrings();
+        if (words.isEmpty() || !words[0].containsOnly("0123456789")) { error = "Filament slot for " + material + " must be a whole number from 1 to " + juce::String(kMaxFilamentSlot) + "."; return false; }
+        bool external = false;
+        for (int i = 1; i < words.size(); ++i)
+        {
+            if (words[i].equalsIgnoreCase("external") || words[i].equalsIgnoreCase("ext")) external = true;
+            else { error = "Unknown word \"" + words[i] + "\" in the filament mapping for " + material + "; only \"external\" is allowed after the slot."; return false; }
+        }
+        auto* object = new juce::DynamicObject();
+        object->setProperty("slot", words[0].getIntValue()); object->setProperty("external", external);
+        if (!addFilamentSlot(map, material, juce::var(object), error)) return false;
+    }
     return true;
 }
 
@@ -323,12 +379,21 @@ bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::
     {
         settings.quality.chordalMm = args.getProperty("chordal_mm", juce::var()).isVoid() ? std::nan("") : (double) args.getProperty("chordal_mm", 0.0);
         settings.quality.angularDeg = args.getProperty("angular_deg", juce::var()).isVoid() ? std::nan("") : (double) args.getProperty("angular_deg", 0.0);
+        settings.quality.relative = (bool) args.getProperty("relative", false);
     }
     settings.overwrite = (bool) args.getProperty("overwrite", false);
     if (!parseUnit(args.getProperty("units", "mm").toString(), settings.units)) { error = "units must be mm, cm, m or in."; return false; }
     const auto axis = args.getProperty("up_axis", "z").toString().trim().toLowerCase();
     if (axis != "z" && axis != "y" && !axis.isEmpty()) { error = "up_axis must be z or y."; return false; }
     settings.yUp = axis == "y";
+    settings.bambuCompatibility = (bool) args.getProperty("bambu", true);
+    const auto filaments = args.getProperty("filament_map", juce::var());
+    if (const auto* object = filaments.getDynamicObject())
+    {
+        for (const auto& property : object->getProperties())
+            if (!addFilamentSlot(settings.filamentMap, property.name.toString(), property.value, error)) return false;
+    }
+    else if (filaments.isString() && !parseFilamentMap(filaments.toString(), settings.filamentMap, error)) return false;
     return true;
 }
 
@@ -342,12 +407,22 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
     const auto& mechanics = document.mechanicsData();
     std::set<juce::String> instanced;
     for (const auto& instance : mechanics.instances) if (document.find(instance.featureId) != nullptr) instanced.insert(instance.featureId);
-    const auto materialNameFor = [&](const juce::String& featureId) -> juce::String
+    const auto materialFor = [&](const juce::String& featureId) -> const CadMaterial*
     {
         const auto& materials = document.materialsData();
         const auto* assignment = materials.assignmentFor(featureId);
-        const auto* material = assignment != nullptr ? materials.find(assignment->materialId) : nullptr;
+        return assignment != nullptr ? materials.find(assignment->materialId) : nullptr;
+    };
+    const auto materialNameFor = [&](const juce::String& featureId) -> juce::String
+    {
+        const auto* material = materialFor(featureId);
         return material != nullptr ? material->name : juce::String();
+    };
+    const auto colourFor = [&](const juce::String& featureId) -> std::optional<juce::uint32>
+    {
+        const auto& colours = document.manufacturingData().appearance;
+        const auto found = colours.find(featureId);
+        return found != colours.end() ? std::optional<juce::uint32>(found->second) : std::nullopt;
     };
     const auto addSource = [&](const CadFeature& feature)
     {
@@ -363,7 +438,8 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
         CadExportPart part;
         part.id = instance.id; part.name = instance.name; part.sourceId = feature->id; part.instance = true;
         part.placement = document.instanceShapeTransform(feature->id, instance.placement.toTrsf());   // reference configuration
-        part.materialName = materialNameFor(feature->id);
+        part.materialName = materialNameFor(feature->id); part.colourArgb = colourFor(feature->id);
+        if (const auto* material = materialFor(feature->id)) part.materialDensityKgPerM3 = material->densityKgPerM3;
         out.parts.push_back(part);
         return true;
     };
@@ -372,7 +448,8 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
         addSource(feature);
         CadExportPart part;
         part.id = feature.id; part.name = feature.name; part.sourceId = feature.id;   // shape already carries its placement
-        part.materialName = materialNameFor(feature.id);
+        part.materialName = materialNameFor(feature.id); part.colourArgb = colourFor(feature.id);
+        if (const auto* material = materialFor(feature.id)) part.materialDensityKgPerM3 = material->densityKgPerM3;
         out.parts.push_back(part);
     };
 
@@ -400,7 +477,7 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
             const auto* feature = document.find(id);
             if (feature == nullptr) { error = "There is no body or instance with id " + id + "."; return false; }
             if (feature->type == "sketch") { error = feature->name + " is a sketch; only solid bodies can be exported."; return false; }
-            if (!feature->visible) { error = feature->name + " is hidden (for example a Boolean operand consumed by another body). Export the resulting body instead, or show it first."; return false; }
+            if (!feature->visible && !settings.includeHidden) { error = feature->name + " is hidden (for example a Boolean operand consumed by another body). Export the resulting body instead, or show it first."; return false; }
             if (!hasSolid(feature->shape)) { error = feature->name + " has no solid geometry to export."; return false; }
             addFeature(*feature);
         }
@@ -480,6 +557,7 @@ juce::var djehuti::cad::CadExportResult::toVar(const CadExportPlan& plan) const
     {
         auto q = std::make_unique<juce::DynamicObject>();
         q->setProperty("preset", plan.settings.quality.preset); q->setProperty("chordal_mm", plan.settings.quality.chordalMm); q->setProperty("angular_deg", plan.settings.quality.angularDeg);
+        q->setProperty("relative", plan.settings.quality.relative);
         root->setProperty("quality", juce::var(q.release()));
     }
     juce::Array<juce::var> fileList; for (const auto& f : files) fileList.add(f);
@@ -498,6 +576,37 @@ juce::var djehuti::cad::CadExportResult::toVar(const CadExportPlan& plan) const
     }
     root->setProperty("parts", partList);
     if (!warnings.isEmpty()) { juce::Array<juce::var> w; for (const auto& s : warnings) w.add(s); root->setProperty("warnings", w); }
+    return juce::var(root.release());
+}
+
+juce::var djehuti::cad::CadMeshReport::toVar() const
+{
+    auto root = std::make_unique<juce::DynamicObject>();
+    root->setProperty("ok", ok);
+    if (error.isNotEmpty()) root->setProperty("error", error);
+    juce::Array<juce::var> list;
+    for (size_t i = 0; i < levels.size(); ++i)
+    {
+        const auto& level = levels[i];
+        auto o = std::make_unique<juce::DynamicObject>();
+        o->setProperty("preset", level.quality.preset); o->setProperty("chordal_mm", level.quality.chordalMm); o->setProperty("angular_deg", level.quality.angularDeg); o->setProperty("relative", level.quality.relative);
+        o->setProperty("triangles", level.triangles); o->setProperty("vertices", level.vertices); o->setProperty("milliseconds", level.milliseconds);
+        if (i > 0 && levels.front().triangles > 0) o->setProperty("triangles_vs_first_percent", 100.0 * level.triangles / levels.front().triangles);
+        juce::Array<juce::var> parts;
+        for (const auto& p : level.parts)
+        {
+            auto po = std::make_unique<juce::DynamicObject>();
+            po->setProperty("id", p.id); po->setProperty("name", p.name); po->setProperty("solids", p.solids);
+            po->setProperty("triangles", p.triangles); po->setProperty("vertices", p.vertices);
+            po->setProperty("volume_mm3", p.exactVolume); po->setProperty("mesh_volume_mm3", p.meshVolume); po->setProperty("volume_error_percent", p.volumeErrorPercent);
+            po->setProperty("bounds_error_mm", p.boundsErrorMm);
+            juce::Array<juce::var> size; for (double s : p.size) size.add(s); po->setProperty("size_mm", size);
+            parts.add(juce::var(po.release()));
+        }
+        o->setProperty("parts", parts);
+        list.add(juce::var(o.release()));
+    }
+    root->setProperty("levels", list);
     return juce::var(root.release());
 }
 
@@ -545,7 +654,7 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
         IMeshTools_Parameters parameters;
         parameters.Deflection = plan.settings.quality.chordalMm;
         parameters.Angle = juce::degreesToRadians(plan.settings.quality.angularDeg);
-        parameters.Relative = Standard_False;
+        parameters.Relative = plan.settings.quality.relative ? Standard_True : Standard_False;
         parameters.InParallel = Standard_False;
         BRepMesh_IncrementalMesh mesher(source.shape, parameters, indicator->Start());
         if (cancelled) return fail({});
@@ -638,25 +747,129 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             auto metadata = model->GetMetaDataGroup();
             metadata->AddMetaData("", "Title", plan.assemblyName.toStdString(), "string", false);
             metadata->AddMetaData("", "Application", "DjehutiCAD", "string", false);
+            // Material identity: one core-spec basematerials group, one entry per distinct document material name, referenced by each
+            // object's pid/pindex. The colour is required by the specification; it is the neutral placeholder grey used for OBJ/glTF, never a filament colour.
+            Lib3MF::PBaseMaterialGroup materialGroup;
+            std::map<juce::String, Lib3MF_uint32> materialIndex;
+            // Bambu Studio / OrcaSlicer read each object's filament from Metadata/model_settings.config, keyed by the object's resource id.
+            struct SlicerObject { Lib3MF_uint32 id; juce::String name; int slot; };   // slot 0: no filament number
+            struct SlicerInstance { Lib3MF_uint32 objectId; int instance; int plate; };
+            std::vector<SlicerObject> slicerObjects;
+            std::vector<SlicerInstance> slicerInstances;
+            std::map<Lib3MF_uint32, int> instanceCount;
+            std::set<juce::String> unmappedMaterials, unmaterialled;
+            // Manufacturing layout: every copy of a part is its own mesh object, with its own name and filament number, and each plate sits on the slicer's
+            // virtual plate grid (columns = ceil(sqrt(plates)), spacing 1.2 x the bed size, rows toward -Y), as in Bambu Studio's own projects.
+            // Copies are deliberately not instances of one shared object: Bambu Studio splits instances into independent objects when it opens the file and
+            // keeps an object's settings (its filament) on the first of them only, so every other copy would lose its material.
+            const bool layoutMode = plan.settings.layout.has_value();
+            const auto plateOffset = [&](int plate) -> std::pair<double, double>
+            {
+                const auto& l = *plan.settings.layout;
+                const int count = std::max<int>(1, (int) l.plateNames.size()), columns = std::max(1, (int) std::ceil(std::sqrt((double) count))), k = std::max(0, plate - 1);
+                return { (k % columns) * 1.2 * l.bedWidthMm, -(k / columns) * 1.2 * l.bedDepthMm };
+            };
+            bool anyColour = false, anyMapped = false;
             for (const auto& part : plan.parts)
             {
-                // Vertices in the source body's coordinates; the build item transform carries the placement once.
-                const auto& mesh = meshes[part.sourceId];
-                std::vector<Lib3MF::sPosition> vertices(mesh.points.size());
-                for (size_t v = 0; v < mesh.points.size(); ++v) vertices[v] = { { toSingle(mesh.points[v].X() * unitScale), toSingle(mesh.points[v].Y() * unitScale), toSingle(mesh.points[v].Z() * unitScale) } };
-                std::vector<Lib3MF::sTriangle> triangles(mesh.triangles.size());
-                for (size_t t = 0; t < mesh.triangles.size(); ++t) triangles[t] = { { mesh.triangles[t][0], mesh.triangles[t][1], mesh.triangles[t][2] } };
-                auto object = model->AddMeshObject();
-                object->SetName(part.name.toStdString());
-                object->SetPartNumber(part.id.toStdString());
-                object->SetGeometry(vertices, triangles);
-                if (!object->IsManifoldAndOriented()) return fail(part.name + ": lib3mf reports the mesh is not manifold and oriented.");
+                Lib3MF::PMeshObject object;
+                {
+                    // Vertices in the source body's coordinates; the build item transform carries the placement once.
+                    const auto& mesh = meshes[part.sourceId];
+                    std::vector<Lib3MF::sPosition> vertices(mesh.points.size());
+                    for (size_t v = 0; v < mesh.points.size(); ++v) vertices[v] = { { toSingle(mesh.points[v].X() * unitScale), toSingle(mesh.points[v].Y() * unitScale), toSingle(mesh.points[v].Z() * unitScale) } };
+                    std::vector<Lib3MF::sTriangle> triangles(mesh.triangles.size());
+                    for (size_t t = 0; t < mesh.triangles.size(); ++t) triangles[t] = { { mesh.triangles[t][0], mesh.triangles[t][1], mesh.triangles[t][2] } };
+                    object = model->AddMeshObject();
+                    object->SetName(part.name.toStdString());
+                    object->SetPartNumber((layoutMode ? part.sourceId : part.id).toStdString());
+                    object->SetGeometry(vertices, triangles);
+                    if (!object->IsManifoldAndOriented()) return fail(part.name + ": lib3mf reports the mesh is not manifold and oriented.");
+                    // One basematerials entry per (material name, colour). The name is the CAD material identity; displaycolor is the intended
+                    // appearance, or the neutral placeholder grey (required by the specification) when no colour was chosen.
+                    const auto mapped = plan.settings.filamentMap.find(part.materialName);
+                    const int slot = part.materialName.isNotEmpty() && mapped != plan.settings.filamentMap.end() ? mapped->second.slot : 0;
+                    if (part.materialName.isNotEmpty() || part.colourArgb.has_value())
+                    {
+                        const auto colour = part.colourArgb.value_or(0xffcccccc);
+                        const auto entryName = part.materialName.isNotEmpty() ? part.materialName : juce::String("(no material)");
+                        const auto key = entryName + "|" + juce::String::toHexString((int) (colour & 0xffffff));
+                        if (!materialGroup) materialGroup = model->AddBaseMaterialGroup();
+                        auto found = materialIndex.find(key);
+                        if (found == materialIndex.end()) found = materialIndex.emplace(key, materialGroup->AddMaterial(entryName.toStdString(), wrapper->RGBAToColor((Lib3MF_uint8) ((colour >> 16) & 0xff), (Lib3MF_uint8) ((colour >> 8) & 0xff), (Lib3MF_uint8) (colour & 0xff), 255))).first;
+                        object->SetObjectLevelProperty(materialGroup->GetResourceID(), found->second);
+                        anyColour = anyColour || part.colourArgb.has_value();
+                        if (part.materialName.isNotEmpty() && slot == 0) unmappedMaterials.insert(part.materialName);
+                    }
+                    if (slot > 0) anyMapped = true;
+                    if (part.materialName.isEmpty()) unmaterialled.insert(part.name);
+                    if (slot > 0 || layoutMode) slicerObjects.push_back({ object->GetResourceID(), part.name, slot });
+                }
                 Lib3MF::sTransform transform {};
                 for (int axis = 0; axis < 3; ++axis)
                     for (int c = 0; c < 3; ++c) transform.m_Fields[axis][c] = toSingle(part.placement.Value(c + 1, axis + 1));
                 for (int c = 0; c < 3; ++c) transform.m_Fields[3][c] = toSingle(part.placement.Value(c + 1, 4) * unitScale);
+                if (layoutMode) { const auto offset = plateOffset(part.plate); transform.m_Fields[3][0] += toSingle(offset.first * unitScale); transform.m_Fields[3][1] += toSingle(offset.second * unitScale); }
                 auto item = model->AddBuildItem(object.get(), transform);
                 item->SetPartNumber(part.id.toStdString());
+                if (layoutMode) slicerInstances.push_back({ object->GetResourceID(), instanceCount[object->GetResourceID()]++, part.plate });
+            }
+            if (layoutMode)
+                metadata->AddMetaData("", "Description", ("Manufacturing layout for " + plan.settings.layout->printerName + ": " + juce::String((int) plan.settings.layout->plateNames.size()) + " plate(s)").toStdString(), "string", false);
+            if (materialGroup)
+                result.warnings.add("3MF records each part's DjehutiCAD material by name, and its intended colour as the displaycolor of that entry (neutral grey when none was chosen), in standard basematerials. Slicers are not required to map it to a filament or a colour: check the filament of every object after import.");
+            if (plan.settings.bambuCompatibility && anyColour)
+                result.warnings.add("Bambu Studio does not read basematerials colours: in the slicer an object's colour is the colour of the filament assigned to it, so choose filaments of the intended colours.");
+            if (plan.settings.bambuCompatibility)
+            {
+                if (!anyMapped)
+                    result.warnings.add("Bambu Studio compatibility is on but no document material has a filament slot, so no filament numbers were written and every object keeps the slicer's default filament. Give each material a slot (for example PETG - Standard = 1) to assign filaments.");
+                if (slicerObjects.empty()) {}
+                else
+                {
+                    // Object names, 1-based filament numbers and (layout) plates with their instances; printer, AMS and filament presets stay the slicer's.
+                    juce::XmlElement config("config");
+                    for (const auto& item : slicerObjects)
+                    {
+                        auto* object = config.createNewChildElement("object");
+                        object->setAttribute("id", (int) item.id);
+                        const auto addMetadata = [object](const char* key, const juce::String& value)
+                        {
+                            auto* entry = object->createNewChildElement("metadata");
+                            entry->setAttribute("key", key); entry->setAttribute("value", value);
+                        };
+                        addMetadata("name", item.name);
+                        if (item.slot > 0) addMetadata("extruder", juce::String(item.slot));
+                    }
+                    if (layoutMode)
+                        for (size_t k = 0; k < plan.settings.layout->plateNames.size(); ++k)
+                        {
+                            auto* plate = config.createNewChildElement("plate");
+                            const auto addPlate = [plate](const char* key, const juce::String& value) { auto* entry = plate->createNewChildElement("metadata"); entry->setAttribute("key", key); entry->setAttribute("value", value); };
+                            addPlate("plater_id", juce::String((int) k + 1)); addPlate("plater_name", plan.settings.layout->plateNames[k]); addPlate("locked", "false");
+                            for (const auto& instance : slicerInstances)
+                            {
+                                if (instance.plate != (int) k + 1) continue;
+                                auto* model_instance = plate->createNewChildElement("model_instance");
+                                const auto addInstance = [model_instance](const char* key, const juce::String& value) { auto* entry = model_instance->createNewChildElement("metadata"); entry->setAttribute("key", key); entry->setAttribute("value", value); };
+                                addInstance("object_id", juce::String((int) instance.objectId)); addInstance("instance_id", juce::String(instance.instance));
+                            }
+                        }
+                    const auto xml = config.toString();   // includes the XML declaration
+                    const auto utf8 = xml.toRawUTF8();
+                    std::vector<Lib3MF_uint8> bytes(utf8, utf8 + std::strlen(utf8));
+                    model->AddCustomContentType("config", "application/xml");
+                    model->AddAttachment("/Metadata/model_settings.config", "http://schemas.djehuticad.dev/package/2025/slicer-model-settings")->ReadFromBuffer(bytes);
+                    std::set<int> slotsUsed; for (const auto& item : slicerObjects) slotsUsed.insert(item.slot);
+                    for (const auto& pair : plan.settings.filamentMap)
+                        if (pair.second.external && slotsUsed.count(pair.second.slot) > 0)
+                            result.warnings.add("Filament slot " + juce::String(pair.second.slot) + " (" + pair.first + ") is marked as an external spool. A 3MF cannot say that: choose the external spool for that filament in Bambu Studio.");
+                    result.warnings.add("Bambu Studio metadata names a filament number per object (the position in your project's filament list); it does not carry filament presets, colours or AMS slots. If the project has fewer filaments than the highest slot, add filaments in Bambu Studio.");
+                }
+                for (const auto& name : unmappedMaterials)
+                    if (!slicerObjects.empty()) result.warnings.add("Material " + name + " has no filament slot; its objects keep the slicer's default filament.");
+                for (const auto& name : unmaterialled)
+                    result.warnings.add(name + " has no material in the CAD model (and none to inherit from the body it was made from), so no filament number was written for it: assign it a material, or choose its filament in Bambu Studio.");
             }
             model->QueryWriter("3mf")->WriteToFile(temporaries[0].getFullPathName().toStdString());
         }
@@ -693,6 +906,23 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
             const auto shapes = XCAFDoc_DocumentTool::ShapeTool(xdoc->Main());
             std::map<juce::String, TDF_Label> products;
             for (const auto& source : plan.sources) { const auto label = shapes->AddShape(source.shape, Standard_False); TDataStd_Name::Set(label, extended(source.name)); products[source.id] = label; }
+            // Document materials travel as STEP material properties (name, plus density only when the material specifies one).
+            // The material belongs to the source body, which all of its instances share.
+            const auto materials = XCAFDoc_DocumentTool::MaterialTool(xdoc->Main());
+            bool stepMaterials = false;
+            std::set<juce::String> materialised;
+            for (const auto& part : plan.parts)
+            {
+                if (part.materialName.isEmpty() || !part.materialDensityKgPerM3) continue;
+                const auto product = products[part.sourceId];
+                if (!materialised.insert(part.sourceId).second) continue;
+                materials->SetMaterial(product, new TCollection_HAsciiString(part.materialName.toRawUTF8()), new TCollection_HAsciiString("DjehutiCAD document material"),
+                                       *part.materialDensityKgPerM3, new TCollection_HAsciiString("density"), new TCollection_HAsciiString("KG/CUBIC METRE"));
+                stepMaterials = true;
+            }
+            if (!stepMaterials)
+                for (const auto& part : plan.parts)
+                    if (part.materialName.isNotEmpty() && !part.materialDensityKgPerM3) { result.warnings.add("STEP stores a material together with its density; " + part.materialName + " has no density, so its material is not written to the STEP file."); break; }
             if (plan.parts.size() > 1 || plan.parts.front().instance)
             {
                 const auto root = shapes->NewShape();
@@ -743,4 +973,102 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
     report(1.0, "Done");
     return result;
 }
+
+bool meshLevelsFromJson(const juce::var& args, std::vector<CadMeshQuality>& levels, juce::String& error)
+{
+    levels.clear();
+    const auto parse = [&](const juce::var& spec) -> bool
+    {
+        CadMeshQuality quality;
+        if (spec.isString()) { if (!qualityPreset(spec.toString(), quality, error)) return false; }
+        else if (spec.isObject())
+        {
+            if (!qualityPreset(spec.getProperty("quality", "standard").toString(), quality, error)) return false;
+            if (quality.preset == "custom")
+            {
+                quality.chordalMm = spec.getProperty("chordal_mm", juce::var()).isVoid() ? std::nan("") : (double) spec.getProperty("chordal_mm", 0.0);
+                quality.angularDeg = spec.getProperty("angular_deg", juce::var()).isVoid() ? std::nan("") : (double) spec.getProperty("angular_deg", 0.0);
+                quality.relative = (bool) spec.getProperty("relative", false);
+            }
+        }
+        else { error = "Each mesh level is a preset name or an object."; return false; }
+        if (!validateQuality(quality, error)) return false;
+        levels.push_back(quality); return true;
+    };
+    if (const auto* list = args.getProperty("levels", juce::var()).getArray())
+    {
+        if (list->isEmpty() || list->size() > 8) { error = "Give one to eight mesh levels."; return false; }
+        for (const auto& spec : *list) if (!parse(spec)) return false;
+        return true;
+    }
+    return parse(args);
+}
+
+CadMeshReport measureMesh(const CadExportPlan& plan, const std::vector<CadMeshQuality>& levels, const std::function<bool(double, const juce::String&)>& progress)
+{
+    CadMeshReport report;
+    if (plan.sources.empty()) { report.error = "There is nothing to mesh."; return report; }
+    const double total = (double) (levels.size() * plan.sources.size());
+    double done = 0.0;
+    for (const auto& quality : levels)
+    {
+        CadMeshLevelReport level; level.quality = quality;
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        for (const auto& source : plan.sources)
+        {
+            if (progress && !progress(done++ / total, "Meshing " + source.name)) { report.error = "Cancelled."; return report; }
+            CadMeshPartReport part; part.id = source.id; part.name = source.name;
+            try
+            {
+                for (TopExp_Explorer ex(source.shape, TopAbs_SOLID); ex.More(); ex.Next()) ++part.solids;
+                if (part.solids == 0) { report.error = source.name + " contains no closed solid."; return report; }
+                BRepTools::Clean(source.shape);   // a copy: drop any earlier triangulation so every level meshes from the exact geometry
+                IMeshTools_Parameters parameters;
+                parameters.Deflection = quality.chordalMm; parameters.Angle = juce::degreesToRadians(quality.angularDeg);
+                parameters.Relative = quality.relative ? Standard_True : Standard_False; parameters.InParallel = Standard_False;
+                BRepMesh_IncrementalMesh mesher(source.shape, parameters);
+                if (!mesher.IsDone()) { report.error = source.name + ": OCCT could not mesh the solid."; return report; }
+                MeshData mesh; juce::String meshError;
+                if (!extractMesh(source.shape, mesh, meshError)) { report.error = source.name + ": " + meshError + "."; return report; }
+                part.triangles = (int) mesh.triangles.size(); part.vertices = (int) mesh.points.size();
+                GProp_GProps props; BRepGProp::VolumeProperties(source.shape, props); part.exactVolume = props.Mass();
+                part.meshVolume = signedVolume(mesh);
+                part.volumeErrorPercent = part.exactVolume > 0.0 ? 100.0 * std::abs(part.meshVolume - part.exactVolume) / part.exactVolume : 0.0;
+                double lo[3] { 1e300, 1e300, 1e300 }, hi[3] { -1e300, -1e300, -1e300 };
+                for (const auto& point : mesh.points) { const double c[3] { point.X(), point.Y(), point.Z() }; for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], c[k]); hi[k] = std::max(hi[k], c[k]); } }
+                Bnd_Box exact; BRepBndLib::AddOptimal(source.shape, exact, false, false);
+                double e0[3], e1[3]; exact.Get(e0[0], e0[1], e0[2], e1[0], e1[1], e1[2]);
+                for (int k = 0; k < 3; ++k) { part.size[k] = e1[k] - e0[k]; part.boundsErrorMm = std::max({ part.boundsErrorMm, std::abs(lo[k] - e0[k]), std::abs(hi[k] - e1[k]) }); }
+            }
+            catch (const Standard_Failure& failure) { report.error = source.name + ": " + juce::String(failure.GetMessageString()); return report; }
+            level.triangles += part.triangles; level.vertices += part.vertices;
+            level.parts.push_back(std::move(part));
+        }
+        level.milliseconds = juce::Time::getMillisecondCounterHiRes() - started;
+        report.levels.push_back(std::move(level));
+    }
+    report.ok = true;
+    return report;
+}
+}
+
+// cad_mesh: triangle counts and accuracy of the model's parts at one or several mesh quality levels. Reads the document, writes nothing.
+juce::var djehuti::cad::CadCommandService::meshCommand(const juce::var& args)
+{
+    using namespace exporting;
+    const auto fail = [](const juce::String& e) { auto* o = new juce::DynamicObject(); o->setProperty("ok", false); o->setProperty("error", e); return juce::var(o); };
+    juce::String error; std::vector<CadMeshQuality> levels;
+    if (!meshLevelsFromJson(args, levels, error)) return fail(error);
+    CadExportSettings settings; settings.format = CadExportFormat::stl;
+    const auto parts = args.getProperty("parts", juce::var());
+    if (const auto* list = parts.getArray()) for (const auto& p : *list) settings.partIds.addIfNotAlreadyThere(p.toString().trim());
+    else settings.partIds.addTokens(parts.toString(), ",", "\"");
+    settings.partIds.trim(); settings.partIds.removeEmptyStrings();
+    CadExportPlan plan;
+    if (!planExport(settings, plan, error)) return fail(error);
+    const auto report = measureMesh(plan, levels);
+    auto result = report.toVar();
+    result.getDynamicObject()->setProperty("scope", plan.scope);
+    result.getDynamicObject()->setProperty("note", "Meshes are derived from the exact solids on copies; the document and its parametric features are unchanged.");
+    return result;
 }

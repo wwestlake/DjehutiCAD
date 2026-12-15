@@ -19,6 +19,7 @@ class CadWorkspacePanel;
 class CadFixturesPanel;
 class CadComponentBrowser;
 class CadCraftBrowser;
+class CadLayoutWorkspace;
 namespace djehuti::cad { class CadFixtureService; }
 
 class DjehutiCAD final : public juce::Component,
@@ -33,6 +34,9 @@ public:
     void resized() override;
 
     void selectWorkspace(int tabIndex);
+    bool layoutWorkspaceShowing() const;      // the Manufacturing Layout centre tab is the one on screen
+    bool openLayoutViaCadCommand();           // the CAD workspace's Manufacturing Layout command (Edit menu)
+    bool windowMenuOffers(const juce::String& itemText);   // the Window menu lists that entry
     void confirmCloseThen(std::function<void()> closeCallback);
 
 private:
@@ -66,6 +70,7 @@ private:
     CadComponentBrowser* componentBrowser = nullptr; // owned by DockManager
     CadWorkspacePanel* craftWorkspace = nullptr; // Same authoritative CAD service, owned by DockManager.
     CadCraftBrowser* craftBrowser = nullptr;
+    CadLayoutWorkspace* layoutWorkspace = nullptr;   // Manufacturing Layout; same CAD service, owned by DockManager
     std::shared_ptr<djehuti::cad::CadFixtureService> fixtureService;
     std::shared_ptr<djehuti::cad::CadCommandService> cadService;
     std::shared_ptr<djehuti::cad::CadMotionRuntime> motionRuntime;

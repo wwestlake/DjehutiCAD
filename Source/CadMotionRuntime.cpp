@@ -1,4 +1,6 @@
 #include "CadMotionRuntime.h"
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 
 namespace djehuti::cad
 {
@@ -80,9 +82,125 @@ CadMotionRuntime::CadMotionRuntime(std::shared_ptr<CadCommandService> s) : servi
 
 CadMotionRuntime::~CadMotionRuntime()
 {
+    explodeAnimator.reset();
     stopTimer();
     lifeToken.reset();
     worker.reset();   // joins the IK thread; queued deliveries see the expired life token
+}
+
+// Drives the eased explode/assemble transition at about 60 Hz on the message thread.
+class CadMotionRuntime::ExplodeAnimator final : private juce::Timer
+{
+public:
+    explicit ExplodeAnimator(CadMotionRuntime& o) : owner(o) {}
+    ~ExplodeAnimator() override { stopTimer(); }
+    void run(bool on) { if (on) startTimerHz(60); else stopTimer(); }
+private:
+    void timerCallback() override { owner.stepExplode(); }
+    CadMotionRuntime& owner;
+};
+
+std::vector<pres::InstanceCentre> CadMotionRuntime::instanceCentres(const CadPoseSnapshot& base) const
+{
+    const auto& document = service->document();
+    if (localCentresRevision != document.revision() || localCentresInstance != document.documentInstance())
+    {
+        localCentres.clear(); localCentresRevision = document.revision(); localCentresInstance = document.documentInstance();
+    }
+    std::vector<pres::InstanceCentre> out;
+    for (const auto& posed : base.instances)
+    {
+        auto found = localCentres.find(posed.featureId);
+        if (found == localCentres.end())
+        {
+            std::array<double, 3> c {};
+            if (const auto* feature = document.find(posed.featureId); feature != nullptr && !feature->shape.IsNull())
+            {
+                Bnd_Box box; BRepBndLib::Add(feature->shape, box, Standard_True);
+                if (!box.IsVoid()) { double x0, y0, z0, x1, y1, z1; box.Get(x0, y0, z0, x1, y1, z1); c = { (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2 }; }
+            }
+            found = localCentres.emplace(posed.featureId, c).first;
+        }
+        const auto& m = posed.matrix; const auto& l = found->second;
+        pres::InstanceCentre ic; ic.instanceId = posed.instanceId;
+        for (size_t k = 0; k < 3; ++k) ic.centre[k] = m[k] * l[0] + m[4 + k] * l[1] + m[8 + k] * l[2] + m[12 + k];
+        out.push_back(std::move(ic));
+    }
+    return out;
+}
+
+std::map<juce::String, std::array<double, 3>> CadMotionRuntime::explodeOffsets(const juce::String& viewId) const
+{
+    const auto base = pose();
+    const auto* view = service->document().presentationData().find(viewId);
+    if (base == nullptr || view == nullptr) return {};
+    return pres::computeOffsets(*view, instanceCentres(*base), service->document().mechanicsData());
+}
+
+std::shared_ptr<const CadPoseSnapshot> CadMotionRuntime::displayPose() const
+{
+    const auto base = pose();
+    if (base == nullptr || explodeViewId.isEmpty() || explodeAmount <= 1.0e-9) return base;
+    const auto& document = service->document();
+    const auto* view = document.presentationData().find(explodeViewId);
+    if (view == nullptr) return base;
+    if (displayCache != nullptr && displayCacheBase == base && displayCacheRevision == document.presentationRevision()
+        && displayCacheAmount == explodeAmount && displayCacheView == explodeViewId) return displayCache;
+    const auto offsets = pres::computeOffsets(*view, instanceCentres(*base), document.mechanicsData());
+    auto next = std::make_shared<CadPoseSnapshot>(*base);
+    next->serial = base->serial + (++displayCacheSerial << 40);
+    for (auto& posed : next->instances)
+        if (const auto f = offsets.find(posed.instanceId); f != offsets.end())
+            for (size_t k = 0; k < 3; ++k) posed.matrix[12 + k] += (float) (f->second[k] * explodeAmount);
+    for (auto& frame : next->localFrames)
+        if (const auto f = offsets.find(frame.id); f != offsets.end())
+            for (size_t k = 0; k < 3; ++k) frame.matrix[12 + k] += (float) (f->second[k] * explodeAmount);
+    displayCache = next; displayCacheBase = base; displayCacheRevision = document.presentationRevision();
+    displayCacheAmount = explodeAmount; displayCacheView = explodeViewId;
+    return next;
+}
+
+CadMotionRuntime::ExplodeStatus CadMotionRuntime::explodeStatus() const
+{
+    ExplodeStatus s; s.viewId = explodeViewId; s.amount = explodeAmount; s.target = explodeRunning ? explodeTo : explodeAmount; s.animating = explodeRunning;
+    if (!explodeViewId.isEmpty() && service->document().presentationData().find(explodeViewId) == nullptr) { s.viewId = {}; s.amount = 0.0; s.target = 0.0; s.animating = false; }   // the view no longer exists (new or other document)
+    return s;
+}
+
+bool CadMotionRuntime::setExplode(const juce::String& viewId, double amount, juce::String& error)
+{
+    if (viewId.isNotEmpty() && service->document().presentationData().find(viewId) == nullptr) { error = "Unknown exploded view: " + viewId; return false; }
+    if (amount < 0.0 || amount > 1.0) { error = "amount must be between 0 and 1."; return false; }
+    stopExplode();
+    explodeViewId = viewId; explodeAmount = viewId.isEmpty() ? 0.0 : amount;
+    if (onPoseChanged) onPoseChanged();
+    return true;
+}
+
+bool CadMotionRuntime::animateExplode(const juce::String& viewId, double to, double seconds, juce::String& error)
+{
+    if (service->document().presentationData().find(viewId) == nullptr) { error = "Unknown exploded view: " + viewId; return false; }
+    if (to < 0.0 || to > 1.0) { error = "amount must be between 0 and 1."; return false; }
+    if (seconds < 0.0 || seconds > 120.0) { error = "seconds must be between 0 and 120."; return false; }
+    if (explodeViewId != viewId) { explodeViewId = viewId; explodeAmount = 0.0; }   // a different view starts assembled
+    explodeFrom = explodeAmount; explodeTo = to; explodeStartMs = juce::Time::getMillisecondCounterHiRes(); explodeDurationMs = seconds * 1000.0;
+    explodeRunning = true;
+    if (explodeAnimator == nullptr) explodeAnimator = std::make_unique<ExplodeAnimator>(*this);
+    explodeAnimator->run(true);
+    stepExplode();
+    return true;
+}
+
+void CadMotionRuntime::stopExplode() { explodeRunning = false; if (explodeAnimator != nullptr) explodeAnimator->run(false); }
+
+void CadMotionRuntime::stepExplode()
+{
+    if (!explodeRunning) return;
+    const double t = explodeDurationMs <= 0.0 ? 1.0 : juce::jlimit(0.0, 1.0, (juce::Time::getMillisecondCounterHiRes() - explodeStartMs) / explodeDurationMs);
+    const double eased = t * t * (3.0 - 2.0 * t);   // smoothstep: gentle start and stop
+    explodeAmount = explodeFrom + (explodeTo - explodeFrom) * eased;
+    if (t >= 1.0) { explodeAmount = explodeTo; stopExplode(); if (explodeAmount <= 1.0e-9) explodeViewId = {}; }
+    if (onPoseChanged) onPoseChanged();
 }
 
 std::shared_ptr<const CadPoseSnapshot> CadMotionRuntime::pose() const

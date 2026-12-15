@@ -3,6 +3,8 @@
 #include "CadSketchSymmetry.h"
 #include <cstring>
 #include "CadDocument.h"
+#include "CadSketchSolver.h"
+#include "CadSketchGeometry.h"
 
 #include <atomic>
 
@@ -54,7 +56,7 @@ namespace djehuti::cad
 {
 namespace
 {
-constexpr int kMetaTag = 1, kFeatureContainerTag = 2, kReferenceContainerTag = 3, kSketchContainerTag = 4, kMechanicsContainerTag = 5, kMaterialsContainerTag = 6, kAnalysisContainerTag = 7, kStockContainerTag = 8, kProjectKitContainerTag = 10, kConstructionContainerTag = 11, kFeatureTagBase = 1000;
+constexpr int kMetaTag = 1, kFeatureContainerTag = 2, kReferenceContainerTag = 3, kSketchContainerTag = 4, kMechanicsContainerTag = 5, kMaterialsContainerTag = 6, kAnalysisContainerTag = 7, kStockContainerTag = 8, kProjectKitContainerTag = 10, kConstructionContainerTag = 11, kManufacturingContainerTag = 12, kParametersContainerTag = 13, kPresentationContainerTag = 14, kFeatureTagBase = 1000;
 constexpr int kShapeTag = 30, kReferenceShapeTag = 5, kFaceReferenceTagBase = 1000;
 constexpr int kGeneratedHistoryTag = 31, kModifiedHistoryTag = 32, kDeletedHistoryTag = 33;
 double number(const juce::var& value, double fallback) { return value.isDouble() || value.isInt() || value.isInt64() ? value.toString().getDoubleValue() : fallback; }
@@ -335,7 +337,7 @@ void recordOperationHistory(const TDF_Label& label, const CadDocument::CadTopolo
 namespace { std::atomic<std::uint64_t> documentInstanceCounter { 0 }; }
 CadDocument::CadDocument() { clear(); }
 void CadDocument::initializeOCAF() { ocafApplication = new TDocStd_Application(); BinDrivers::DefineFormat(ocafApplication); ocafApplication->NewDocument(TCollection_ExtendedString("BinOcaf"), ocafDocument); ocafDocument->SetUndoLimit(100); }
-void CadDocument::clear() { geometryCache.clear(); instanceId=++documentInstanceCounter; items.clear(); sketches.clear(); mechanics = {}; mechanics.modelId = juce::Uuid().toDashedString(); materials = {}; sheetStocks = {}; analysisCases = {}; kitMetadata.reset(); componentDefinitions.clear(); constructionRefs.clear(); references.clear(); operationHistory.clear(); nextNumber=1; documentRevision=0; dirty=false; documentFile={}; initializeOCAF(); juce::String ignored; syncOCAFFromItems(ignored); invalidate(); markSaved(); }
+void CadDocument::clear() { geometryCache.clear(); instanceId=++documentInstanceCounter; items.clear(); sketches.clear(); mechanics = {}; mechanics.modelId = juce::Uuid().toDashedString(); materials = {}; sheetStocks = {}; analysisCases = {}; kitMetadata.reset(); componentDefinitions.clear(); constructionRefs.clear(); references.clear(); parameters.clear(); featureExpressions.clear(); display={}; presentation={}; ++presentationSerial; operationHistory.clear(); nextNumber=1; documentRevision=0; dirty=false; documentFile={}; initializeOCAF(); juce::String ignored; syncOCAFFromItems(ignored); invalidate(); markSaved(); }
 juce::String CadDocument::newId(const char* prefix, int number) { return juce::String(prefix)+"-"+juce::String(number); }
 const CadFeature* CadDocument::find(const juce::String& id) const { for (const auto& f:items) if (f.id==id) return &f; return nullptr; }
 CadSketch* CadDocument::mutableSketch(const juce::String& id) { for (auto& sketch:sketches) if (sketch.id==id) return &sketch; return nullptr; }
@@ -344,10 +346,11 @@ void CadDocument::invalidate() { ++documentRevision; cachedSnapshot.reset(); cac
 
 bool CadDocument::mutate(std::function<bool(juce::String&)> action, juce::String& error)
 {
-    const auto oldItems=items; const auto oldSketches=sketches; const auto oldMechanics=mechanics; const auto oldMaterials=materials; const auto oldStocks=sheetStocks; const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs; const auto oldKit=kitMetadata; const auto oldRefs=references; const auto oldNext=nextNumber; ocafDocument->NewCommand();
-    if (!action(error)) { items=oldItems; sketches=oldSketches; mechanics=oldMechanics; materials=oldMaterials; sheetStocks=oldStocks; analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction; kitMetadata=oldKit; references=oldRefs; nextNumber=oldNext; ocafDocument->AbortCommand(); return false; }
-    if (!stock::validateLibrary(sheetStocks, materials, error) || !rebuild(error) || !syncOCAFFromItems(error)) { items=oldItems; sketches=oldSketches; mechanics=oldMechanics; materials=oldMaterials; sheetStocks=oldStocks; analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction; kitMetadata=oldKit; references=oldRefs; nextNumber=oldNext; ocafDocument->AbortCommand(); rebuild(error); return false; }
+    const auto oldItems=items; const auto oldSketches=sketches; const auto oldMechanics=mechanics; const auto oldMaterials=materials; const auto oldStocks=sheetStocks; const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs; const auto oldKit=kitMetadata; const auto oldRefs=references; const auto oldParams=parameters; const auto oldFeatureExpr=featureExpressions; const auto oldDisplay=display; const auto oldNext=nextNumber; ocafDocument->NewCommand(); sketchBaseline=&oldSketches; const bool actionOk=action(error); sketchBaseline=nullptr;
+    if (!actionOk) { items=oldItems; sketches=oldSketches; mechanics=oldMechanics; materials=oldMaterials; sheetStocks=oldStocks; analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction; kitMetadata=oldKit; references=oldRefs; parameters=oldParams; featureExpressions=oldFeatureExpr; display=oldDisplay; nextNumber=oldNext; ocafDocument->AbortCommand(); return false; }
+    if (!stock::validateLibrary(sheetStocks, materials, error) || !rebuild(error) || !syncOCAFFromItems(error)) { items=oldItems; sketches=oldSketches; mechanics=oldMechanics; materials=oldMaterials; sheetStocks=oldStocks; analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction; kitMetadata=oldKit; references=oldRefs; parameters=oldParams; featureExpressions=oldFeatureExpr; display=oldDisplay; nextNumber=oldNext; ocafDocument->AbortCommand(); rebuild(error); return false; }
     writeString(ocafDocument->Main().FindChild(kSketchContainerTag,true),1,serializeSketches());
+    if(!parameters.empty()||!featureExpressions.empty()||!display.isDefault()||!ocafDocument->Main().FindChild(kParametersContainerTag,false).IsNull())writeString(ocafDocument->Main().FindChild(kParametersContainerTag,true),1,serializeParameters());
     writeString(ocafDocument->Main().FindChild(kMechanicsContainerTag,true),1,juce::JSON::toString(mech::toJson(mechanics),true));
     // Material data lives in its own optional container; documents that never had materials gain one only when
     // they are first given material data, so their stored content is otherwise unchanged.
@@ -371,6 +374,90 @@ bool CadDocument::mutate(std::function<bool(juce::String&)> action, juce::String
     if (!syncItemsFromOCAF(error,&evaluated)) return false;
     dirty=true; invalidate(); return true;
 }
+// Manufacturing records (appearance colours and the layout) are authored data in their own container. They do not change
+// geometry, so no rebuild runs; undo and redo restore them with the rest of the OCAF document.
+bool CadDocument::mutateManufacturing(std::function<bool(mfg::ManufacturingData&, juce::String&)> action, juce::String& error)
+{
+    auto next = manufacturing;
+    ocafDocument->NewCommand();
+    if (!action(next, error)) { ocafDocument->AbortCommand(); return false; }
+    manufacturing = std::move(next); ++manufacturingSerial;
+    writeString(ocafDocument->Main().FindChild(kManufacturingContainerTag, true), 1, juce::JSON::toString(mfg::toJson(manufacturing), true));
+    ocafDocument->CommitCommand();
+    dirty = true;
+    return true;
+}
+
+bool CadDocument::restoreManufacturingFromOCAF(juce::String& error)
+{
+    const auto container = ocafDocument->Main().FindChild(kManufacturingContainerTag, false);
+    const auto text = container.IsNull() ? juce::String() : readString(container, 1);
+    ++manufacturingSerial;
+    if (text.isEmpty()) { manufacturing = {}; return true; }
+    return mfg::fromJson(juce::JSON::parse(text), manufacturing, error);
+}
+
+bool CadDocument::setAppearanceColour(const juce::String& featureId, std::optional<juce::uint32> argb, juce::String& error)
+{
+    const auto* feature = find(featureId);
+    if (feature == nullptr) { error = "Unknown part: " + featureId; return false; }
+    if (feature->type == "sketch") { error = feature->name + " is a sketch; colours are assigned to solid parts."; return false; }
+    return mutateManufacturing([&](mfg::ManufacturingData& data, juce::String&)
+    {
+        if (argb.has_value()) data.appearance[featureId] = 0xff000000u | (*argb & 0xffffffu);
+        else data.appearance.erase(featureId);
+        return true;
+    }, error);
+}
+
+bool CadDocument::setAppearanceColours(const std::map<juce::String, std::optional<juce::uint32>>& changes, juce::String& error)
+{
+    for (const auto& [featureId, argb] : changes)
+    {
+        juce::ignoreUnused(argb);
+        const auto* feature = find(featureId);
+        if (feature == nullptr) { error = "Unknown part: " + featureId; return false; }
+        if (feature->type == "sketch") { error = feature->name + " is a sketch; colours are assigned to solid parts."; return false; }
+    }
+    return mutateManufacturing([&](mfg::ManufacturingData& data, juce::String&)
+    {
+        for (const auto& [featureId, argb] : changes)
+        {
+            if (argb.has_value()) data.appearance[featureId] = 0xff000000u | (*argb & 0xffffffu);
+            else data.appearance.erase(featureId);
+        }
+        return true;
+    }, error);
+}
+
+bool CadDocument::setPresentation(const pres::PresentationData& next, juce::String& error)
+{
+    juce::ignoreUnused(error);
+    ocafDocument->NewCommand();
+    presentation = next; ++presentationSerial;
+    writeString(ocafDocument->Main().FindChild(kPresentationContainerTag, true), 1, juce::JSON::toString(pres::toJson(presentation), true));
+    ocafDocument->CommitCommand();
+    dirty = true;
+    return true;
+}
+
+bool CadDocument::restorePresentationFromOCAF(juce::String& error)
+{
+    const auto container = ocafDocument->Main().FindChild(kPresentationContainerTag, false);
+    const auto text = container.IsNull() ? juce::String() : readString(container, 1);
+    ++presentationSerial;
+    if (text.isEmpty()) { presentation = {}; return true; }
+    return pres::fromJson(juce::JSON::parse(text), presentation, error);
+}
+
+bool CadDocument::setManufacturingLayout(const mfg::Layout& layout, juce::String& error)
+{
+    mfg::ManufacturingData probe; probe.layout = layout;
+    juce::String ignored;
+    if (!mfg::fromJson(mfg::toJson(probe), probe, error)) return false;   // the same structural checks as loading
+    return mutateManufacturing([&](mfg::ManufacturingData& data, juce::String&) { data.layout = layout; return true; }, error);
+}
+
 bool CadDocument::setSketchReferences(const juce::String& sketchId,const juce::StringArray& ids,juce::String& error)
 {
     const auto* current=findSketch(sketchId);if(current==nullptr){error="Unknown sketch id: "+sketchId;return false;}
@@ -408,7 +495,7 @@ bool CadDocument::deleteSketchEntities(const juce::String& sketchId, const juce:
         }
         const auto removedReference=[&](const juce::String& ref)
         {return entityIds.contains(ref.upToFirstOccurrenceOf(":",false,false));};
-        std::erase_if(sketch->constraints,[&](const auto& c){return removedReference(c.firstEntity)||removedReference(c.secondEntity);});
+        std::erase_if(sketch->constraints,[&](const auto& c){return removedReference(c.firstEntity)||removedReference(c.secondEntity);});std::erase_if(sketch->referenceDimensions,[&](const auto& c){return removedReference(c.firstEntity)||removedReference(c.secondEntity);});
         std::erase_if(sketch->entities,[&](const auto& entity){return entityIds.contains(entity.id);});
         for(auto& m:sketch->mirrors){for(const auto& id:entityIds)m.sources.removeString(id);}
         std::erase_if(sketch->mirrors,[](const auto& m){return m.sources.isEmpty();});
@@ -418,13 +505,128 @@ bool CadDocument::deleteSketchEntities(const juce::String& sketchId, const juce:
     },error);
 }
 
-bool CadDocument::setSketchEntityDimension(const juce::String& sketchId,const juce::String& entityId,double value,juce::String& error) { return mutate([&](juce::String& e){auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}if(value<=0||!std::isfinite(value)){e="Sketch dimension must be finite and greater than zero.";return false;}for(auto& entity:sketch->entities)if(entity.id==entityId){if(entity.mirrorOwner.isNotEmpty()){e="Linked mirror geometry is driven by its source. Edit the source or delete the relationship.";return false;}if(entity.type=="circle"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}bool found=false;for(auto& c:sketch->constraints)if((c.type=="distance"||c.type=="length"||c.type=="radius"||c.type=="diameter")&&c.firstEntity==entityId){c.value=value;found=true;}if(entity.type=="circle"){if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="radius";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}}else if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="distance";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}return solveSketch(*sketch,e);}e="Unknown sketch entity id: "+entityId;return false;},error); }
+bool CadDocument::setSketchEntityDimension(const juce::String& sketchId,const juce::String& entityId,double value,juce::String& error) { return mutate([&](juce::String& e){auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}if(value<=0||!std::isfinite(value)){e="Sketch dimension must be finite and greater than zero.";return false;}for(auto& entity:sketch->entities)if(entity.id==entityId){if(entity.mirrorOwner.isNotEmpty()){e="Linked mirror geometry is driven by its source. Edit the source or delete the relationship.";return false;}if(entity.type=="bezier"||entity.type=="spline"||entity.type=="point"){e="A "+entity.type+" has no single dimension; move its points instead.";return false;}if(entity.type=="circle"||entity.type=="arc"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}bool found=false;for(auto& c:sketch->constraints)if((c.type=="distance"||c.type=="length"||c.type=="radius"||c.type=="diameter")&&c.firstEntity==entityId){c.value=value;c.expression.clear();found=true;}if(entity.type=="circle"||entity.type=="arc"){if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="radius";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}}else if(!found){CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type="distance";c.firstEntity=entityId;c.value=value;sketch->constraints.push_back(c);}return solveSketch(*sketch,e);}e="Unknown sketch entity id: "+entityId;return false;},error); }
 bool CadDocument::setSketchEntityPosition(const juce::String& sketchId,const juce::String& entityId,double px,double py,juce::String& error)
 {
     return editSketchEntity(sketchId,entityId,true,px,py,false,0,error);
 }
 
-bool CadDocument::addSketchConstraint(const juce::String& sketchId,const juce::String& type,const juce::String& first,const juce::String& second,double value,juce::String& constraintId,juce::String& error) { return mutate([&](juce::String& e){auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}if((type=="radius"||type=="diameter")&&(!std::isfinite(value)||(type=="diameter"?value/2:value)<minimumSketchCircleRadius)){e="Circle radius must be at least 0.000001 mm.";return false;}for(const auto& entity:sketch->entities)if(entity.mirrorOwner.isNotEmpty()&&(first.upToFirstOccurrenceOf(":",false,false)==entity.id||second.upToFirstOccurrenceOf(":",false,false)==entity.id)){e="Constrain the mirror source, rather than linked geometry.";return false;}const auto supported=type=="coincident"||type=="horizontal"||type=="vertical"||type=="fixed"||type=="length"||type=="distance"||type=="radius"||type=="diameter";if(!supported){e="Unsupported sketch constraint: "+type;return false;}CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type=type;c.firstEntity=first;c.secondEntity=second;c.value=value;sketch->constraints.push_back(c);constraintId=c.id;return solveSketch(*sketch,e);},error); }
+namespace
+{
+// The end of a spline a tangent constraint refers to: the named one, or the end nearest the other geometry when only the spline is named.
+juce::String splineEndToken(const CadSketch& sketch, const juce::String& token, const juce::String& other)
+{
+    if (token.contains(":")) return token;
+    const CadSketchEntity* spline = nullptr; const CadSketchEntity* partner = nullptr;
+    for (const auto& e : sketch.entities) { if (e.id == token) spline = &e; if (e.id == other.upToFirstOccurrenceOf(":", false, false)) partner = &e; }
+    if (spline == nullptr) return token;
+    const auto distance = [&](double x, double y)
+    {
+        if (partner == nullptr) return 0.0;
+        if (partner->type == "line") { const double dx = partner->x2 - partner->x1, dy = partner->y2 - partner->y1, l = std::hypot(dx, dy); return l < 1.0e-12 ? 0.0 : std::abs(dx * (y - partner->y1) - dy * (x - partner->x1)) / l; }
+        if (partner->type == "circle") return std::abs(std::hypot(x - partner->x1, y - partner->y1) - partner->radius);
+        if (partner->type == "arc") return std::abs(std::hypot(x - partner->cx1, y - partner->cy1) - partner->radius);
+        if (partner->type == "spline") return std::min(std::hypot(x - partner->x1, y - partner->y1), std::hypot(x - partner->x2, y - partner->y2));
+        return 0.0;
+    };
+    return token + (distance(spline->x1, spline->y1) <= distance(spline->x2, spline->y2) ? ":p1" : ":p2");
+}
+
+// A spline end that follows its fit points becomes an explicit direction (its current tangent) the first time a tangent constraint names it.
+bool makeSplineEndExplicit(CadSketch& sketch, const juce::String& token, juce::String& error)
+{
+    const auto id = token.upToFirstOccurrenceOf(":", false, false), end = token.fromFirstOccurrenceOf(":", false, false);
+    for (auto& e : sketch.entities)
+    {
+        if (e.id != id || e.type != "spline") continue;
+        if (end != "p1" && end != "p2") { error = "Tangent on a spline needs one of its ends (" + id + ":p1 or " + id + ":p2)."; return false; }
+        double t[4];
+        if ((end == "p1" && e.cx1 == 0.0 && e.cy1 == 0.0) || (end == "p2" && e.cx2 == 0.0 && e.cy2 == 0.0))
+        {
+            if (!sketchgeom::splineEndTangents(e, t)) { error = "The end direction of " + id + " cannot be determined (the spline cannot be fitted)."; return false; }
+            if (end == "p1") { e.cx1 = t[0]; e.cy1 = t[1]; } else { e.cx2 = t[2]; e.cy2 = t[3]; }
+        }
+        return true;
+    }
+    return true;
+}
+}
+
+bool CadDocument::addSketchConstraint(const juce::String& sketchId,const juce::String& type,const juce::String& first,const juce::String& second,double value,juce::String& constraintId,juce::String& error,const juce::String& third)
+{
+    return mutate([&](juce::String& e)
+    {
+        auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}
+        if((type=="radius"||type=="diameter")&&(!std::isfinite(value)||(type=="diameter"?value/2:value)<minimumSketchCircleRadius)){e="Circle radius must be at least 0.000001 mm.";return false;}
+        for(const auto& entity:sketch->entities)
+            if(entity.mirrorOwner.isNotEmpty()&&(first.upToFirstOccurrenceOf(":",false,false)==entity.id||second.upToFirstOccurrenceOf(":",false,false)==entity.id||third.upToFirstOccurrenceOf(":",false,false)==entity.id)){e="Constrain the mirror source, rather than linked geometry.";return false;}
+        const bool geometric=sketchsolver::isGeometricType(type);
+        const auto supported=type=="coincident"||type=="horizontal"||type=="vertical"||type=="fixed"||type=="length"||type=="distance"||type=="radius"||type=="diameter"||geometric||sketchsolver::isDimensionType(type);
+        if(!supported){e="Unsupported sketch constraint: "+type+". Supported: coincident, horizontal, vertical, fixed, length, distance, radius, diameter, parallel, perpendicular, collinear, tangent, concentric, equalLength, equalRadius, midpoint, symmetric, angle, pointOn, hdistance, vdistance, pdistance, linedistance.";return false;}
+        if(first.isEmpty()){e="Name the geometry to constrain.";return false;}
+        if(type=="angle"&&(!std::isfinite(value)||std::abs(value)>360.0)){e="An angle constraint needs a value in degrees between -360 and 360.";return false;}
+        CadSketchConstraint c;c.id=newId("constraint",nextNumber++);c.type=type;c.firstEntity=first;c.secondEntity=second;c.thirdEntity=third;c.value=value;
+        if(type=="tangent")
+        {
+            c.firstEntity=splineEndToken(*sketch,first,second);c.secondEntity=splineEndToken(*sketch,second,first);
+            if(!makeSplineEndExplicit(*sketch,c.firstEntity,e)||!makeSplineEndExplicit(*sketch,c.secondEntity,e))return false;
+        }
+        sketch->constraints.push_back(c);constraintId=c.id;
+        return solveSketch(*sketch,e);
+    },error);
+}
+
+bool CadDocument::deleteSketchConstraint(const juce::String& sketchId,const juce::String& constraintId,juce::String& error)
+{
+    return mutate([&](juce::String& e)
+    {
+        auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}
+        const auto before=sketch->constraints.size();
+        std::erase_if(sketch->constraints,[&](const auto& c){return c.id==constraintId;});
+        if(sketch->constraints.size()==before){e="Unknown constraint id: "+constraintId;return false;}
+        return solveSketch(*sketch,e);
+    },error);
+}
+
+bool CadDocument::setSketchConstraintValue(const juce::String& sketchId,const juce::String& constraintId,double value,juce::String& error)
+{
+    return mutate([&](juce::String& e)
+    {
+        auto* sketch=mutableSketch(sketchId);if(sketch==nullptr){e="Unknown sketch id: "+sketchId;return false;}
+        for(auto& c:sketch->constraints)
+        {
+            if(c.id!=constraintId)continue;
+            const bool angle=c.type=="angle",dimensional=sketchsolver::isDimensionType(c.type)&&!angle;
+            if(!dimensional&&!angle){e="Only length, distance, radius, diameter and angle constraints have a value.";return false;}
+            if(!std::isfinite(value)||(dimensional&&!(value>0.0))||(angle&&std::abs(value)>360.0)){e=angle?"An angle needs a value in degrees between -360 and 360.":"A dimension must be greater than zero.";return false;}
+            if((c.type=="radius"||c.type=="diameter")&&(c.type=="diameter"?value/2:value)<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}
+            c.value=value;c.expression.clear();return solveSketch(*sketch,e);
+        }
+        e="Unknown constraint id: "+constraintId;return false;
+    },error);
+}
+
+bool CadDocument::sketchConstraintList(const juce::String& sketchId,juce::var& list,juce::String& error) const
+{
+    const auto* sketch=findSketch(sketchId);if(sketch==nullptr){error="Unknown sketch id: "+sketchId;return false;}
+    const auto report=sketchsolver::analyze(*sketch);
+    const auto state=[&](const juce::String& id)
+    {
+        for(const auto& d:report.conflicts)if(d.constraintIds.contains(id))return juce::String("conflict");
+        for(const auto& d:report.redundant)if(d.constraintIds.contains(id))return juce::String("redundant");
+        return juce::String("ok");
+    };
+    juce::Array<juce::var> items;
+    for(const auto& c:sketch->constraints)
+    {
+        auto* o=new juce::DynamicObject();o->setProperty("id",c.id);o->setProperty("type",c.type);o->setProperty("first",c.firstEntity);o->setProperty("second",c.secondEntity);o->setProperty("third",c.thirdEntity);
+        o->setProperty("value",c.value);o->setProperty("expression",c.expression);o->setProperty("description",sketchsolver::describe(c));o->setProperty("state",state(c.id));
+        juce::Array<juce::var> entities;juce::StringArray seen;
+        for(const auto& token:{c.firstEntity,c.secondEntity,c.thirdEntity})if(token.isNotEmpty()&&!token.startsWith("axis:")){const auto id=token.upToFirstOccurrenceOf(":",false,false);if(!seen.contains(id)){seen.add(id);entities.add(id);}}
+        o->setProperty("entities",juce::var(entities));items.add(juce::var(o));
+    }
+    auto* result=new juce::DynamicObject();result->setProperty("constraints",juce::var(items));result->setProperty("status",report.toVar());list=juce::var(result);return true;
+}
 
 // ---- Interactive sketch editing (docs/SKETCH_EDITING_ARCHITECTURE.md) -------------------------------------------
 namespace
@@ -439,7 +641,7 @@ bool splitPointRef(const juce::String& ref, juce::String& entity, juce::String& 
 }
 double& pointX(CadSketchEntity& e, const juce::String& which) { return which == "p1" ? e.x1 : which == "p2" ? e.x2 : which == "c1" ? e.cx1 : e.cx2; }
 double& pointY(CadSketchEntity& e, const juce::String& which) { return which == "p1" ? e.y1 : which == "p2" ? e.y2 : which == "c1" ? e.cy1 : e.cy2; }
-bool isSegment(const CadSketchEntity& e) { return e.type == "line" || e.type == "bezier"; }
+bool isSegment(const CadSketchEntity& e) { return e.type == "line" || e.type == "bezier" || e.type == "arc" || e.type == "spline"; }
 
 // Every endpoint joined to `start` ("id:p1|p2"): coincident constraints in either direction, transitively, plus
 // endpoints at exactly the same position (the profile builder joins those too).
@@ -497,16 +699,18 @@ bool CadDocument::editSketchEntity(const juce::String& sketchId,const juce::Stri
                 entity->x1=px;entity->y1=py;
                 if(entity->type!="circle"&&entity->type!="ellipse"){entity->x2+=dx;entity->y2+=dy;}
                 if(entity->type=="bezier"){entity->cx1+=dx;entity->cy1+=dy;entity->cx2+=dx;entity->cy2+=dy;}
+                if(entity->type=="arc"){entity->cx1+=dx;entity->cy1+=dy;}
+                if(entity->type=="spline")for(size_t k=0;k+1<entity->fit.size();k+=2){entity->fit[k]+=dx;entity->fit[k+1]+=dy;}
             }
         }
         if (resize)
         {
             if (value <= 0 || !std::isfinite(value)) { e = "Sketch dimension must be finite and greater than zero."; return false; }
-            if (entity->type == "bezier") { e = "A curve has no single dimension; move its points or handles instead."; return false; }
-            if(entity->type=="circle"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}
+            if (entity->type == "bezier" || entity->type == "spline" || entity->type == "point") { e = "A " + entity->type + " has no single dimension; move its points instead."; return false; }
+            if(entity->type=="circle"||entity->type=="arc"){double radius=value;for(const auto& c:sketch->constraints)if(c.firstEntity==entityId&&c.type=="diameter")radius=value/2;if(radius<minimumSketchCircleRadius){e="Circle radius must be at least 0.000001 mm.";return false;}}
             bool found = false;
-            for (auto& c : sketch->constraints) if ((c.type == "distance" || c.type == "length" || c.type == "radius" || c.type == "diameter") && c.firstEntity == entityId) { c.value = value; found = true; }
-            if (!found) { CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = entity->type == "circle" ? "radius" : "distance"; c.firstEntity = entityId; c.value = value; sketch->constraints.push_back(c); }
+            for (auto& c : sketch->constraints) if ((c.type == "distance" || c.type == "length" || c.type == "radius" || c.type == "diameter") && c.firstEntity == entityId) { c.value = value; c.expression.clear(); found = true; }
+            if (!found) { CadSketchConstraint c; c.id = newId("constraint", nextNumber++); c.type = entity->type == "circle" || entity->type == "arc" ? "radius" : "distance"; c.firstEntity = entityId; c.value = value; sketch->constraints.push_back(c); }
         }
         return solveSketch(*sketch, e);
     }, error);
@@ -554,7 +758,7 @@ bool CadDocument::setSketchLineGeometry(const juce::String& sketchId,const juce:
         // Editing a line's size edits its existing driving dimension, as the old Length field did.
         // Do not add a dimension constraint just by editing endpoint coordinates.
         for (auto& c : sketch->constraints)
-            if (c.firstEntity == entityId && (c.type == "length" || c.type == "distance")) c.value = length;
+            if (c.firstEntity == entityId && (c.type == "length" || c.type == "distance")) { c.value = length; c.expression.clear(); }
         if (!solveSketch(*sketch, e)) return false;
         const auto joinMatches = [&](const juce::StringArray& joined, double x, double y)
         {
@@ -593,7 +797,7 @@ bool CadDocument::moveSketchPoint(const juce::String& sketchId,const juce::Strin
         if(entity->mirrorOwner.isNotEmpty()){e="Linked mirror geometry is driven by its source.";return false;}
         if (which.startsWith("c"))
         {
-            if (entity->type != "bezier") { e = id + " has no control points; only curves do."; return false; }
+            if (entity->type != "bezier" && !(entity->type == "arc" && which == "c1")) { e = id + " has no control points; only curves do."; return false; }
             pointX(*entity, which) = x; pointY(*entity, which) = y;
             return solveSketch(*sketch, e);
         }
@@ -618,7 +822,7 @@ bool CadDocument::moveSketchPoint(const juce::String& sketchId,const juce::Strin
             rect[1]->x1 = nx + w; rect[1]->y1 = ny; rect[1]->x2 = nx + w; rect[1]->y2 = ny + h;
             rect[2]->x1 = nx + w; rect[2]->y1 = ny + h; rect[2]->x2 = nx; rect[2]->y2 = ny + h;
             rect[3]->x1 = nx; rect[3]->y1 = ny + h; rect[3]->x2 = nx; rect[3]->y2 = ny;
-            for (auto& c : sketch->constraints) if (c.type == "distance" || c.type == "length") { if (c.firstEntity == rect[0]->id) c.value = w; else if (c.firstEntity == rect[1]->id) c.value = h; }
+            for (auto& c : sketch->constraints) if (c.type == "distance" || c.type == "length") { if (c.firstEntity == rect[0]->id) { c.value = w; c.expression.clear(); } else if (c.firstEntity == rect[1]->id) { c.value = h; c.expression.clear(); } }
         }
         for (const auto& ref : joined)
         {
@@ -971,10 +1175,26 @@ bool CadDocument::updateFillet(const juce::String& id, const juce::String& targe
 }
 
 bool CadDocument::setPlacement(const juce::String& id,double x,double y,double z,double rx,double ry,double rz,juce::String& error) { return mutate([&](juce::String& e){for(auto& f:items)if(f.id==id){f.x=x;f.y=y;f.z=z;f.rx=rx;f.ry=ry;f.rz=rz;return true;}e="Unknown feature id: "+id;return false;},error); }
-bool CadDocument::setDimensions(const juce::String& id,double w,double d,double h,double r,juce::String& error) { return mutate([&](juce::String& e){for(auto& f:items)if(f.id==id){if(f.type=="box"&&(w<=0||d<=0||h<=0)){e="Box dimensions must be greater than zero.";return false;}if(f.type=="cylinder"&&(r<=0||h<=0)){e="Cylinder radius and height must be greater than zero.";return false;}if((f.type=="extrude"||f.type=="cut")&&h<=0){e="Feature depth must be greater than zero.";return false;}if(f.type=="fillet"&&r<=0){e="Fillet radius must be greater than zero.";return false;}f.width=w;f.depth=d;f.height=h;f.radius=r;if(f.type=="extrude"||f.type=="cut")f.depth=h;return true;}e="Unknown feature id: "+id;return false;},error); }
+bool CadDocument::setDimensions(const juce::String& id,double w,double d,double h,double r,juce::String& error) { return mutate([&](juce::String& e){for(auto& f:items)if(f.id==id){if(f.type=="box"&&(w<=0||d<=0||h<=0)){e="Box dimensions must be greater than zero.";return false;}if(f.type=="cylinder"&&(r<=0||h<=0)){e="Cylinder radius and height must be greater than zero.";return false;}if((f.type=="extrude"||f.type=="cut")&&h<=0){e="Feature depth must be greater than zero.";return false;}if(f.type=="fillet"&&r<=0){e="Fillet radius must be greater than zero.";return false;}const CadFeature before=f;f.width=w;f.depth=d;f.height=h;f.radius=r;if(f.type=="extrude"||f.type=="cut")f.depth=h;releaseEditedFeatureExpressions(before);return true;}e="Unknown feature id: "+id;return false;},error); }
 bool CadDocument::booleanOp(const juce::String& kind,const juce::String& first,const juce::String& second,juce::String& id,juce::String& error) { return mutate([&](juce::String& e){if((kind!="union"&&kind!="subtract"&&kind!="intersect")||find(first)==nullptr||find(second)==nullptr||first==second){e="Boolean operation requires two distinct existing features.";return false;}for(const auto* operand:{find(first),find(second)})if(operand->type=="sketch"||operand->shape.IsNull()){e=operand->name+" is not a solid body; Boolean operations need two solid bodies.";return false;}CadFeature f;f.id=newId(kind.toRawUTF8(),nextNumber++);f.name=kind.substring(0,1).toUpperCase()+kind.substring(1)+" "+juce::String(nextNumber-1);f.type=kind;f.firstOperand=first;f.secondOperand=second;for(auto& source:items)if(source.id==first||source.id==second)source.visible=false;items.push_back(f);juce::StringArray active;const auto result=evaluate(f.id,e,active);if(result.IsNull())return false;if(!TopExp_Explorer(result,TopAbs_SOLID).More()){e=f.name+" would produce no solid: the bodies do not overlap.";return false;}id=f.id;return true;},error); }
 bool CadDocument::rename(const juce::String& id,const juce::String& name,juce::String& error) { return mutate([&](juce::String& e){for(auto& f:items)if(f.id==id){if(name.trim().isEmpty()){e="Name cannot be empty.";return false;}f.name=name.trim();return true;}e="Unknown feature id: "+id;return false;},error); }
 bool CadDocument::setVisible(const juce::String& id,bool visible,juce::String& error) { return mutate([&](juce::String& e){for(auto& f:items)if(f.id==id){f.visible=visible;return true;}e="Unknown feature id: "+id;return false;},error); }
+// Visibility is display state only: no feature is suppressed and nothing is rebuilt, so hidden features stay available to every modeling operation.
+bool CadDocument::setVisibility(const juce::StringArray& ids,bool visible,juce::String& error)
+{
+    juce::StringArray changing;
+    for(const auto& id:ids){const auto* f=find(id);if(f==nullptr){error="Unknown feature id: "+id;return false;}if(f->visible!=visible)changing.addIfNotAlreadyThere(id);}
+    if(changing.isEmpty())return true;
+    return mutate([&](juce::String&){for(auto& f:items)if(changing.contains(f.id))f.visible=visible;return true;},error);
+}
+// Shows the given features and hides every other one, as a single undoable command.
+bool CadDocument::isolateFeatures(const juce::StringArray& keep,juce::String& error)
+{
+    for(const auto& id:keep)if(find(id)==nullptr){error="Unknown feature id: "+id;return false;}
+    bool differs=false;for(const auto& f:items)if(f.visible!=keep.contains(f.id))differs=true;
+    if(!differs)return true;
+    return mutate([&](juce::String&){for(auto& f:items)f.visible=keep.contains(f.id);return true;},error);
+}
 bool CadDocument::remove(const juce::String& id,juce::String& error)
 {
     return mutate([&](juce::String& e)
@@ -983,6 +1203,8 @@ bool CadDocument::remove(const juce::String& id,juce::String& error)
         juce::StringArray deleting{id};
         if(targetItem->type=="surface_split")for(const auto& item:items)
             if(item.type=="surface_split_region"&&item.modeling["parent"].toString()==id)deleting.add(item.id);
+        if(targetItem->type=="text")for(const auto& item:items)   // an inlay recess takes its lettering solid with it, in the same undo step
+            if(item.type=="text"&&item.modeling["operation"].toString()=="inlay_body"&&item.modeling["inlayOf"].toString()==id)deleting.add(item.id);
         for(const auto& sketch:sketches)if(deleting.contains(sketch.supportFeature))
         {e="Cannot delete a body that supports "+(find(sketch.id)!=nullptr?find(sketch.id)->name:sketch.id)+"; delete that sketch first.";return false;}
         for(const auto& instance:mechanics.instances)if(deleting.contains(instance.featureId))
@@ -990,7 +1212,7 @@ bool CadDocument::remove(const juce::String& id,juce::String& error)
         for(const auto& feature:items)
         {
             if(deleting.contains(feature.id))continue;
-            for(const auto& removed:deleting)if(feature.firstOperand==removed||feature.secondOperand==removed||feature.targetFeatureId==removed||replicationDependencies(feature.replication).contains(removed)||modelingDependencies(feature.modeling).contains(removed))
+            for(const auto& removed:deleting)if(feature.firstOperand==removed||feature.secondOperand==removed||feature.targetFeatureId==removed||feature.hole.sketch==removed||replicationDependencies(feature.replication).contains(removed)||modelingDependencies(feature.modeling).contains(removed))
             {e="Cannot delete a feature used by another modeling feature.";return false;}
         }
         juce::StringArray consumed;
@@ -1037,7 +1259,7 @@ bool CadDocument::restoreAuthoredFromOCAF(juce::String& error)
     const auto text = readString(ocafDocument->Main().FindChild(kSketchContainerTag, false), 1);
     if (text.isEmpty()) sketches.clear();
     else if (!deserializeSketches(text, error)) return false;
-    return restoreMechanicsFromOCAF(error) && restoreMaterialsFromOCAF(error) && restoreStocksFromOCAF(error)
+    return restoreParametersFromOCAF(error) && restoreMechanicsFromOCAF(error) && restoreMaterialsFromOCAF(error) && restoreManufacturingFromOCAF(error) && restorePresentationFromOCAF(error) && restoreStocksFromOCAF(error)
         && restoreAnalysisFromOCAF(error) && restoreComponentsFromOCAF(error) && restoreConstructionFromOCAF(error) && restoreKitFromOCAF(error) && syncItemsFromOCAF(error) && materialAssignmentsResolve(error);
 }
 
@@ -1048,6 +1270,13 @@ bool CadDocument::restoreAnalysisFromOCAF(juce::String& error)
     const auto text = container.IsNull() ? juce::String() : readString(container, 1);
     if (text.isEmpty()) { analysisCases = {}; return true; }
     return analysis::fromJson(juce::JSON::parse(text), analysisCases, error);
+}
+
+bool CadDocument::restoreParametersFromOCAF(juce::String& error)
+{
+    const auto container = ocafDocument->Main().FindChild(kParametersContainerTag, false);
+    const auto text = container.IsNull() ? juce::String() : readString(container, 1);
+    return deserializeParameters(text.isEmpty() ? juce::var() : juce::JSON::parse(text), error);
 }
 
 bool CadDocument::restoreConstructionFromOCAF(juce::String& error)
@@ -1517,48 +1746,12 @@ bool CadDocument::solveSketch(CadSketch& sketch,juce::String& error) const
         if(entity.type=="ellipse"&&(entity.radius<minimumSketchCircleRadius||entity.radiusY<minimumSketchCircleRadius)){error="Ellipse semiaxes must be positive.";return false;}
     }
     for(const auto& c:sketch.constraints)for(const auto& derived:sketch.entities)if(derived.mirrorOwner.isNotEmpty()&&(c.firstEntity.upToFirstOccurrenceOf(":",false,false)==derived.id||c.secondEntity.upToFirstOccurrenceOf(":",false,false)==derived.id)){error="Constraints must reference mirror sources rather than linked copies.";return false;}
-    auto entity = [&](const juce::String& id) -> CadSketchEntity* { for (auto& e : sketch.entities) if (e.id == id || id.startsWith(e.id + ":")) return &e; return nullptr; };
-    auto endpoint = [&](const juce::String& token, gp_Pnt& point) -> CadSketchEntity* { const auto separator = token.indexOfChar(':'); const auto id = separator < 0 ? token : token.substring(0, separator); auto* e = entity(id); if (e == nullptr) return nullptr; const bool second = token.endsWith(":p2"); point = gp_Pnt(second ? e->x2 : e->x1, second ? e->y2 : e->y1, 0); return e; };
-    // A sketch that is exactly one Rectangle (four lines of one rectangle group). Four free lines are a polygon and
-    // must keep their shape, so this applies only to the group the Rectangle tool created.
-    for (int pass = 0; pass < 4; ++pass) for (const auto& c : sketch.constraints)
     {
-        if (c.type == "horizontal" || c.type == "vertical") { auto* e = entity(c.firstEntity); if (e == nullptr || e->type != "line") { error = "Constraint references missing line: " + c.firstEntity; return false; } if (c.type == "horizontal") e->y2 = e->y1; else e->x2 = e->x1; }
-        else if (c.type == "fixed") { auto* e = entity(c.firstEntity); if (e == nullptr) { error = "Fixed constraint references missing entity: " + c.firstEntity; return false; } e->x1 = 0; e->y1 = 0; }
-        else if (c.type == "radius" || c.type == "diameter") { auto* e = entity(c.firstEntity); if (e == nullptr || e->type != "circle" || c.value <= 0) { error = "Invalid circle radius constraint."; return false; } e->radius = c.type == "diameter" ? c.value / 2.0 : c.value; }
-        else if (c.type == "length" || c.type == "distance") { auto* e = entity(c.firstEntity); if (e == nullptr || e->type != "line" || c.value <= 0) { error = "Invalid line length constraint."; return false; } const auto dx = e->x2 - e->x1, dy = e->y2 - e->y1, length = std::hypot(dx, dy); if (length < 1.0e-8) { error = "Length constraint references a zero-length line."; return false; } e->x2 = e->x1 + dx * c.value / length; e->y2 = e->y1 + dy * c.value / length; }
-        else if (c.type == "coincident") { gp_Pnt first, second; auto* a = endpoint(c.firstEntity, first); auto* b = endpoint(c.secondEntity, second); if (a == nullptr || b == nullptr) { error = "Coincident constraint references missing endpoints."; return false; } if (c.secondEntity.endsWith(":p2")) { b->x2 = first.X(); b->y2 = first.Y(); } else { b->x1 = first.X(); b->y1 = first.Y(); } }
-    }
-    for (size_t i = 0; i + 3 < sketch.entities.size(); ++i)
-        if (sketch.entities[i].type == "line" && !sketch.entities[i].groupId.isEmpty())
-        {
-            const auto group = sketch.entities[i].groupId;
-            std::vector<CadSketchEntity*> rectangle;
-            for (auto& e : sketch.entities) if (e.groupId == group && e.type == "line") rectangle.push_back(&e);
-            if (rectangle.size() == 4)
-            {
-                double width = std::hypot(rectangle[0]->x2 - rectangle[0]->x1, rectangle[0]->y2 - rectangle[0]->y1);
-                double height = std::hypot(rectangle[1]->x2 - rectangle[1]->x1, rectangle[1]->y2 - rectangle[1]->y1);
-                for (const auto& c : sketch.constraints) { if (c.firstEntity == rectangle[0]->id && c.type == "distance") width = c.value; if (c.firstEntity == rectangle[1]->id && c.type == "distance") height = c.value; }
-                const auto x=rectangle[0]->x1,y=rectangle[0]->y1;
-                const auto w0=std::hypot(rectangle[0]->x2-x,rectangle[0]->y2-y),h0=std::hypot(rectangle[1]->x2-rectangle[1]->x1,rectangle[1]->y2-rectangle[1]->y1);
-                if(w0<1e-12||h0<1e-12){error="Degenerate rectangle.";return false;}
-                const auto ux=(rectangle[0]->x2-x)/w0,uy=(rectangle[0]->y2-y)/w0;
-                const auto handedness=ux*(rectangle[1]->y2-rectangle[1]->y1)-uy*(rectangle[1]->x2-rectangle[1]->x1);
-                const auto sign=handedness<0?-1.:1.;const auto vx=-uy*sign,vy=ux*sign;
-                const double xs[]{x,x+ux*width,x+ux*width+vx*height,x+vx*height},ys[]{y,y+uy*width,y+uy*width+vy*height,y+vy*height};
-                for(int k=0;k<4;++k){rectangle[k]->x1=xs[k];rectangle[k]->y1=ys[k];rectangle[k]->x2=xs[(k+1)%4];rectangle[k]->y2=ys[(k+1)%4];}
-            }
-            // Continue so independent pasted rectangle groups retain their dimensions too.
-        }
-    const auto close = [](double a, double b) { return std::abs(a - b) < 1.0e-7; };
-    for (const auto& c : sketch.constraints)
-    {
-        auto* e = entity(c.firstEntity);
-        if ((c.type == "horizontal" && (e == nullptr || !close(e->y1, e->y2))) || (c.type == "vertical" && (e == nullptr || !close(e->x1, e->x2)))) { error = "Sketch orientation constraints are inconsistent: " + c.firstEntity + " (" + juce::String(e != nullptr ? e->x1 : 0.0) + "," + juce::String(e != nullptr ? e->y1 : 0.0) + ")->(" + juce::String(e != nullptr ? e->x2 : 0.0) + "," + juce::String(e != nullptr ? e->y2 : 0.0) + ")"; return false; }
-        if (c.type == "coincident") { gp_Pnt a, b; if (endpoint(c.firstEntity, a) == nullptr || endpoint(c.secondEntity, b) == nullptr || a.Distance(b) > 1.0e-7) { error = "Sketch closure constraints are inconsistent."; return false; } }
-        if (c.type == "length" || c.type == "distance") if (e == nullptr || std::abs(std::hypot(e->x2 - e->x1, e->y2 - e->y1) - c.value) > 1.0e-6) { error = "Sketch driving dimension could not be satisfied."; return false; }
-        if (c.type == "radius" || c.type == "diameter") { const auto expected = c.type == "diameter" ? c.value / 2.0 : c.value; if (e == nullptr || std::abs(e->radius - expected) > 1.0e-7) { error = "Sketch circle dimension could not be satisfied."; return false; } }
+        // Simultaneous solve of every constraint (see CadSketchSolver.h); the edit in progress is the baseline it is measured against.
+        sketchsolver::Options options;
+        if(sketchBaseline!=nullptr)for(const auto& before:*sketchBaseline)if(before.id==sketch.id){options.baseline=&before;break;}
+        if(!sketchsolver::solve(sketch,options,error))return false;
+        if(sketch.schema<2)sketch.schema=2;
     }
     for (const auto& e : sketch.entities) if (e.type == "line" && std::hypot(e.x2 - e.x1, e.y2 - e.y1) < 1.0e-8) { error = "Sketch contains a zero-length line."; return false; }
     for (const auto& e : sketch.entities)
@@ -1568,6 +1761,11 @@ bool CadDocument::solveSketch(CadSketch& sketch,juce::String& error) const
             if (std::hypot(e.x2 - e.x1, e.y2 - e.y1) < 1.0e-8) { error = "Sketch curve " + e.id + " must have two distinct endpoints."; return false; }
         }
     return updateSketchMirrors(sketch,error);
+}
+bool CadDocument::sketchSolveStatus(const juce::String& sketchId,juce::var& status,juce::String& error) const
+{
+    const auto* sketch=findSketch(sketchId);if(sketch==nullptr){error="Unknown sketch id: "+sketchId;return false;}
+    status=sketchsolver::analyze(*sketch).toVar();return true;
 }
 bool CadDocument::validateSketch(const CadSketch& sketch,juce::String& error) const {if(sketch.entities.empty()){error="Sketch has no geometry.";return false;}CadSketch copy=sketch;if(!solveSketch(copy,error))return false;std::vector<TopoDS_Face> faces;if(!sketchProfiles(copy,originPlaneFrame(copy),faces,error))return false;if(faces.empty()){error="Sketch has no closed profile.";return false;}return true;}
 
@@ -1581,83 +1779,7 @@ CadSketchFrame CadDocument::originPlaneFrame(const CadSketch& sketch)
     return f;
 }
 
-bool CadDocument::sketchProfiles(const CadSketch& sketch,const CadSketchFrame& frame,std::vector<TopoDS_Face>& faces,juce::String& error,std::vector<std::pair<TopoDS_Shape,juce::String>>* edgeEntities) const
-{
-    const auto point=[&](double u,double v){return frame.origin.Translated(gp_Vec(frame.u)*u+gp_Vec(frame.v)*v);};
-    const auto bezierCurve=[&](const CadSketchEntity& e){TColgp_Array1OfPnt poles(1,4);poles(1)=point(e.x1,e.y1);poles(2)=point(e.cx1,e.cy1);poles(3)=point(e.cx2,e.cy2);poles(4)=point(e.x2,e.y2);return Handle(Geom_Curve)(new Geom_BezierCurve(poles));};
-    // Profile edges are named by the sketch entity they come from, so extruded side faces get stable names.
-    const auto nameEdges=[&](const TopoDS_Face& face)
-    {
-        if(edgeEntities==nullptr)return;
-        for(TopExp_Explorer ex(face,TopAbs_EDGE);ex.More();ex.Next())
-        {
-            BRepAdaptor_Curve curve(TopoDS::Edge(ex.Current()));
-            const auto mid=curve.Value(0.5*(curve.FirstParameter()+curve.LastParameter()));
-            for(const auto& entity:sketch.entities)
-            {
-                if(entity.construction)continue;bool on=false;
-                if(entity.type=="circle"&&!entity.construction)on=std::abs(mid.Distance(point(entity.x1,entity.y1))-entity.radius)<1.0e-6;
-                else if(entity.type=="ellipse"&&!entity.construction){const gp_Vec delta(point(entity.x1,entity.y1),mid);const auto u=delta.Dot(gp_Vec(frame.u)),v=delta.Dot(gp_Vec(frame.v)),c=std::cos(entity.angle),sn=std::sin(entity.angle);on=std::abs(std::pow((u*c+v*sn)/entity.radius,2)+std::pow((-u*sn+v*c)/entity.radiusY,2)-1)<1e-6;}
-                else if(entity.type=="bezier"){GeomAPI_ProjectPointOnCurve projection(mid,bezierCurve(entity));on=projection.NbPoints()>0&&projection.LowerDistance()<1.0e-6;}
-                else{const auto a=point(entity.x1,entity.y1),b=point(entity.x2,entity.y2);const gp_Vec ab(a,b),am(a,mid);const auto t=juce::jlimit(0.0,1.0,ab.SquareMagnitude()>0?am.Dot(ab)/ab.SquareMagnitude():0.0);on=mid.Distance(a.Translated(ab*t))<1.0e-6;}
-                if(on){edgeEntities->push_back({ex.Current(),entity.id});break;}
-            }
-        }
-    };
-    // Lines and Bezier curves are chained end to end (positions within 1e-7 mm) into closed wires; circles are
-    // profiles on their own. A Bezier becomes a genuine OCCT Geom_BezierCurve edge.
-    const auto segment=[](const CadSketchEntity& e){return !e.construction&&(e.type=="line"||e.type=="bezier");};
-    std::vector<bool> used(sketch.entities.size(),false);
-    for(size_t i=0;i<sketch.entities.size();++i)
-    {
-        const auto& entity=sketch.entities[i];
-        if(entity.type=="ellipse"&&!entity.construction)
-        {
-            try {
-                auto a=entity.angle;auto major=entity.radius,minor=entity.radiusY;
-                if(minor>major){std::swap(major,minor);a+=juce::MathConstants<double>::halfPi;}
-                const gp_Dir direction(frame.u.X()*std::cos(a)+frame.v.X()*std::sin(a),frame.u.Y()*std::cos(a)+frame.v.Y()*std::sin(a),frame.u.Z()*std::cos(a)+frame.v.Z()*std::sin(a));
-                const gp_Elips ellipse(gp_Ax2(point(entity.x1,entity.y1),frame.normal,direction),major,minor);
-                const auto wire=BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(ellipse).Edge()).Wire();faces.push_back(BRepBuilderAPI_MakeFace(wire).Face());nameEdges(faces.back());
-            }catch(const Standard_Failure&){error="Unable to build ellipse profile.";return false;}
-            continue;
-        }
-        if(entity.type=="circle"&&!entity.construction)
-        {
-            try{const gp_Circ circle(gp_Ax2(point(entity.x1,entity.y1),frame.normal,frame.u),entity.radius);const auto edge=BRepBuilderAPI_MakeEdge(circle).Edge();const auto wire=BRepBuilderAPI_MakeWire(edge).Wire();faces.push_back(BRepBuilderAPI_MakeFace(wire).Face());nameEdges(faces.back());}
-            catch(const Standard_Failure&){error="Unable to build circle profile.";return false;}
-            continue;
-        }
-        if(!segment(entity)||used[i])continue;
-        std::vector<size_t> loop;loop.push_back(i);used[i]=true;
-        double startX=entity.x1,startY=entity.y1,currentX=entity.x2,currentY=entity.y2;
-        for(size_t count=1;count<=sketch.entities.size();++count)
-        {
-            if(std::hypot(currentX-startX,currentY-startY)<1.0e-7)break;
-            size_t next=sketch.entities.size();bool reverse=false;
-            for(size_t j=0;j<sketch.entities.size();++j)if(!used[j]&&segment(sketch.entities[j])){const auto& candidate=sketch.entities[j];if(std::hypot(candidate.x1-currentX,candidate.y1-currentY)<1.0e-7){next=j;break;}if(std::hypot(candidate.x2-currentX,candidate.y2-currentY)<1.0e-7){next=j;reverse=true;break;}}
-            if(next==sketch.entities.size())break;
-            used[next]=true;loop.push_back(next);const auto& candidate=sketch.entities[next];currentX=reverse?candidate.x1:candidate.x2;currentY=reverse?candidate.y1:candidate.y2;
-        }
-        if(std::hypot(currentX-startX,currentY-startY)>=1.0e-7){error="Sketch line profile is open; connect all endpoints before creating a solid.";return false;}
-        try
-        {
-            BRepBuilderAPI_MakeWire wire;
-            for(const auto index:loop)
-            {
-                const auto& item=sketch.entities[index];
-                if(item.type=="bezier"){TColgp_Array1OfPnt poles(1,4);poles(1)=point(item.x1,item.y1);poles(2)=point(item.cx1,item.cy1);poles(3)=point(item.cx2,item.cy2);poles(4)=point(item.x2,item.y2);wire.Add(BRepBuilderAPI_MakeEdge(Handle(Geom_BezierCurve)(new Geom_BezierCurve(poles))).Edge());}
-                else wire.Add(BRepBuilderAPI_MakeEdge(point(item.x1,item.y1),point(item.x2,item.y2)).Edge());
-                if(!wire.IsDone()){error="Unable to join sketch segment "+item.id+" into the profile.";return false;}
-            }
-            BRepBuilderAPI_MakeFace face(wire.Wire(),Standard_True);
-            if(!face.IsDone()){error="The closed sketch profile could not be turned into a planar face (check for self-intersecting curves).";return false;}
-            faces.push_back(face.Face());nameEdges(faces.back());
-        }
-        catch(const Standard_Failure&){error="Unable to build closed sketch profile.";return false;}
-    }
-    return true;
-}
+// sketchProfiles: CadSketchProfiles.cpp
 
 TopoDS_Shape CadDocument::extrudeSketch(const CadSketch& sketch,const CadSketchFrame& frame,double depth,bool reverse,juce::String& error,CadFaceOrigins* origins,const juce::String& owner) const
 {
@@ -1750,6 +1872,7 @@ bool CadDocument::supportFace(const CadFeature& feature,const juce::String& toke
 // face without flipping or sliding the in-plane axes.
 bool CadDocument::resolveSketchFrame(const CadSketch& sketch,CadSketchFrame& frame,juce::String& error,juce::StringArray& active)
 {
+    if(sketch.plane=="CUSTOM"||sketch.plane=="REF")return resolvePlacedFrame(sketch,frame,error);
     if(!sketch.onFace()){frame=originPlaneFrame(sketch);return true;}
     const auto label=find(sketch.id)!=nullptr?find(sketch.id)->name:sketch.id;
     const auto* support=find(sketch.supportFeature);
@@ -1774,6 +1897,7 @@ bool CadDocument::resolveSketchFrame(const CadSketch& sketch,CadSketchFrame& fra
     const auto anchor=gp_Pnt(0,0,0).Transformed(trsf);
     const auto distance=gp_Vec(plane.Location(),anchor).Dot(gp_Vec(normal));
     frame.origin=anchor.Translated(gp_Vec(normal)*-distance);frame.normal=normal;frame.u=u;frame.v=normal.Crossed(u);
+    adjustFrame(frame,sketch.offset,sketch.planeSpin);
     return true;
 }
 
@@ -1787,8 +1911,11 @@ juce::String CadDocument::sketchSignature(const juce::String& sketchId,juce::Str
     const auto* s=findSketch(sketchId);
     if(s==nullptr)return "nosketch:"+sketchId;
     juce::String sig="S:"+s->id+"|"+s->plane+"|"+exact(s->offset)+"|"+s->supportFeature+"|"+s->supportFace;
-    for(const auto& e:s->entities){sig<<"|e:"<<e.id<<","<<e.type<<","<<e.groupId<<","<<(int)e.construction<<","<<exact(e.x1)<<","<<exact(e.y1)<<","<<exact(e.x2)<<","<<exact(e.y2)<<","<<exact(e.radius);if(e.type=="ellipse")sig<<",ellipse"<<exact(e.radiusY)<<","<<exact(e.angle);if(e.type=="bezier")sig<<",c"<<exact(e.cx1)<<","<<exact(e.cy1)<<","<<exact(e.cx2)<<","<<exact(e.cy2);}
-    for(const auto& c:s->constraints)sig<<"|c:"<<c.id<<","<<c.type<<","<<c.firstEntity<<","<<c.secondEntity<<","<<exact(c.value);
+    if(s->plane=="CUSTOM"){sig<<"|frame";for(const auto v:s->frame)sig<<","<<exact(v);}
+    if(s->plane=="REF"){sig<<"|ref:"<<s->planeReference;if(const auto ref=resolveConstruction(s->planeReference);ref.ok)sig<<","<<exact(ref.world.x)<<","<<exact(ref.world.y)<<","<<exact(ref.world.z)<<","<<exact(ref.world.qw)<<","<<exact(ref.world.qx)<<","<<exact(ref.world.qy)<<","<<exact(ref.world.qz);else sig<<",broken";}
+    if(s->planeSpin!=0.0)sig<<"|spin"<<exact(s->planeSpin);
+    for(const auto& e:s->entities){sig<<"|e:"<<e.id<<","<<e.type<<","<<e.groupId<<","<<(int)e.construction<<","<<exact(e.x1)<<","<<exact(e.y1)<<","<<exact(e.x2)<<","<<exact(e.y2)<<","<<exact(e.radius);if(e.type=="ellipse")sig<<",ellipse"<<exact(e.radiusY)<<","<<exact(e.angle);if(e.type=="bezier")sig<<",c"<<exact(e.cx1)<<","<<exact(e.cy1)<<","<<exact(e.cx2)<<","<<exact(e.cy2);if(e.type=="arc")sig<<",a"<<exact(e.cx1)<<","<<exact(e.cy1);if(e.type=="spline"){for(const auto v:e.fit)sig<<",f"<<exact(v);sig<<",t"<<exact(e.cx1)<<","<<exact(e.cy1)<<","<<exact(e.cx2)<<","<<exact(e.cy2);}}
+    for(const auto& c:s->constraints)sig<<"|c:"<<c.id<<","<<c.type<<","<<c.firstEntity<<","<<c.secondEntity<<","<<c.thirdEntity<<","<<exact(c.value);
     if(s->onFace())sig<<"|support("<<geometrySignature(s->supportFeature,visiting)<<")";
     return sig;
 }
@@ -1812,6 +1939,7 @@ juce::String CadDocument::geometrySignature(const juce::String& id,juce::StringA
     {
         const auto& p=f->hole;sig<<"|hole:"<<p.face<<"|"<<p.style<<"|"<<(p.throughAll?"all":"blind");
         for(double v:{p.u,p.v,p.diameter,p.depth,p.headDiameter,p.headDepth,p.countersinkAngleDegrees})sig<<"|"<<exact(v);
+        if(p.sketch.isNotEmpty())sig<<"|sketch:"<<p.sketch<<"/"<<p.sketchEntity<<"("<<sketchSignature(p.sketch,visiting)<<")";   // the position follows the solved sketch
         sig<<"|("<<geometrySignature(f->targetFeatureId,visiting)<<")";
     }
     else if(f->type=="fillet"||f->type=="chamfer")sig<<"|("<<geometrySignature(f->targetFeatureId.isEmpty()?f->firstOperand:f->targetFeatureId,visiting)<<")|edges:"<<f->edges.joinIntoString(";");
@@ -2036,7 +2164,7 @@ bool CadDocument::rebuild(juce::String& error)
             continue;
         }
         f.shape=evaluate(f.id,error,active,&f.faceOrigins);
-        if(f.shape.IsNull())return false;
+        if(f.shape.IsNull()){if(!error.contains(f.name))error=f.name+" ("+f.id+"): "+error;return false;}   // always say which feature could not be regenerated
     }
     for(auto it=geometryCache.begin();it!=geometryCache.end();)it=find(it->first)==nullptr?geometryCache.erase(it):std::next(it);   // drop deleted features
     return true;
@@ -2244,9 +2372,12 @@ std::shared_ptr<const CadRenderSnapshot> CadDocument::snapshot(bool includeHidde
                 const auto b = [&](double t, double p0, double p1, double p2, double p3) { const auto s = 1.0 - t; return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3; };
                 for (int k = 0; k < 32; ++k) { const auto t0 = k / 32.0, t1 = (k + 1) / 32.0; segment(at(b(t0, entity.x1, entity.cx1, entity.cx2, entity.x2), b(t0, entity.y1, entity.cy1, entity.cy2, entity.y2)), at(b(t1, entity.x1, entity.cx1, entity.cx2, entity.x2), b(t1, entity.y1, entity.cy1, entity.cy2, entity.y2))); }
             }
+            else if (entity.type == "arc") { auto last = sketchgeom::arcPoint(entity, 0.0); for (int k = 1; k <= 32; ++k) { const auto next2 = sketchgeom::arcPoint(entity, k / 32.0); segment(at(last.first, last.second), at(next2.first, next2.second)); last = next2; } }
+            else if (entity.type == "spline") { juce::String ignored; TopoDS_Edge edge; if (sketchgeom::makeSegmentEdge(entity, fr, edge, ignored)) { BRepAdaptor_Curve curve(edge); gp_Pnt last = curve.Value(curve.FirstParameter()); for (int k = 1; k <= 48; ++k) { const auto here = curve.Value(curve.FirstParameter() + (curve.LastParameter() - curve.FirstParameter()) * k / 48.0); segment(last, here); last = here; } } }
+            else if (entity.type == "point") { const auto size = 0.8; segment(at(entity.x1 - size, entity.y1), at(entity.x1 + size, entity.y1)); segment(at(entity.x1, entity.y1 - size), at(entity.x1, entity.y1 + size)); }
             else segment(at(entity.x1, entity.y1), at(entity.x2, entity.y2));
         }
-        if (sketch->onFace())   // small U/V axis marks at the sketch origin
+        if (sketch->plane != "XY" && sketch->plane != "XZ" && sketch->plane != "YZ")   // small U/V axis marks at the sketch origin
         { const auto size = 6.0; segment(fr.origin, at(size, 0)); segment(fr.origin, at(0, size)); }
         if (!outline.points.empty()) next->sketchOutlines.push_back(std::move(outline));
     }
@@ -2256,8 +2387,8 @@ std::shared_ptr<const CadRenderSnapshot> CadDocument::snapshot(bool includeHidde
     return cachedSnapshot;
 }
 
-juce::String CadDocument::serializeSketches() const {juce::Array<juce::var> list;for(const auto& sketch:sketches){auto object=std::make_unique<juce::DynamicObject>();object->setProperty("id",sketch.id);object->setProperty("plane",sketch.plane);object->setProperty("offset",sketch.offset);if(sketch.onFace()){object->setProperty("supportFeature",sketch.supportFeature);object->setProperty("supportFace",sketch.supportFace);}juce::Array<juce::var> entities;for(const auto& entity:sketch.entities){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",entity.id);value->setProperty("type",entity.type);value->setProperty("groupId",entity.groupId);value->setProperty("construction",entity.construction);value->setProperty("mirrorOwner",entity.mirrorOwner);value->setProperty("x1",entity.x1);value->setProperty("y1",entity.y1);value->setProperty("x2",entity.x2);value->setProperty("y2",entity.y2);value->setProperty("radius",entity.radius);if(entity.type=="ellipse"){value->setProperty("radiusY",entity.radiusY);value->setProperty("angle",entity.angle);}if(entity.type=="bezier"){value->setProperty("cx1",entity.cx1);value->setProperty("cy1",entity.cy1);value->setProperty("cx2",entity.cx2);value->setProperty("cy2",entity.cy2);}entities.add(juce::var(value.release()));}object->setProperty("entities",juce::var(entities));object->setProperty("symmetry",sketchSymmetryToJson(sketch));juce::Array<juce::var> constraints;for(const auto& constraint:sketch.constraints){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",constraint.id);value->setProperty("type",constraint.type);value->setProperty("firstEntity",constraint.firstEntity);value->setProperty("secondEntity",constraint.secondEntity);value->setProperty("value",constraint.value);constraints.add(juce::var(value.release()));}object->setProperty("constraints",juce::var(constraints));if(!sketch.references.isEmpty()){juce::Array<juce::var> refs;for(const auto& id:sketch.references)refs.add(id);object->setProperty("references",juce::var(refs));}list.add(juce::var(object.release()));}return juce::JSON::toString(juce::var(list),false,17);}
-bool CadDocument::deserializeSketches(const juce::String& json,juce::String& error) {const auto parsed=juce::JSON::parse(json);auto* list=parsed.getArray();if(!list){error="Stored sketch data is invalid.";return false;}std::vector<CadSketch> loaded;for(const auto& value:*list){auto* object=value.getDynamicObject();if(!object){error="Stored sketch entry is invalid.";return false;}CadSketch sketch;sketch.id=object->getProperty("id").toString();sketch.plane=object->getProperty("plane").toString();sketch.offset=number(object->getProperty("offset"),0);sketch.supportFeature=object->getProperty("supportFeature").toString();sketch.supportFace=object->getProperty("supportFace").toString();if(sketch.onFace())sketch.plane="FACE";if(auto* entities=object->getProperty("entities").getArray())for(const auto& entityValue:*entities){auto* entityObject=entityValue.getDynamicObject();if(!entityObject)continue;CadSketchEntity entity;entity.id=entityObject->getProperty("id").toString();entity.type=entityObject->getProperty("type").toString();entity.groupId=entityObject->getProperty("groupId").toString();entity.construction=(bool)entityObject->getProperty("construction");entity.mirrorOwner=entityObject->getProperty("mirrorOwner").toString();entity.x1=number(entityObject->getProperty("x1"),0);entity.y1=number(entityObject->getProperty("y1"),0);entity.x2=number(entityObject->getProperty("x2"),0);entity.y2=number(entityObject->getProperty("y2"),0);entity.radius=number(entityObject->getProperty("radius"),1);entity.radiusY=number(entityObject->getProperty("radiusY"),entity.radius);entity.angle=number(entityObject->getProperty("angle"),0);entity.cx1=number(entityObject->getProperty("cx1"),0);entity.cy1=number(entityObject->getProperty("cy1"),0);entity.cx2=number(entityObject->getProperty("cx2"),0);entity.cy2=number(entityObject->getProperty("cy2"),0);sketch.entities.push_back(entity);}if(auto* constraints=object->getProperty("constraints").getArray())for(const auto& constraintValue:*constraints){auto* constraintObject=constraintValue.getDynamicObject();if(!constraintObject)continue;CadSketchConstraint constraint;constraint.id=constraintObject->getProperty("id").toString();constraint.type=constraintObject->getProperty("type").toString();constraint.firstEntity=constraintObject->getProperty("firstEntity").toString();constraint.secondEntity=constraintObject->getProperty("secondEntity").toString();constraint.value=number(constraintObject->getProperty("value"),0);sketch.constraints.push_back(constraint);}if(auto* refs=object->getProperty("references").getArray())for(const auto& ref:*refs)if(ref.toString().isNotEmpty())sketch.references.addIfNotAlreadyThere(ref.toString());if(!readSketchSymmetry(sketch,object->getProperty("symmetry"),error)||!updateSketchMirrors(sketch,error))return false;loaded.push_back(std::move(sketch));}sketches=std::move(loaded);return true;}
+juce::String CadDocument::serializeSketches() const {juce::Array<juce::var> list;for(const auto& sketch:sketches){auto object=std::make_unique<juce::DynamicObject>();object->setProperty("id",sketch.id);object->setProperty("plane",sketch.plane);object->setProperty("offset",sketch.offset);object->setProperty("schema",sketch.usesSchema3()?std::max(sketch.schema,3):sketch.schema);if(sketch.onFace()){object->setProperty("supportFeature",sketch.supportFeature);object->setProperty("supportFace",sketch.supportFace);}if(sketch.plane=="CUSTOM"){juce::Array<juce::var> f;for(const auto v:sketch.frame)f.add(v);object->setProperty("frame",juce::var(f));object->setProperty("alignedTo",sketch.alignedTo);}if(sketch.plane=="REF")object->setProperty("planeReference",sketch.planeReference);if(sketch.planeSpin!=0.0)object->setProperty("planeSpin",sketch.planeSpin);juce::Array<juce::var> entities;for(const auto& entity:sketch.entities){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",entity.id);value->setProperty("type",entity.type);value->setProperty("groupId",entity.groupId);value->setProperty("construction",entity.construction);value->setProperty("mirrorOwner",entity.mirrorOwner);value->setProperty("x1",entity.x1);value->setProperty("y1",entity.y1);value->setProperty("x2",entity.x2);value->setProperty("y2",entity.y2);value->setProperty("radius",entity.radius);if(entity.type=="ellipse"){value->setProperty("radiusY",entity.radiusY);value->setProperty("angle",entity.angle);}if(entity.type=="bezier"){value->setProperty("cx1",entity.cx1);value->setProperty("cy1",entity.cy1);value->setProperty("cx2",entity.cx2);value->setProperty("cy2",entity.cy2);}if(entity.type=="arc"){value->setProperty("cx1",entity.cx1);value->setProperty("cy1",entity.cy1);}if(entity.type=="spline"){if(entity.cx1!=0||entity.cy1!=0||entity.cx2!=0||entity.cy2!=0){value->setProperty("cx1",entity.cx1);value->setProperty("cy1",entity.cy1);value->setProperty("cx2",entity.cx2);value->setProperty("cy2",entity.cy2);}juce::Array<juce::var> f;for(const auto v:entity.fit)f.add(v);value->setProperty("fit",juce::var(f));}entities.add(juce::var(value.release()));}object->setProperty("entities",juce::var(entities));object->setProperty("symmetry",sketchSymmetryToJson(sketch));juce::Array<juce::var> constraints;for(const auto& constraint:sketch.constraints){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",constraint.id);value->setProperty("type",constraint.type);value->setProperty("firstEntity",constraint.firstEntity);value->setProperty("secondEntity",constraint.secondEntity);if(constraint.thirdEntity.isNotEmpty())value->setProperty("thirdEntity",constraint.thirdEntity);value->setProperty("value",constraint.value);if(constraint.expression.isNotEmpty())value->setProperty("expression",constraint.expression);if(constraint.labelSet){value->setProperty("labelU",constraint.labelU);value->setProperty("labelV",constraint.labelV);}constraints.add(juce::var(value.release()));}object->setProperty("constraints",juce::var(constraints));if(!sketch.referenceDimensions.empty()){juce::Array<juce::var> refDims;for(const auto& constraint:sketch.referenceDimensions){auto value=std::make_unique<juce::DynamicObject>();value->setProperty("id",constraint.id);value->setProperty("type",constraint.type);value->setProperty("firstEntity",constraint.firstEntity);value->setProperty("secondEntity",constraint.secondEntity);if(constraint.labelSet){value->setProperty("labelU",constraint.labelU);value->setProperty("labelV",constraint.labelV);}refDims.add(juce::var(value.release()));}object->setProperty("referenceDimensions",juce::var(refDims));}if(!sketch.references.isEmpty()){juce::Array<juce::var> refs;for(const auto& id:sketch.references)refs.add(id);object->setProperty("references",juce::var(refs));}list.add(juce::var(object.release()));}return juce::JSON::toString(juce::var(list),false,17);}
+bool CadDocument::deserializeSketches(const juce::String& json,juce::String& error) {const auto parsed=juce::JSON::parse(json);auto* list=parsed.getArray();if(!list){error="Stored sketch data is invalid.";return false;}std::vector<CadSketch> loaded;for(const auto& value:*list){auto* object=value.getDynamicObject();if(!object){error="Stored sketch entry is invalid.";return false;}CadSketch sketch;sketch.id=object->getProperty("id").toString();sketch.plane=object->getProperty("plane").toString();sketch.offset=number(object->getProperty("offset"),0);sketch.schema=object->hasProperty("schema")?(int)object->getProperty("schema"):1;if(sketch.schema>3){error="Sketch "+sketch.id+" was saved by a newer version of DjehutiCAD (sketch schema "+juce::String(sketch.schema)+").";return false;}sketch.supportFeature=object->getProperty("supportFeature").toString();sketch.supportFace=object->getProperty("supportFace").toString();if(sketch.onFace())sketch.plane="FACE";sketch.planeSpin=number(object->getProperty("planeSpin"),0);sketch.planeReference=object->getProperty("planeReference").toString();sketch.alignedTo=object->getProperty("alignedTo").toString();if(auto* f=object->getProperty("frame").getArray())if(f->size()==9)for(int k=0;k<9;++k)sketch.frame[(size_t)k]=number((*f)[k],0);if(sketch.plane=="CUSTOM"){const gp_Vec u(sketch.frame[3],sketch.frame[4],sketch.frame[5]),n(sketch.frame[6],sketch.frame[7],sketch.frame[8]);if(u.Magnitude()<1e-9||n.Magnitude()<1e-9||std::abs(u.Normalized().Dot(n.Normalized()))>1e-6){error="Sketch "+sketch.id+" has an invalid stored plane frame.";return false;}}if(auto* entities=object->getProperty("entities").getArray())for(const auto& entityValue:*entities){auto* entityObject=entityValue.getDynamicObject();if(!entityObject)continue;CadSketchEntity entity;entity.id=entityObject->getProperty("id").toString();entity.type=entityObject->getProperty("type").toString();entity.groupId=entityObject->getProperty("groupId").toString();entity.construction=(bool)entityObject->getProperty("construction");entity.mirrorOwner=entityObject->getProperty("mirrorOwner").toString();entity.x1=number(entityObject->getProperty("x1"),0);entity.y1=number(entityObject->getProperty("y1"),0);entity.x2=number(entityObject->getProperty("x2"),0);entity.y2=number(entityObject->getProperty("y2"),0);entity.radius=number(entityObject->getProperty("radius"),1);entity.radiusY=number(entityObject->getProperty("radiusY"),entity.radius);entity.angle=number(entityObject->getProperty("angle"),0);entity.cx1=number(entityObject->getProperty("cx1"),0);entity.cy1=number(entityObject->getProperty("cy1"),0);entity.cx2=number(entityObject->getProperty("cx2"),0);entity.cy2=number(entityObject->getProperty("cy2"),0);if(auto* f=entityObject->getProperty("fit").getArray())for(const auto& v:*f)entity.fit.push_back(number(v,0));sketch.entities.push_back(entity);}if(auto* constraints=object->getProperty("constraints").getArray())for(const auto& constraintValue:*constraints){auto* constraintObject=constraintValue.getDynamicObject();if(!constraintObject)continue;CadSketchConstraint constraint;constraint.id=constraintObject->getProperty("id").toString();constraint.type=constraintObject->getProperty("type").toString();constraint.firstEntity=constraintObject->getProperty("firstEntity").toString();constraint.secondEntity=constraintObject->getProperty("secondEntity").toString();constraint.thirdEntity=constraintObject->getProperty("thirdEntity").toString();constraint.value=number(constraintObject->getProperty("value"),0);constraint.expression=constraintObject->getProperty("expression").toString();if(constraintObject->hasProperty("labelU")){constraint.labelSet=true;constraint.labelU=number(constraintObject->getProperty("labelU"),0);constraint.labelV=number(constraintObject->getProperty("labelV"),0);}sketch.constraints.push_back(constraint);}if(auto* refDims=object->getProperty("referenceDimensions").getArray())for(const auto& refValue:*refDims){auto* refObject=refValue.getDynamicObject();if(!refObject)continue;CadSketchConstraint constraint;constraint.id=refObject->getProperty("id").toString();constraint.type=refObject->getProperty("type").toString();constraint.firstEntity=refObject->getProperty("firstEntity").toString();constraint.secondEntity=refObject->getProperty("secondEntity").toString();if(refObject->hasProperty("labelU")){constraint.labelSet=true;constraint.labelU=number(refObject->getProperty("labelU"),0);constraint.labelV=number(refObject->getProperty("labelV"),0);}sketch.referenceDimensions.push_back(constraint);}if(auto* refs=object->getProperty("references").getArray())for(const auto& ref:*refs)if(ref.toString().isNotEmpty())sketch.references.addIfNotAlreadyThere(ref.toString());if(!readSketchSymmetry(sketch,object->getProperty("symmetry"),error)||!updateSketchMirrors(sketch,error))return false;loaded.push_back(std::move(sketch));}sketches=std::move(loaded);return true;}
 
 bool CadDocument::syncOCAFFromItems(juce::String& error) { if(ocafDocument.IsNull()){error="OCAF document is not initialized.";return false;}const auto root=ocafDocument->Main();writeInteger(root.FindChild(kMetaTag,true),1,nextNumber);const auto features=root.FindChild(kFeatureContainerTag,true);for(TDF_ChildIterator it(features);it.More();it.Next()){const auto label=it.Value();if(readInteger(label,1,0)!=0){const auto oldId=readString(label,2);bool stillPresent=false;for(const auto& f:items)if(f.id==oldId){stillPresent=true;break;}if(!stillPresent)recordDeleted(label);}writeInteger(label,1,0);}for(const auto& f:items){if(f.shape.IsNull()&&f.type!="sketch"){error="Cannot record a null shape for feature: "+f.id;return false;}const auto label=features.FindChild(kFeatureTagBase+featureNumber(f.id),true);writeInteger(label,1,1);writeString(label,2,f.id);writeString(label,3,f.name);writeString(label,4,f.type);writeString(label,5,f.firstOperand);writeString(label,6,f.secondOperand);writeString(label,7,f.sketchId);writeString(label,8,f.targetFeatureId);writeReal(label,10,f.width);writeReal(label,11,f.depth);writeReal(label,12,f.height);writeReal(label,13,f.radius);writeReal(label,14,f.x);writeReal(label,15,f.y);writeReal(label,16,f.z);writeReal(label,17,f.rx);writeReal(label,18,f.ry);writeReal(label,19,f.rz);writeInteger(label,20,f.visible?1:0);writeInteger(label,21,f.reverse?1:0);writeInteger(label,22,f.throughAll?1:0);writeString(label,23,f.edges.joinIntoString("\n"));if(f.type=="revolve")writeString(label,24,juce::JSON::toString(revolveParametersToJson(f.revolve),false,17));writeInteger(label,25,f.lathe?1:0);if(f.type=="hole")writeString(label,26,juce::JSON::toString(holeParametersToJson(f.hole),false,17));if(isReplicationType(f.type))writeString(label,27,juce::JSON::toString(f.replication,false,17));if(isModelingType(f.type))writeString(label,28,juce::JSON::toString(f.modeling,false,17));recordGeneratedOrModified(label,f.shape);}for(const auto& entry:operationHistory){for(TDF_ChildIterator it(features);it.More();it.Next())if(readString(it.Value(),2)==entry.featureId){recordOperationHistory(it.Value(),entry);break;}}const auto refs=root.FindChild(kReferenceContainerTag,true);for(TDF_ChildIterator it(refs);it.More();it.Next())writeInteger(it.Value(),1,0);for(size_t i=0;i<references.size();++i){const auto label=refs.FindChild((int)i+1,true);writeInteger(label,1,1);writeString(label,2,references[i].ownerFeatureId);writeString(label,3,references[i].topologyKind);writeString(label,4,references[i].semanticRole);const auto* owner=find(references[i].ownerFeatureId);if(owner==nullptr)continue;if(references[i].topologyKind=="edge"&&references[i].semanticRole=="box-bottom-x-edge"){TopoDS_Shape edge;if(!representativeBoxEdge(*owner,edge)){error="The supported persistent reference could not be mapped to current document geometry.";return false;}recordGeneratedOrModifiedAt(label.FindChild(kReferenceShapeTag,true).FindChild(kShapeTag,true),edge);}}
     // Face supports of sketches: one label per sketch holds the support feature, the face token and the current
@@ -2278,7 +2409,7 @@ bool sameDefinition(const CadFeature& a,const CadFeature& b)
 {
     return a.id==b.id&&a.name==b.name&&a.type==b.type&&a.firstOperand==b.firstOperand&&a.secondOperand==b.secondOperand&&a.sketchId==b.sketchId
         &&a.targetFeatureId==b.targetFeatureId&&a.width==b.width&&a.depth==b.depth&&a.height==b.height&&a.radius==b.radius
-        &&a.x==b.x&&a.y==b.y&&a.z==b.z&&a.rx==b.rx&&a.ry==b.ry&&a.rz==b.rz&&a.visible==b.visible&&a.reverse==b.reverse&&a.throughAll==b.throughAll&&a.hole.face==b.hole.face&&a.hole.style==b.hole.style&&a.hole.u==b.hole.u&&a.hole.v==b.hole.v&&a.hole.diameter==b.hole.diameter&&a.hole.depth==b.hole.depth&&a.hole.throughAll==b.hole.throughAll&&a.hole.headDiameter==b.hole.headDiameter&&a.hole.headDepth==b.hole.headDepth&&a.hole.countersinkAngleDegrees==b.hole.countersinkAngleDegrees&&juce::JSON::toString(a.replication,false,17)==juce::JSON::toString(b.replication,false,17)&&juce::JSON::toString(a.modeling,false,17)==juce::JSON::toString(b.modeling,false,17)&&a.lathe==b.lathe&&a.edges==b.edges&&a.revolve.axisType==b.revolve.axisType&&a.revolve.origin==b.revolve.origin&&a.revolve.direction==b.revolve.direction&&a.revolve.angleDegrees==b.revolve.angleDegrees&&a.revolve.reverse==b.revolve.reverse&&a.revolve.entities==b.revolve.entities&&a.revolve.axisSketch==b.revolve.axisSketch&&a.revolve.axisEntity==b.revolve.axisEntity;
+        &&a.x==b.x&&a.y==b.y&&a.z==b.z&&a.rx==b.rx&&a.ry==b.ry&&a.rz==b.rz&&a.visible==b.visible&&a.reverse==b.reverse&&a.throughAll==b.throughAll&&a.hole.face==b.hole.face&&a.hole.style==b.hole.style&&a.hole.sketch==b.hole.sketch&&a.hole.sketchEntity==b.hole.sketchEntity&&a.hole.u==b.hole.u&&a.hole.v==b.hole.v&&a.hole.diameter==b.hole.diameter&&a.hole.depth==b.hole.depth&&a.hole.throughAll==b.hole.throughAll&&a.hole.headDiameter==b.hole.headDiameter&&a.hole.headDepth==b.hole.headDepth&&a.hole.countersinkAngleDegrees==b.hole.countersinkAngleDegrees&&juce::JSON::toString(a.replication,false,17)==juce::JSON::toString(b.replication,false,17)&&juce::JSON::toString(a.modeling,false,17)==juce::JSON::toString(b.modeling,false,17)&&a.lathe==b.lathe&&a.edges==b.edges&&a.revolve.axisType==b.revolve.axisType&&a.revolve.origin==b.revolve.origin&&a.revolve.direction==b.revolve.direction&&a.revolve.angleDegrees==b.revolve.angleDegrees&&a.revolve.reverse==b.revolve.reverse&&a.revolve.entities==b.revolve.entities&&a.revolve.axisSketch==b.revolve.axisSketch&&a.revolve.axisEntity==b.revolve.axisEntity;
 }
 }
 
@@ -2292,16 +2423,16 @@ bool CadDocument::syncItemsFromOCAF(juce::String& error,const std::vector<CadFea
     }
     return rebuild(error); }   // rebuild derives face names and sketch frames
 
-juce::String CadDocument::serialize() const { auto root=std::make_unique<juce::DynamicObject>();root->setProperty("formatVersion",14);root->setProperty("units","mm");root->setProperty("nextNumber",nextNumber);juce::Array<juce::var> list;for(const auto& f:items){auto o=std::make_unique<juce::DynamicObject>();o->setProperty("id",f.id);o->setProperty("name",f.name);o->setProperty("type",f.type);if(f.type=="hole")o->setProperty("hole",holeParametersToJson(f.hole));if(isReplicationType(f.type))o->setProperty("replication",f.replication);if(isModelingType(f.type))o->setProperty("modeling",f.modeling);if(f.lathe)o->setProperty("lathe",true);if(f.type=="revolve")o->setProperty("revolve",revolveParametersToJson(f.revolve));o->setProperty("firstOperand",f.firstOperand);o->setProperty("secondOperand",f.secondOperand);o->setProperty("sketchId",f.sketchId);o->setProperty("targetFeatureId",f.targetFeatureId);o->setProperty("width",f.width);o->setProperty("depth",f.depth);o->setProperty("height",f.height);o->setProperty("radius",f.radius);o->setProperty("reverse",f.reverse);o->setProperty("throughAll",f.throughAll);o->setProperty("x",f.x);o->setProperty("y",f.y);o->setProperty("z",f.z);o->setProperty("rx",f.rx);o->setProperty("ry",f.ry);o->setProperty("rz",f.rz);o->setProperty("visible",f.visible);juce::Array<juce::var> edgeVarList;for(const auto& ed:f.edges)edgeVarList.add(ed);o->setProperty("edges",juce::var(edgeVarList));list.add(juce::var(o.release()));}root->setProperty("features",juce::var(list));juce::Array<juce::var> refs;for(const auto& r:references){auto o=std::make_unique<juce::DynamicObject>();o->setProperty("ownerFeatureId",r.ownerFeatureId);o->setProperty("topologyKind",r.topologyKind);o->setProperty("semanticRole",r.semanticRole);refs.add(juce::var(o.release()));}root->setProperty("references",juce::var(refs));root->setProperty("sketches",juce::JSON::parse(serializeSketches()));root->setProperty("mechanics",mech::toJson(mechanics));if(!materials.empty())root->setProperty("materials",matl::toJson(materials));if(!sheetStocks.empty())root->setProperty("sheetStocks",stock::toJson(sheetStocks));if(!analysisCases.empty())root->setProperty("analysisCases",analysis::toJson(analysisCases));if(!componentDefinitions.empty())root->setProperty("components",componentData());if(!constructionRefs.empty())root->setProperty("constructionReferences",construction::listToJson(constructionRefs));if(kitMetadata.has_value())root->setProperty("projectKit",kitMetadata->toVar());return juce::JSON::toString(juce::var(root.release())); }
-bool CadDocument::deserialize(const juce::String& json,juce::String& error) { const auto parsed=juce::JSON::parse(json);auto* root=parsed.getDynamicObject();if(!root){error="CAD document is not valid JSON.";return false;}if(root->getProperty("units").toString()!="mm"){error="Only millimeter CAD documents are supported.";return false;}std::vector<CadFeature> loaded;if(auto* array=root->getProperty("features").getArray())for(const auto& value:*array){auto* o=value.getDynamicObject();if(!o){error="CAD feature entry is invalid.";return false;}CadFeature f;f.id=o->getProperty("id").toString();f.name=o->getProperty("name").toString();f.type=o->getProperty("type").toString();if(isModelingType(f.type)){f.modeling=o->getProperty("modeling");if(!validateModeling(f.type,f.modeling,error))return false;}if(isReplicationType(f.type)){f.replication=o->getProperty("replication");if(!validateReplication(f.type,f.replication,error))return false;}if(f.type=="hole"&&!readHoleParameters(o->getProperty("hole"),f.hole,error))return false;f.lathe=static_cast<bool>(o->getProperty("lathe"));if(f.type=="revolve"&&!readRevolveParameters(o->getProperty("revolve"),f.revolve,error))return false;f.firstOperand=o->getProperty("firstOperand").toString();f.secondOperand=o->getProperty("secondOperand").toString();f.sketchId=o->getProperty("sketchId").toString();f.targetFeatureId=o->getProperty("targetFeatureId").toString();f.width=number(o->getProperty("width"),f.width);f.depth=number(o->getProperty("depth"),f.depth);f.height=number(o->getProperty("height"),f.height);f.radius=number(o->getProperty("radius"),f.radius);f.reverse=static_cast<bool>(o->getProperty("reverse"));f.throughAll=static_cast<bool>(o->getProperty("throughAll"));f.x=number(o->getProperty("x"),0);f.y=number(o->getProperty("y"),0);f.z=number(o->getProperty("z"),0);f.rx=number(o->getProperty("rx"),0);f.ry=number(o->getProperty("ry"),0);f.rz=number(o->getProperty("rz"),0);f.visible=static_cast<bool>(o->getProperty("visible"));if(auto* eArray=o->getProperty("edges").getArray())for(const auto& eV:*eArray)f.edges.add(eV.toString());loaded.push_back(std::move(f));}const auto old=items;const auto oldSketches=sketches;const auto oldMechanicsJson=mechanics;const auto oldKit=kitMetadata; const auto oldRefs=references;const auto oldNext=nextNumber;items=std::move(loaded);references.clear();nextNumber=(int)root->getProperty("nextNumber");if(nextNumber<1)nextNumber=(int)items.size()+1;if(auto* array=root->getProperty("references").getArray())for(const auto& value:*array)if(auto* o=value.getDynamicObject())references.push_back({o->getProperty("ownerFeatureId").toString(),o->getProperty("topologyKind").toString(),o->getProperty("semanticRole").toString()});if(root->hasProperty("mechanics")&&!mech::fromJson(root->getProperty("mechanics"),mechanics,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;references=oldRefs;nextNumber=oldNext;return false;}if(!root->hasProperty("mechanics")){mechanics={};mechanics.modelId=juce::Uuid().toDashedString();}const auto oldMaterials=materials; const auto oldStocks=sheetStocks;materials={};if(root->hasProperty("materials")&&!matl::fromJson(root->getProperty("materials"),materials,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;references=oldRefs;nextNumber=oldNext;return false;}sheetStocks={};if(root->hasProperty("sheetStocks")&&!stock::fromJson(root->getProperty("sheetStocks"),sheetStocks,materials,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials;sheetStocks=oldStocks;references=oldRefs;nextNumber=oldNext;return false;}const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs;analysisCases={};if(root->hasProperty("analysisCases")&&!analysis::fromJson(root->getProperty("analysisCases"),analysisCases,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;kitMetadata=oldKit;references=oldRefs;nextNumber=oldNext;return false;}if(root->hasProperty("projectKit"))kitMetadata=kit::CadCraftKitMetadata::fromVar(root->getProperty("projectKit"));else kitMetadata.reset();if(root->hasProperty("sketches")&&!deserializeSketches(juce::JSON::toString(root->getProperty("sketches")),error)){mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;items=old;sketches=oldSketches;references=oldRefs;nextNumber=oldNext;return false;}if(!readComponentData(root->getProperty("components"),error)||!construction::listFromJson(root->getProperty("constructionReferences"),constructionRefs,error)||!rebuild(error)||!syncOCAFFromItems(error)||!materialAssignmentsResolve(error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;references=oldRefs;nextNumber=oldNext;rebuild(error);return false;}writeString(ocafDocument->Main().FindChild(kSketchContainerTag,true),1,serializeSketches());writeString(ocafDocument->Main().FindChild(kMechanicsContainerTag,true),1,juce::JSON::toString(mech::toJson(mechanics),true));if(!materials.empty())writeString(ocafDocument->Main().FindChild(kMaterialsContainerTag,true),1,juce::JSON::toString(matl::toJson(materials),true));if(!sheetStocks.empty())writeString(ocafDocument->Main().FindChild(kStockContainerTag,true),1,juce::JSON::toString(stock::toJson(sheetStocks),true));if(!analysisCases.empty())writeString(ocafDocument->Main().FindChild(kAnalysisContainerTag,true),1,juce::JSON::toString(analysis::toJson(analysisCases),true));writeComponentsToOCAF();if(!constructionRefs.empty())writeString(ocafDocument->Main().FindChild(kConstructionContainerTag,true),1,juce::JSON::toString(construction::listToJson(constructionRefs),true));if(kitMetadata.has_value())writeString(ocafDocument->Main().FindChild(kProjectKitContainerTag,true),1,juce::JSON::toString(kit::toJson(*kitMetadata),true));return true; }
+juce::String CadDocument::serialize() const { auto root=std::make_unique<juce::DynamicObject>();root->setProperty("formatVersion",14);root->setProperty("units","mm");root->setProperty("nextNumber",nextNumber);juce::Array<juce::var> list;for(const auto& f:items){auto o=std::make_unique<juce::DynamicObject>();o->setProperty("id",f.id);o->setProperty("name",f.name);o->setProperty("type",f.type);if(f.type=="hole")o->setProperty("hole",holeParametersToJson(f.hole));if(isReplicationType(f.type))o->setProperty("replication",f.replication);if(isModelingType(f.type))o->setProperty("modeling",f.modeling);if(f.lathe)o->setProperty("lathe",true);if(f.type=="revolve")o->setProperty("revolve",revolveParametersToJson(f.revolve));o->setProperty("firstOperand",f.firstOperand);o->setProperty("secondOperand",f.secondOperand);o->setProperty("sketchId",f.sketchId);o->setProperty("targetFeatureId",f.targetFeatureId);o->setProperty("width",f.width);o->setProperty("depth",f.depth);o->setProperty("height",f.height);o->setProperty("radius",f.radius);o->setProperty("reverse",f.reverse);o->setProperty("throughAll",f.throughAll);o->setProperty("x",f.x);o->setProperty("y",f.y);o->setProperty("z",f.z);o->setProperty("rx",f.rx);o->setProperty("ry",f.ry);o->setProperty("rz",f.rz);o->setProperty("visible",f.visible);juce::Array<juce::var> edgeVarList;for(const auto& ed:f.edges)edgeVarList.add(ed);o->setProperty("edges",juce::var(edgeVarList));list.add(juce::var(o.release()));}root->setProperty("features",juce::var(list));juce::Array<juce::var> refs;for(const auto& r:references){auto o=std::make_unique<juce::DynamicObject>();o->setProperty("ownerFeatureId",r.ownerFeatureId);o->setProperty("topologyKind",r.topologyKind);o->setProperty("semanticRole",r.semanticRole);refs.add(juce::var(o.release()));}root->setProperty("references",juce::var(refs));root->setProperty("sketches",juce::JSON::parse(serializeSketches()));root->setProperty("mechanics",mech::toJson(mechanics));if(!materials.empty())root->setProperty("materials",matl::toJson(materials));if(!sheetStocks.empty())root->setProperty("sheetStocks",stock::toJson(sheetStocks));if(!analysisCases.empty())root->setProperty("analysisCases",analysis::toJson(analysisCases));if(!componentDefinitions.empty())root->setProperty("components",componentData());if(!constructionRefs.empty())root->setProperty("constructionReferences",construction::listToJson(constructionRefs));if(kitMetadata.has_value())root->setProperty("projectKit",kitMetadata->toVar());if(!parameters.empty()||!featureExpressions.empty()||!display.isDefault())root->setProperty("parameters",juce::JSON::parse(serializeParameters()));return juce::JSON::toString(juce::var(root.release())); }
+bool CadDocument::deserialize(const juce::String& json,juce::String& error) { const auto parsed=juce::JSON::parse(json);auto* root=parsed.getDynamicObject();if(!root){error="CAD document is not valid JSON.";return false;}if(root->getProperty("units").toString()!="mm"){error="Only millimeter CAD documents are supported.";return false;}std::vector<CadFeature> loaded;if(auto* array=root->getProperty("features").getArray())for(const auto& value:*array){auto* o=value.getDynamicObject();if(!o){error="CAD feature entry is invalid.";return false;}CadFeature f;f.id=o->getProperty("id").toString();f.name=o->getProperty("name").toString();f.type=o->getProperty("type").toString();if(isModelingType(f.type)){f.modeling=o->getProperty("modeling");if(!validateModeling(f.type,f.modeling,error))return false;}if(isReplicationType(f.type)){f.replication=o->getProperty("replication");if(!validateReplication(f.type,f.replication,error))return false;}if(f.type=="hole"&&!readHoleParameters(o->getProperty("hole"),f.hole,error))return false;f.lathe=static_cast<bool>(o->getProperty("lathe"));if(f.type=="revolve"&&!readRevolveParameters(o->getProperty("revolve"),f.revolve,error))return false;f.firstOperand=o->getProperty("firstOperand").toString();f.secondOperand=o->getProperty("secondOperand").toString();f.sketchId=o->getProperty("sketchId").toString();f.targetFeatureId=o->getProperty("targetFeatureId").toString();f.width=number(o->getProperty("width"),f.width);f.depth=number(o->getProperty("depth"),f.depth);f.height=number(o->getProperty("height"),f.height);f.radius=number(o->getProperty("radius"),f.radius);f.reverse=static_cast<bool>(o->getProperty("reverse"));f.throughAll=static_cast<bool>(o->getProperty("throughAll"));f.x=number(o->getProperty("x"),0);f.y=number(o->getProperty("y"),0);f.z=number(o->getProperty("z"),0);f.rx=number(o->getProperty("rx"),0);f.ry=number(o->getProperty("ry"),0);f.rz=number(o->getProperty("rz"),0);f.visible=static_cast<bool>(o->getProperty("visible"));if(auto* eArray=o->getProperty("edges").getArray())for(const auto& eV:*eArray)f.edges.add(eV.toString());loaded.push_back(std::move(f));}const auto old=items;const auto oldSketches=sketches;const auto oldMechanicsJson=mechanics;const auto oldKit=kitMetadata; const auto oldRefs=references;const auto oldNext=nextNumber;items=std::move(loaded);references.clear();nextNumber=(int)root->getProperty("nextNumber");if(nextNumber<1)nextNumber=(int)items.size()+1;if(auto* array=root->getProperty("references").getArray())for(const auto& value:*array)if(auto* o=value.getDynamicObject())references.push_back({o->getProperty("ownerFeatureId").toString(),o->getProperty("topologyKind").toString(),o->getProperty("semanticRole").toString()});if(root->hasProperty("mechanics")&&!mech::fromJson(root->getProperty("mechanics"),mechanics,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;references=oldRefs;nextNumber=oldNext;return false;}if(!root->hasProperty("mechanics")){mechanics={};mechanics.modelId=juce::Uuid().toDashedString();}const auto oldMaterials=materials; const auto oldStocks=sheetStocks;materials={};if(root->hasProperty("materials")&&!matl::fromJson(root->getProperty("materials"),materials,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;references=oldRefs;nextNumber=oldNext;return false;}sheetStocks={};if(root->hasProperty("sheetStocks")&&!stock::fromJson(root->getProperty("sheetStocks"),sheetStocks,materials,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials;sheetStocks=oldStocks;references=oldRefs;nextNumber=oldNext;return false;}const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs;analysisCases={};if(root->hasProperty("analysisCases")&&!analysis::fromJson(root->getProperty("analysisCases"),analysisCases,error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;kitMetadata=oldKit;references=oldRefs;nextNumber=oldNext;return false;}if(root->hasProperty("projectKit"))kitMetadata=kit::CadCraftKitMetadata::fromVar(root->getProperty("projectKit"));else kitMetadata.reset();if(root->hasProperty("sketches")&&!deserializeSketches(juce::JSON::toString(root->getProperty("sketches")),error)){mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;items=old;sketches=oldSketches;references=oldRefs;nextNumber=oldNext;return false;}if(!deserializeParameters(root->getProperty("parameters"),error)||(!featureExpressions.empty()&&!applyParameters(error))){items=old;sketches=oldSketches;return false;}if(!readComponentData(root->getProperty("components"),error)||!construction::listFromJson(root->getProperty("constructionReferences"),constructionRefs,error)||!rebuild(error)||!syncOCAFFromItems(error)||!materialAssignmentsResolve(error)){items=old;sketches=oldSketches;mechanics=oldMechanicsJson;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;references=oldRefs;nextNumber=oldNext;rebuild(error);return false;}writeString(ocafDocument->Main().FindChild(kSketchContainerTag,true),1,serializeSketches());writeString(ocafDocument->Main().FindChild(kMechanicsContainerTag,true),1,juce::JSON::toString(mech::toJson(mechanics),true));if(!materials.empty())writeString(ocafDocument->Main().FindChild(kMaterialsContainerTag,true),1,juce::JSON::toString(matl::toJson(materials),true));if(!sheetStocks.empty())writeString(ocafDocument->Main().FindChild(kStockContainerTag,true),1,juce::JSON::toString(stock::toJson(sheetStocks),true));if(!analysisCases.empty())writeString(ocafDocument->Main().FindChild(kAnalysisContainerTag,true),1,juce::JSON::toString(analysis::toJson(analysisCases),true));writeComponentsToOCAF();if(!constructionRefs.empty())writeString(ocafDocument->Main().FindChild(kConstructionContainerTag,true),1,juce::JSON::toString(construction::listToJson(constructionRefs),true));if(kitMetadata.has_value())writeString(ocafDocument->Main().FindChild(kProjectKitContainerTag,true),1,juce::JSON::toString(kit::toJson(*kitMetadata),true));if(!parameters.empty()||!featureExpressions.empty()||!display.isDefault())writeString(ocafDocument->Main().FindChild(kParametersContainerTag,true),1,serializeParameters());return true; }
 bool CadDocument::saveNative(const juce::File& file,juce::String& error) { if(ocafDocument.IsNull()){error="OCAF document is not initialized.";return false;}const auto encoded=juce::File(file.getFullPathName()+".cbf");encoded.deleteFile();const auto status=ocafApplication->SaveAs(ocafDocument,pathString(encoded));if(status!=PCDM_SS_OK||!encoded.existsAsFile()){error="Unable to write native CAD document: "+file.getFullPathName();return false;}if(!encoded.replaceFileIn(file)){encoded.deleteFile();error="Unable to finalize native CAD document: "+file.getFullPathName();return false;}return true; }
 // The file is staged under a unique name: a document saved in this session stays registered with OCAF under its
 // "<file>.cbf" path, and OCAF refuses to retrieve a second document from a path that is already in session.
-bool CadDocument::loadNative(const juce::File& file,juce::String& error) { const auto encoded=juce::File(file.getFullPathName()+"."+juce::Uuid().toDashedString().substring(0,8)+".cbf");encoded.deleteFile();if(!file.copyFileTo(encoded)){error="Unable to stage native CAD document: "+file.getFullPathName();return false;}Handle(TDocStd_Document) opened;const auto status=ocafApplication->Open(pathString(encoded),opened);encoded.deleteFile();if(status!=PCDM_RS_OK||opened.IsNull()){error="Unable to open native CAD document: "+file.getFullPathName();return false;}const auto oldDocument=ocafDocument;const auto oldItems=items;const auto oldSketches=sketches;const auto oldKit=kitMetadata; const auto oldRefs=references;const auto oldNext=nextNumber;ocafDocument=opened;const auto oldMechanics=mechanics;const auto oldMaterials=materials;const auto oldStocks=sheetStocks;const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs;if(!restoreAuthoredFromOCAF(error)){ocafDocument=oldDocument;items=oldItems;sketches=oldSketches;mechanics=oldMechanics;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;references=oldRefs;nextNumber=oldNext;return false;}documentFile=file;dirty=false;ocafDocument->SetUndoLimit(100);ocafDocument->ClearUndos();ocafDocument->ClearRedos();invalidate();return true; }
+bool CadDocument::loadNative(const juce::File& file,juce::String& error) { const auto encoded=juce::File(file.getFullPathName()+"."+juce::Uuid().toDashedString().substring(0,8)+".cbf");encoded.deleteFile();if(!file.copyFileTo(encoded)){error="Unable to stage native CAD document: "+file.getFullPathName();return false;}Handle(TDocStd_Document) opened;const auto status=ocafApplication->Open(pathString(encoded),opened);encoded.deleteFile();if(status!=PCDM_RS_OK||opened.IsNull()){error="Unable to open native CAD document: "+file.getFullPathName();return false;}const auto oldDocument=ocafDocument;const auto oldParams=parameters;const auto oldFeatureExpr=featureExpressions;const auto oldDisplay=display;const auto oldItems=items;const auto oldSketches=sketches;const auto oldKit=kitMetadata; const auto oldRefs=references;const auto oldNext=nextNumber;ocafDocument=opened;const auto oldMechanics=mechanics;const auto oldMaterials=materials;const auto oldStocks=sheetStocks;const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs;if(!restoreAuthoredFromOCAF(error)){ocafDocument=oldDocument;parameters=oldParams;featureExpressions=oldFeatureExpr;display=oldDisplay;items=oldItems;sketches=oldSketches;mechanics=oldMechanics;materials=oldMaterials; sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;references=oldRefs;nextNumber=oldNext;return false;}documentFile=file;dirty=false;ocafDocument->SetUndoLimit(100);ocafDocument->ClearUndos();ocafDocument->ClearRedos();invalidate();return true; }
 bool CadDocument::save(const juce::File& file,juce::String& error) { if(!(file.hasFileExtension("djo") ? saveNative(file,error) : exportJson(file,error)))return false;documentFile=file;markSaved();return true; }
 bool CadDocument::exportJson(const juce::File& file,juce::String& error) const { auto* writable=const_cast<CadDocument*>(this);const auto evaluated=items;if(!writable->syncItemsFromOCAF(error,&evaluated))return false;if(!file.replaceWithText(serialize())){error="Unable to write CAD JSON: "+file.getFullPathName();return false;}return true; }
 bool CadDocument::load(const juce::File& file,juce::String& error) { if(!loadFile(file,error))return false; markSaved();instanceId=++documentInstanceCounter; invalidate(); return true; }
-bool CadDocument::loadFile(const juce::File& file,juce::String& error) { if(file.hasFileExtension("djo"))return loadNative(file,error);const auto text=file.loadFileAsString();if(text.isEmpty()){error="CAD document is empty or unreadable.";return false;}const auto oldDocument=ocafDocument;const auto oldItems=items;const auto oldKit=kitMetadata; const auto oldRefs=references;const auto oldNext=nextNumber;const auto oldFile=documentFile;const auto oldDirty=dirty;const auto oldSketches=sketches;const auto oldMechanics=mechanics;const auto oldMaterials=materials;const auto oldStocks=sheetStocks;const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs;initializeOCAF();if(!deserialize(text,error)){ocafDocument=oldDocument;items=oldItems;references=oldRefs;nextNumber=oldNext;documentFile=oldFile;dirty=oldDirty;sketches=oldSketches;mechanics=oldMechanics;materials=oldMaterials;sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;invalidate();return false;}ocafDocument->ClearUndos();ocafDocument->ClearRedos();documentFile=file;dirty=false;invalidate();return true; }
+bool CadDocument::loadFile(const juce::File& file,juce::String& error) { if(file.hasFileExtension("djo"))return loadNative(file,error);const auto text=file.loadFileAsString();if(text.isEmpty()){error="CAD document is empty or unreadable.";return false;}const auto oldApplication=ocafApplication;const auto oldDocument=ocafDocument;const auto oldParams=parameters;const auto oldFeatureExpr=featureExpressions;const auto oldDisplay=display;const auto oldItems=items;const auto oldKit=kitMetadata; const auto oldRefs=references;const auto oldNext=nextNumber;const auto oldFile=documentFile;const auto oldDirty=dirty;const auto oldSketches=sketches;const auto oldMechanics=mechanics;const auto oldMaterials=materials;const auto oldStocks=sheetStocks;const auto oldAnalysis=analysisCases; const auto oldComponents=componentDefinitions; const auto oldConstruction=constructionRefs;initializeOCAF();if(!deserialize(text,error)){ocafApplication=oldApplication;ocafDocument=oldDocument;parameters=oldParams;featureExpressions=oldFeatureExpr;display=oldDisplay;items=oldItems;references=oldRefs;nextNumber=oldNext;documentFile=oldFile;dirty=oldDirty;sketches=oldSketches;mechanics=oldMechanics;materials=oldMaterials;sheetStocks=oldStocks;analysisCases=oldAnalysis; componentDefinitions=oldComponents; constructionRefs=oldConstruction;invalidate();return false;}ocafDocument->ClearUndos();ocafDocument->ClearRedos();documentFile=file;dirty=false;invalidate();return true; }
 bool CadDocument::undo(juce::String& error) { if(!ocafDocument->Undo()){error="Nothing to undo.";return false;}if(!restoreAuthoredFromOCAF(error))return false;dirty=serialize()!=savedState;invalidate();return true; }
 bool CadDocument::redo(juce::String& error) { if(!ocafDocument->Redo()){error="Nothing to redo.";return false;}if(!restoreAuthoredFromOCAF(error))return false;dirty=serialize()!=savedState;invalidate();return true; }
 bool CadDocument::makeRepresentativeReference(const juce::String& featureId,CadPersistentReference& reference,juce::String& error) { const auto* f=find(featureId);if(f==nullptr||f->type!="box"){error="Representative persistent reference currently supports box edges only.";return false;}reference={featureId,"edge","box-bottom-x-edge"};ocafDocument->NewCommand();references.push_back(reference);if(!syncOCAFFromItems(error)){references.pop_back();ocafDocument->AbortCommand();return false;}ocafDocument->CommitCommand();dirty=true;invalidate();return true; }

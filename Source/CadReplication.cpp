@@ -273,7 +273,7 @@ juce::var CadDocument::replicationCommand(const juce::String& type,const juce::v
         auto created=id;const bool ok=mutate([&](juce::String&)
         {
             if(action=="create"){CadFeature value;value.id=newId(type.toRawUTF8(),nextNumber++);value.type=type;value.name=(type=="mirror"?juce::String("Mirror"):type=="linearPattern"?juce::String("Linear Pattern"):juce::String("Circular Pattern"))+" "+juce::String(nextNumber-1);items.push_back(value);created=value.id;}
-            for(auto& item:items)if(item.id==created){item.replication=p;item.firstOperand=p["sources"][0].toString();item.targetFeatureId=p["target"].toString();}
+            for(auto& item:items)if(item.id==created){const CadFeature before=item;item.replication=p;item.firstOperand=p["sources"][0].toString();item.targetFeatureId=p["target"].toString();releaseEditedFeatureExpressions(before);}
             for(auto& item:items){if(item.id==p["target"].toString()&&p["operation"].toString()!="bodies")item.visible=false;if(const auto* sources=p["sources"].getArray())for(const auto& source:*sources)if(item.id==source.toString())item.visible=false;}
             return true;
         },error);
