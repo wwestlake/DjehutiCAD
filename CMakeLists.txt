@@ -226,6 +226,8 @@ target_sources(DjehutiCAD PRIVATE
     Source/CadPresentation.cpp
     Source/CadPresentationCommands.h
     Source/CadPresentationCommands.cpp
+    Source/CadDrawing.h
+    Source/CadDrawing.cpp
     Source/CadExplodeDialog.h
     Source/CadExplodeDialog.cpp
     Source/CadLayoutDialog.h
