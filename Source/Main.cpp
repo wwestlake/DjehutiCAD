@@ -1472,7 +1472,7 @@ bool runCadExportCheck(juce::var& report)
         }
         const auto revisionModel = model.document().revision();
 
-        struct Shape { juce::String name; std::vector<gp_Pnt> points; std::vector<gp_Vec> normals; std::vector<std::array<int, 3>> triangles; juce::String material; };
+        struct Shape { juce::String name; std::vector<gp_Pnt> points; std::vector<gp_Vec> normals; std::vector<std::array<int, 3>> triangles; juce::String material; std::vector<double> uvs; juce::StringArray surfaces; };
         const auto toCad = [](gp_Pnt p, double unitsPerMm, bool yUp) { p = gp_Pnt(p.X() / unitsPerMm, p.Y() / unitsPerMm, p.Z() / unitsPerMm); return yUp ? gp_Pnt(p.X(), -p.Z(), p.Y()) : p; };
         struct Measure { double min[3], max[3], volume = 0.0; int triangles = 0; int outward = 0; bool unitNormals = true; };
         const auto measure = [&](const Shape& shape, double unitsPerMm, bool yUp)
@@ -1604,7 +1604,7 @@ bool runCadExportCheck(juce::var& report)
             const auto accessorData = [&](int index, std::vector<double>& values, int& comps, int& componentType)
             {
                 const auto& a = (*accessors)[index]; const auto& v = (*views)[(int) a["bufferView"]];
-                const juce::String type = a["type"].toString(); comps = type == "VEC3" ? 3 : 1; componentType = (int) a["componentType"];
+                const juce::String type = a["type"].toString(); comps = type == "VEC3" ? 3 : (type == "VEC2" ? 2 : 1); componentType = (int) a["componentType"];
                 const int count = (int) a["count"], size = componentType == 5126 || componentType == 5125 ? 4 : 2;
                 const size_t offset = (size_t) (int) v["byteOffset"] + (size_t) (int) a["byteOffset"];
                 if (offset + (size_t) count * (size_t) comps * (size_t) size > bin.getSize() || offset % (size_t) size != 0) { out.problems.add("accessor outside buffer or misaligned"); return false; }
@@ -1632,13 +1632,24 @@ bool runCadExportCheck(juce::var& report)
                 for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) { double sum = 0; for (int k = 0; k < 4; ++k) sum += parent[(size_t) (k * 4 + r)] * m[(size_t) (c * 4 + k)]; w[(size_t) (c * 4 + r)] = sum; }
                 if (n.hasProperty("mesh"))
                 {
-                    const auto& mesh = (*meshes)[(int) n["mesh"]]; const auto& prim = mesh["primitives"][0];
-                    std::vector<double> pos, nor, idx; int c1, c2, c3, t1, t2, t3;
-                    if (!accessorData((int) prim["attributes"]["POSITION"], pos, c1, t1) || !accessorData((int) prim["attributes"]["NORMAL"], nor, c2, t2) || !accessorData((int) prim["indices"], idx, c3, t3)) return;
-                    Shape s; s.name = n["name"].toString(); s.material = g["materials"][(int) prim["material"]]["name"].toString();
+                    // Every primitive (one per surface) shares the part's POSITION/NORMAL/TEXCOORD_0; their indices together are the part.
+                    const auto* prims = (*meshes)[(int) n["mesh"]]["primitives"].getArray();
+                    if (prims == nullptr || prims->isEmpty()) { out.problems.add("mesh without primitives"); return; }
+                    const auto& first = (*prims)[0];
+                    std::vector<double> pos, nor, uv; int c1, c2, c4, t1, t2, t4;
+                    if (!accessorData((int) first["attributes"]["POSITION"], pos, c1, t1) || !accessorData((int) first["attributes"]["NORMAL"], nor, c2, t2)) return;
+                    if (first["attributes"].hasProperty("TEXCOORD_0")) { if (!accessorData((int) first["attributes"]["TEXCOORD_0"], uv, c4, t4)) return; if (uv.size() / 2 != pos.size() / 3) out.problems.add("TEXCOORD_0 count differs from POSITION"); }
+                    Shape s; s.name = n["name"].toString(); s.material = n["extras"]["material"].toString(); s.uvs = uv;
                     for (size_t i = 0; i + 2 < pos.size(); i += 3) { s.points.emplace_back(w[0] * pos[i] + w[4] * pos[i + 1] + w[8] * pos[i + 2] + w[12], w[1] * pos[i] + w[5] * pos[i + 1] + w[9] * pos[i + 2] + w[13], w[2] * pos[i] + w[6] * pos[i + 1] + w[10] * pos[i + 2] + w[14]);
                                                                       s.normals.emplace_back(w[0] * nor[i] + w[4] * nor[i + 1] + w[8] * nor[i + 2], w[1] * nor[i] + w[5] * nor[i + 1] + w[9] * nor[i + 2], w[2] * nor[i] + w[6] * nor[i + 1] + w[10] * nor[i + 2]); }
-                    for (size_t i = 0; i + 2 < idx.size(); i += 3) { if (idx[i] >= (double) s.points.size() || idx[i + 1] >= (double) s.points.size() || idx[i + 2] >= (double) s.points.size()) { out.problems.add("index out of range"); return; } s.triangles.push_back({ (int) idx[i], (int) idx[i + 1], (int) idx[i + 2] }); }
+                    for (const auto& prim : *prims)
+                    {
+                        if (prim["attributes"]["POSITION"] != first["attributes"]["POSITION"]) out.problems.add("primitives of one part do not share its vertices");
+                        std::vector<double> idx; int c3, t3;
+                        if (!accessorData((int) prim["indices"], idx, c3, t3)) return;
+                        s.surfaces.add(g["materials"][(int) prim["material"]]["name"].toString());
+                        for (size_t i = 0; i + 2 < idx.size(); i += 3) { if (idx[i] >= (double) s.points.size() || idx[i + 1] >= (double) s.points.size() || idx[i + 2] >= (double) s.points.size()) { out.problems.add("index out of range"); return; } s.triangles.push_back({ (int) idx[i], (int) idx[i + 1], (int) idx[i + 2] }); }
+                    }
                     out.shapes.push_back(std::move(s));
                 }
                 if (const auto* ch = n["children"].getArray()) for (const auto& c : *ch) visit((int) c, w, depth + 1);
@@ -1734,6 +1745,40 @@ bool runCadExportCheck(juce::var& report)
                 if (ok) compareParts(read.shapes, plan2, result2, 0.001, true, true, label + " metres/Y-up");
                 juce::String drilledMaterial; for (const auto& s : read.shapes) if (s.name == "Drilled plate") drilledMaterial = s.material;
                 record(ok && drilledMaterial == "PETG", label + " keeps the document material name", drilledMaterial);
+                // Surfaces and UVs (CE order "CAD and Production Material Workflow"): every part has TEXCOORD_0 and one primitive
+                // per surface, named by a stable surface id; ids are unique within a part and listed in the node extras.
+                bool uvsEverywhere = ok, surfacesNamed = ok;
+                for (const auto& sh : read.shapes)
+                {
+                    uvsEverywhere = uvsEverywhere && sh.uvs.size() / 2 == sh.points.size();
+                    juce::StringArray unique; unique.addArray(sh.surfaces); unique.removeDuplicates(false);
+                    surfacesNamed = surfacesNamed && sh.surfaces.size() > 1 && unique.size() == sh.surfaces.size() && !sh.surfaces.contains({});
+                }
+                record(uvsEverywhere, label + " writes TEXCOORD_0 for every vertex of every part");
+                record(surfacesNamed, label + " writes one primitive per surface with a unique stable surface id");
+                const GltfRead* again = nullptr; GltfRead second;
+                if (ok && exportWith(gl, file, result2, plan2, error2) && readGltf(file, second)) again = &second;
+                bool stable = again != nullptr && again->shapes.size() == read.shapes.size();
+                for (size_t k = 0; stable && k < read.shapes.size(); ++k) stable = again->shapes[k].surfaces == read.shapes[k].surfaces;
+                record(stable, label + " surface ids are identical when the same model is exported again");
+                // UVs are metres of real surface: on the drilled plate (planes and cylindrical holes) the summed UV area of the
+                // triangles equals their summed 3D area in square metres.
+                double uvArea = 0.0, worldArea = 0.0;
+                for (const auto& sh : read.shapes)
+                    if (sh.name == "Drilled plate" && sh.uvs.size() / 2 == sh.points.size())
+                        for (const auto& t : sh.triangles)
+                        {
+                            const auto& p0 = sh.points[(size_t) t[0]]; const auto& p1 = sh.points[(size_t) t[1]]; const auto& p2 = sh.points[(size_t) t[2]];
+                            worldArea += 0.5 * gp_Vec(p0, p1).Crossed(gp_Vec(p0, p2)).Magnitude();
+                            const auto u = [&](int i, int k) { return sh.uvs[(size_t) (i * 2 + k)]; };
+                            uvArea += 0.5 * std::abs((u(t[1], 0) - u(t[0], 0)) * (u(t[2], 1) - u(t[0], 1)) - (u(t[2], 0) - u(t[0], 0)) * (u(t[1], 1) - u(t[0], 1)));
+                        }
+                record(ok && worldArea > 0.0 && std::abs(uvArea / worldArea - 1.0) < 0.02, label + " UVs are metres of real surface (UV area = surface area)",
+                       juce::String(uvArea * 1.0e6, 1) + " vs " + juce::String(worldArea * 1.0e6, 1) + " mm2");
+                auto rooted = gl; rooted.singleRoot = true;
+                GltfRead single;
+                const bool singleOk = exportWith(rooted, file, result2, plan2, error2) && readGltf(file, single);
+                record(singleOk && single.rootNodes == 1 && single.shapes.size() == read.shapes.size(), label + " single_root puts every part under one root node", "roots " + juce::String(single.rootNodes));
                 record(ok && read.maxDepth >= 1 && read.rootNodes < (int) plan2.parts.size(), label + " keeps the assembly hierarchy: the hinged arm is a child node of Box copy", "depth " + juce::String(read.maxDepth) + ", roots " + juce::String(read.rootNodes));
                 record(ok && read.json["asset"]["extras"]["units"].toString() == "metres" && result2.toVar(plan2).getProperty("units", "").toString() == "m", label + " is metres whatever unit was requested");
             }
