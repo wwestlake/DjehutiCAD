@@ -5,6 +5,7 @@
 #include <BRepBndLib.hxx>
 #include <BRepTools.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <Standard_Failure.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -387,6 +388,7 @@ bool settingsFromJson(const juce::var& args, CadExportSettings& settings, juce::
     if (axis != "z" && axis != "y" && !axis.isEmpty()) { error = "up_axis must be z or y."; return false; }
     settings.yUp = axis == "y";
     settings.bambuCompatibility = (bool) args.getProperty("bambu", true);
+    settings.singleRoot = (bool) args.getProperty("single_root", false);
     const auto filaments = args.getProperty("filament_map", juce::var());
     if (const auto* object = filaments.getDynamicObject())
     {
@@ -435,7 +437,12 @@ bool plan(const CadDocument& document, const CadExportSettings& settings, CadExp
     {
         for (const auto& s : out.sources) if (s.id == feature.id) return;
         BRepBuilderAPI_Copy copy(feature.shape, Standard_True, Standard_False);   // geometry too; no display mesh
-        out.sources.push_back({ feature.id, feature.name, copy.Shape() });
+        CadExportSource source { feature.id, feature.name, copy.Shape(), {} };
+        for (const auto& [face, tokens] : feature.faceOrigins)
+            if (face.ShapeType() == TopAbs_FACE && !tokens.isEmpty())
+                try { if (const auto copied = copy.ModifiedShape(face); !copied.IsNull()) source.surfaceIds.push_back({ copied, tokens[0] }); }
+                catch (const Standard_Failure&) {}   // a token for a face that is no longer in the body: it simply names nothing
+        out.sources.push_back(std::move(source));
     };
     const auto addInstance = [&](const CadMechanicalInstance& instance) -> bool
     {
@@ -702,7 +709,7 @@ CadExportResult run(const CadExportPlan& plan, const std::function<bool(double, 
         if (shaded)
         {
             ShadedMesh shadedMesh; juce::String shadedError;
-            if (!extractShadedMesh(source.shape, shadedMesh, shadedError)) return fail(source.name + ": " + shadedError + ".");
+            if (!extractShadedMesh(source.shape, shadedMesh, shadedError, source.id, &source.surfaceIds)) return fail(source.name + ": " + shadedError + ".");
             shadedMeshes[source.id] = std::move(shadedMesh);
         }
     }

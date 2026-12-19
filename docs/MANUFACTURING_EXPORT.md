@@ -22,12 +22,15 @@ All of them go through `CadCommandService::planExport` / `runExport` (`Source/Ca
   "units": "mm" | "cm" | "m" | "in",
   "up_axis": "z" | "y",
   "overwrite": false,
+  "single_root": false,
   "djehuti_asset_id": "asset:<uuid>" }
 ```
 
 - `parts`: omit for the visible modeled assembly.
 - `chordal_mm` and `angular_deg` apply only when `quality` is `custom`.
 - `units` and `up_axis` are described under "Units and orientation"; both default to mm and Z up.
+- `single_root` (glTF/GLB): one root node, named after the export scope, holds every part, so a multi-part item imports
+  as one object (the Engine makes one Object Definition per root node) whose parts stay separate nodes.
 - The result JSON lists `ok`, `files`, `size_mm`, per-part `size_mm`, `volume_mm3`, `triangles`,
   `mesh_volume_mm3`, `warnings`, or `error`.
 
@@ -53,7 +56,7 @@ All of them go through `CadCommandService::planExport` / `runExport` (`Source/Ca
 | Wavefront OBJ | Own writer | `.obj` plus a companion `.mtl` (both written atomically). One `o` object per part with its placement applied to the vertices, `usemtl` with the document material name, per-vertex `vn` normals, `f v//vn` triangles. A header comment states units and up axis. No hierarchy. |
 | Binary PLY | Own writer | Binary little-endian, `x y z nx ny nz` floats, triangle faces. PLY has no objects, names or hierarchy, so all parts are merged into one mesh; header `comment part "<name>" vertices a..b faces c..d` lines record the ranges, and a warning says so. |
 | glTF 2.0 (`.gltf`) | Own writer | One JSON file with the mesh buffer embedded as a base64 data URI. Same content as GLB. |
-| glTF 2.0 Binary (`.glb`) | Own writer | GLB container (JSON + BIN chunks). Metres, +Y up, indexed triangles (16 or 32 bit), POSITION and NORMAL accessors with min/max, one node and mesh per part, assembly hierarchy and joint pivot frames as the node tree, one material per document material name. |
+| glTF 2.0 Binary (`.glb`) | Own writer | GLB container (JSON + BIN chunks). Metres, +Y up, indexed triangles (16 or 32 bit), POSITION, NORMAL and TEXCOORD_0 accessors, one node and mesh per part, one primitive per surface, assembly hierarchy and joint pivot frames as the node tree. See "Surfaces and texture coordinates". |
 
 STEP carries exact B-rep solids. It does not transfer Djehuti feature history, sketches, scripts, mechanism
 constraints, joints or simulation behaviour.
@@ -81,7 +84,7 @@ it, and never as a printer profile or filament.
 | 3MF | Standard 3MF core-spec `basematerials` group: one entry per distinct material name, referenced by each object's `pid`/`pindex`. Every entry carries the same neutral placeholder grey, because the specification requires a colour. Unassigned parts have no association. |
 | STEP | XCAF material per source body (STEP material name and density). Written only when the material has a density; otherwise a warning says the material was not written. Shared by all instances of the body. |
 | OBJ | `.mtl` `newmtl` / `usemtl` with the material name (neutral grey). |
-| glTF / GLB | material `name` (and node `extras.material`), neutral grey. |
+| glTF / GLB | node `extras.material` (document material name); glTF materials are per surface (below), neutral grey, with `extras.cadMaterial`. |
 | STL, PLY | none: the formats cannot carry it. |
 
 **Slicer limits.** Valid material data does not guarantee that a slicer maps it to a filament. Bambu Studio does not read
@@ -145,6 +148,23 @@ Geometry is never repaired or reshaped: holes and dimensions are kept as modeled
   file chooser.
 - The dialog runs meshing and writing on a worker thread, with progress and Cancel. Planning (part
   resolution and geometry copies) runs on the message thread; the worker never touches the live document.
+
+## Surfaces and texture coordinates (glTF/GLB)
+
+For production artwork (CE order "CAD and Production Material Workflow", 2026-12-18): DjehutiCAD makes the geometry,
+Creation-Texture the textures and materials, and the Engine assigns them. CAD appearance colours are engineering aids and
+are not exported.
+
+- **Parts.** Every exported body or instance is its own node and mesh; nothing is unioned.
+- **Surfaces.** Each part's mesh has one primitive per B-rep face. The primitive's material is named by the face's stable
+  surface id, and the same id is in the primitive's `extras.surfaceId` and in the node's `extras.surfaces` list. The id is
+  the document's persistent face token (the construction tokens features use for face references, for example
+  `extrude-3/surface:2` or a named face such as `box-1/top`); a face without one is named `<body id>/face:<n>` in face
+  order. Exporting the same model again gives the same ids; the Engine assigns a production material per surface id.
+- **Texture coordinates.** `TEXCOORD_0` is in metres of real surface, so a tiling material keeps its physical size:
+  planes use their own surface axes, cylinders, cones, spheres and tori are unrolled by their radius, and other surfaces
+  are projected along their dominant normal axis. Texture scale and rotation are the material's business.
+- All primitives of a part share its vertex buffers; only the index lists differ.
 
 ## Djehuti Engine asset id (glTF/GLB)
 

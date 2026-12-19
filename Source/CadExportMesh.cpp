@@ -1,5 +1,6 @@
 #include "CadExportMesh.h"
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
@@ -27,7 +28,60 @@ gp_Trsf OutputFrame::rotation() const
 
 juce::String materialLabel(const CadExportPart& part) { return part.materialName.isNotEmpty() ? part.materialName : juce::String("Default"); }
 
-bool extractShadedMesh(const TopoDS_Shape& shape, ShadedMesh& mesh, juce::String& error)
+namespace
+{
+// Real-world (metre) texture coordinates for one triangulated face. Analytic surfaces unroll their own parameters by
+// radius so a tiled material keeps its physical size and follows the surface; anything else is box-projected.
+struct FaceUvMapper
+{
+    GeomAbs_SurfaceType type = GeomAbs_OtherSurface;
+    double radius = 0.0, minorRadius = 0.0, sinSemiAngle = 0.0;
+    int dropAxis = 2;   // box projection: the axis of the face's dominant normal is dropped
+
+    FaceUvMapper(const TopoDS_Face& face, const Handle(Poly_Triangulation)& triangulation, const gp_Trsf& transform)
+    {
+        BRepAdaptor_Surface surface(face, Standard_False);
+        type = surface.GetType();
+        if (type == GeomAbs_Cylinder) radius = surface.Cylinder().Radius();
+        else if (type == GeomAbs_Cone) { radius = surface.Cone().RefRadius(); sinSemiAngle = std::sin(surface.Cone().SemiAngle()); }
+        else if (type == GeomAbs_Sphere) radius = surface.Sphere().Radius();
+        else if (type == GeomAbs_Torus) { radius = surface.Torus().MajorRadius(); minorRadius = surface.Torus().MinorRadius(); }
+        if (!triangulation->HasUVNodes() || (type != GeomAbs_Plane && type != GeomAbs_Cylinder && type != GeomAbs_Cone && type != GeomAbs_Sphere && type != GeomAbs_Torus))
+            type = GeomAbs_OtherSurface;
+        if (type == GeomAbs_OtherSurface)
+        {
+            gp_Vec sum(0, 0, 0);
+            if (triangulation->HasNormals()) for (int i = 1; i <= triangulation->NbNodes(); ++i) sum += gp_Vec(triangulation->Normal(i)).Transformed(transform);
+            const double a[3] { std::abs(sum.X()), std::abs(sum.Y()), std::abs(sum.Z()) };
+            dropAxis = a[0] >= a[1] && a[0] >= a[2] ? 0 : (a[1] >= a[2] ? 1 : 2);
+        }
+    }
+
+    std::array<float, 2> uv(const Handle(Poly_Triangulation)& triangulation, int node, const gp_Pnt& p) const
+    {
+        constexpr double m = 0.001;   // mm -> m
+        if (type == GeomAbs_OtherSurface)
+        {
+            const double c[3] { p.X(), p.Y(), p.Z() };
+            const int u = dropAxis == 0 ? 1 : 0, v = dropAxis == 2 ? 1 : 2;
+            return { (float) (c[u] * m), (float) (c[v] * m) };
+        }
+        const auto q = triangulation->UVNode(node);
+        switch (type)
+        {
+            case GeomAbs_Plane:    return { (float) (q.X() * m), (float) (q.Y() * m) };
+            case GeomAbs_Cylinder: return { (float) (q.X() * radius * m), (float) (q.Y() * m) };
+            case GeomAbs_Cone:     return { (float) (q.X() * (radius + q.Y() * sinSemiAngle) * m), (float) (q.Y() * m) };
+            case GeomAbs_Sphere:   return { (float) (q.X() * radius * m), (float) (q.Y() * radius * m) };
+            case GeomAbs_Torus:    return { (float) (q.X() * radius * m), (float) (q.Y() * minorRadius * m) };
+            default:               return { 0.0f, 0.0f };
+        }
+    }
+};
+}
+
+bool extractShadedMesh(const TopoDS_Shape& shape, ShadedMesh& mesh, juce::String& error, const juce::String& sourceId,
+                       const std::vector<std::pair<TopoDS_Shape, juce::String>>* surfaceIds)
 {
     int faceNumber = 0;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
@@ -39,7 +93,14 @@ bool extractShadedMesh(const TopoDS_Shape& shape, ShadedMesh& mesh, juce::String
         if (triangulation.IsNull() || triangulation->NbTriangles() == 0) { error = "face " + juce::String(faceNumber) + " could not be meshed"; return false; }
         if (!triangulation->HasNormals()) BRepLib_ToolTriangulatedShape::ComputeNormals(face, triangulation);
 
+        juce::String surfaceId;
+        if (surfaceIds != nullptr) for (const auto& [named, id] : *surfaceIds) if (named.IsSame(face)) { surfaceId = id; break; }
+        if (surfaceId.isEmpty()) surfaceId = (sourceId.isNotEmpty() ? sourceId : juce::String("body")) + "/face:" + juce::String(faceNumber - 1);
+        auto surfaceIndex = (std::uint32_t) mesh.surfaces.indexOf(surfaceId);
+        if (surfaceIndex == (std::uint32_t) -1) { surfaceIndex = (std::uint32_t) mesh.surfaces.size(); mesh.surfaces.add(surfaceId); }
+
         const auto& transform = location.Transformation();
+        const FaceUvMapper mapper(face, triangulation, transform);
         const bool reversed = face.Orientation() == TopAbs_REVERSED;
         const auto base = static_cast<std::uint32_t>(mesh.points.size());
         for (int i = 1; i <= triangulation->NbNodes(); ++i)
@@ -56,6 +117,7 @@ bool extractShadedMesh(const TopoDS_Shape& shape, ShadedMesh& mesh, juce::String
             }
             mesh.points.push_back(p);
             mesh.normals.push_back(n);
+            mesh.uvs.push_back(mapper.uv(triangulation, i, p));
         }
         for (int t = 1; t <= triangulation->NbTriangles(); ++t)
         {
@@ -64,6 +126,7 @@ bool extractShadedMesh(const TopoDS_Shape& shape, ShadedMesh& mesh, juce::String
             if (reversed) std::swap(b, c);
             if (a == b || b == c || a == c) continue;   // collapsed: no area
             mesh.triangles.push_back({ base + (std::uint32_t) a - 1, base + (std::uint32_t) b - 1, base + (std::uint32_t) c - 1 });
+            mesh.triangleSurface.push_back(surfaceIndex);
         }
     }
     return true;
@@ -89,12 +152,6 @@ std::vector<juce::String> materialLabels(const CadExportPlan& plan)
         if (!known) labels.push_back(label);
     }
     return labels;
-}
-
-int labelIndex(const std::vector<juce::String>& labels, const juce::String& label)
-{
-    for (size_t i = 0; i < labels.size(); ++i) if (labels[i] == label) return (int) i;
-    return 0;
 }
 
 // MTL and OBJ names are whitespace-delimited tokens or single lines.
@@ -228,8 +285,18 @@ bool writeGltf(const CadExportPlan& plan, const MeshSet& meshes, bool binary, co
 {
     const OutputFrame frame { 0.001, true };   // glTF: metres, +Y up
     const auto rotation = frame.rotation();
-    const auto labels = materialLabels(plan);
     juce::MemoryOutputStream bin;
+    juce::Array<juce::var> materials;
+    juce::StringArray materialNames;
+    const auto surfaceMaterial = [&](const juce::String& surfaceId, const juce::String& cadMaterial)
+    {
+        if (const int known = materialNames.indexOf(surfaceId); known >= 0) return known;
+        materialNames.add(surfaceId);
+        materials.add(object({ { "name", surfaceId },
+                               { "pbrMetallicRoughness", object({ { "baseColorFactor", juce::Array<juce::var> { 0.8, 0.8, 0.8, 1.0 } }, { "metallicFactor", 0.0 }, { "roughnessFactor", 0.5 } }) },
+                               { "extras", object({ { "surfaceId", surfaceId }, { "cadMaterial", cadMaterial } }) } }));
+        return materials.size() - 1;
+    };
     juce::Array<juce::var> bufferViews, accessors, meshList, nodeList;
     const auto pad4 = [&] { while (bin.getDataSize() % 4 != 0) bin.writeByte(0); };
     const auto addView = [&](const void* data, size_t bytes, int target)
@@ -287,28 +354,37 @@ bool writeGltf(const CadExportPlan& plan, const MeshSet& meshes, bool binary, co
         accessors.add(object({ { "bufferView", normView }, { "componentType", 5126 }, { "count", (juce::int64) mesh->points.size() }, { "type", "VEC3" } }));
         const int normAccessor = accessors.size() - 1;
 
-        const bool narrow = mesh->points.size() < 65536;
-        std::uint32_t minIndex = 0xFFFFFFFFu, maxIndex = 0;
-        int indexView = 0;
-        if (narrow)
-        {
-            std::vector<std::uint16_t> idx; idx.reserve(mesh->triangles.size() * 3);
-            for (const auto& t : mesh->triangles) for (int k = 0; k < 3; ++k) { idx.push_back((std::uint16_t) t[(size_t) k]); minIndex = std::min(minIndex, t[(size_t) k]); maxIndex = std::max(maxIndex, t[(size_t) k]); }
-            indexView = addView(idx.data(), idx.size() * 2, 34963);
-        }
-        else
-        {
-            std::vector<std::uint32_t> idx; idx.reserve(mesh->triangles.size() * 3);
-            for (const auto& t : mesh->triangles) for (int k = 0; k < 3; ++k) { idx.push_back(t[(size_t) k]); minIndex = std::min(minIndex, t[(size_t) k]); maxIndex = std::max(maxIndex, t[(size_t) k]); }
-            indexView = addView(idx.data(), idx.size() * 4, 34963);
-        }
-        accessors.add(object({ { "bufferView", indexView }, { "componentType", narrow ? 5123 : 5125 }, { "count", (juce::int64) mesh->triangles.size() * 3 }, { "type", "SCALAR" },
-                               { "min", juce::Array<juce::var> { (juce::int64) minIndex } }, { "max", juce::Array<juce::var> { (juce::int64) maxIndex } } }));
-        const int indexAccessor = accessors.size() - 1;
+        std::vector<float> texcoords;
+        texcoords.reserve(mesh->uvs.size() * 2);
+        for (const auto& uv : mesh->uvs) { texcoords.push_back(uv[0]); texcoords.push_back(uv[1]); }
+        const int uvView = addView(texcoords.data(), texcoords.size() * sizeof(float), 34962);
+        accessors.add(object({ { "bufferView", uvView }, { "componentType", 5126 }, { "count", (juce::int64) mesh->uvs.size() }, { "type", "VEC2" } }));
+        const int uvAccessor = accessors.size() - 1;
 
-        meshList.add(object({ { "name", part.name },
-                              { "primitives", juce::Array<juce::var> { object({ { "attributes", object({ { "POSITION", posAccessor }, { "NORMAL", normAccessor } }) },
-                                                                                  { "indices", indexAccessor }, { "material", labelIndex(labels, materialLabel(part)) }, { "mode", 4 } }) } } }));
+        // One primitive per surface: the stable surface id is the primitive's material name, so the Engine (or any
+        // glTF consumer) can assign a production material to each surface without the CAD colours.
+        const bool narrow = mesh->points.size() < 65536;
+        juce::Array<juce::var> primitives, surfaceList;
+        for (int surface = 0; surface < mesh->surfaces.size(); ++surface)
+        {
+            std::vector<std::uint32_t> idx;
+            for (size_t t = 0; t < mesh->triangles.size(); ++t)
+                if (mesh->triangleSurface[t] == (std::uint32_t) surface) for (int k = 0; k < 3; ++k) idx.push_back(mesh->triangles[t][(size_t) k]);
+            if (idx.empty()) continue;
+            const auto [lo_i, hi_i] = std::minmax_element(idx.begin(), idx.end());
+            const auto minIndex = *lo_i, maxIndex = *hi_i;
+            int indexView = 0;
+            if (narrow) { std::vector<std::uint16_t> n16(idx.begin(), idx.end()); indexView = addView(n16.data(), n16.size() * 2, 34963); }
+            else indexView = addView(idx.data(), idx.size() * 4, 34963);
+            accessors.add(object({ { "bufferView", indexView }, { "componentType", narrow ? 5123 : 5125 }, { "count", (juce::int64) idx.size() }, { "type", "SCALAR" },
+                                   { "min", juce::Array<juce::var> { (juce::int64) minIndex } }, { "max", juce::Array<juce::var> { (juce::int64) maxIndex } } }));
+            const auto& surfaceId = mesh->surfaces[surface];
+            primitives.add(object({ { "attributes", object({ { "POSITION", posAccessor }, { "NORMAL", normAccessor }, { "TEXCOORD_0", uvAccessor } }) },
+                                    { "indices", accessors.size() - 1 }, { "material", surfaceMaterial(surfaceId, part.materialName) }, { "mode", 4 },
+                                    { "extras", object({ { "surfaceId", surfaceId } }) } }));
+            surfaceList.add(surfaceId);
+        }
+        meshList.add(object({ { "name", part.name }, { "primitives", primitives } }));
 
         // Node matrix in glTF space: rotation conjugated into +Y up, translation in metres.
         const gp_Trsf local = rotation.Multiplied(nodeLocal).Multiplied(rotation.Inverted());
@@ -319,23 +395,26 @@ bool writeGltf(const CadExportPlan& plan, const MeshSet& meshes, bool binary, co
         juce::Array<juce::var> childList;
         for (int c : children[i]) childList.add(c);
         auto node = object({ { "name", part.name }, { "mesh", meshList.size() - 1 }, { "matrix", matrix },
-                             { "extras", object({ { "djehutiId", part.id }, { "sourceBodyId", part.sourceId }, { "material", part.materialName } }) } });
+                             { "extras", object({ { "djehutiId", part.id }, { "sourceBodyId", part.sourceId }, { "material", part.materialName }, { "surfaces", surfaceList } }) } });
         if (!childList.isEmpty()) node.getDynamicObject()->setProperty("children", childList);
         nodeList.add(node);
     }
     pad4();
 
-    juce::Array<juce::var> materials;
-    for (const auto& label : labels)
-        materials.add(object({ { "name", label }, { "pbrMetallicRoughness", object({ { "baseColorFactor", juce::Array<juce::var> { 0.8, 0.8, 0.8, 1.0 } }, { "metallicFactor", 0.0 }, { "roughnessFactor", 0.5 } }) } }));
     juce::Array<juce::var> rootList;
     for (int r : roots) rootList.add(r);
+    if (plan.settings.singleRoot && rootList.size() > 1)
+    {
+        nodeList.add(object({ { "name", plan.assemblyName.isNotEmpty() ? plan.assemblyName : juce::String("Assembly") }, { "children", rootList },
+                              { "extras", object({ { "djehutiRoot", true } }) } }));
+        rootList = { nodeList.size() - 1 };
+    }
 
     auto buffer = object({ { "byteLength", (juce::int64) bin.getDataSize() } });
     if (!binary) buffer.getDynamicObject()->setProperty("uri", "data:application/octet-stream;base64," + juce::Base64::toBase64(bin.getData(), bin.getDataSize()));
     auto document = object({ { "asset", object({ { "version", "2.0" }, { "generator", "DjehutiCAD" },
                                                  { "extras", object({ { "units", "metres" }, { "authoredUnits", "millimetres" }, { "upAxis", "+Y" }, { "cadUpAxis", "+Z" }, { "model", plan.assemblyName },
-                                                                      { "note", "DjehutiCAD stores no display colours; materials carry the document material name and a neutral colour." } }) } }) },
+                                                                      { "note", "One primitive per surface; each glTF material is named by the stable surface id (neutral colour) for production material assignment. TEXCOORD_0 is in metres of real surface." } }) } }) },
                              { "scene", 0 }, { "scenes", juce::Array<juce::var> { object({ { "name", plan.assemblyName }, { "nodes", rootList } }) } },
                              { "nodes", nodeList }, { "meshes", meshList }, { "materials", materials },
                              { "buffers", juce::Array<juce::var> { buffer } }, { "bufferViews", bufferViews }, { "accessors", accessors } });

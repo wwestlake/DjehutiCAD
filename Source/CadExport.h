@@ -70,6 +70,9 @@ struct CadExportSettings
     // glTF/GLB only: Djehuti Engine asset id written to asset.extras.djehuti_asset_id (CadEngineAsset.h). Empty = use
     // the id the document has linked to this export's scope, if any. Ignored by the other formats.
     juce::String djehutiAssetId;
+    // glTF/GLB only: one root node, named after the export scope, holds every part, so the file imports as one object whose
+    // parts stay separate nodes (the Engine makes one Object Definition per root node). Off: each top-level part is a root.
+    bool singleRoot = false;
 };
 
 // One exported part: a copy of a source body and the placement applied to it exactly once.
@@ -93,6 +96,9 @@ struct CadExportSource
 {
     juce::String id, name;
     TopoDS_Shape shape;   // independent copy (geometry included); never shared with the live document
+    // Stable surface id of each face of the copy: the document's persistent face token (CadFaceOrigins), e.g.
+    // "box1/surface:3". Faces without a token are named "<source id>/face:<n>" by TopExp order at export time.
+    std::vector<std::pair<TopoDS_Shape, juce::String>> surfaceIds;
 };
 
 struct CadExportPlan

@@ -19,10 +19,19 @@ struct ShadedMesh
     std::vector<gp_Pnt> points;
     std::vector<gp_Vec> normals;
     std::vector<std::array<std::uint32_t, 3>> triangles;
+    // TEXCOORD_0 per vertex, in metres of real surface (1.0 = 1 m), so tiling textures keep a true physical scale:
+    // planes use their own surface parameters, cylinders/cones/spheres/tori unroll by radius, other surfaces are
+    // box-projected along the face's dominant normal axis.
+    std::vector<std::array<float, 2>> uvs;
+    // Stable surface id per triangle (index into surfaces); one entry per B-rep face, in TopExp order.
+    std::vector<std::uint32_t> triangleSurface;
+    juce::StringArray surfaces;
 };
 
 // Reads the triangulation that BRepMesh_IncrementalMesh already attached to the (export-private) shape copy.
-bool extractShadedMesh(const TopoDS_Shape& shape, ShadedMesh& mesh, juce::String& error);
+// sourceId and surfaceIds name the faces (see CadExportSource::surfaceIds); without them faces are "<sourceId>/face:<n>".
+bool extractShadedMesh(const TopoDS_Shape& shape, ShadedMesh& mesh, juce::String& error, const juce::String& sourceId = {},
+                       const std::vector<std::pair<TopoDS_Shape, juce::String>>* surfaceIds = nullptr);
 
 // The destination coordinate system: world mm (Z up) -> length unit and up axis of the file.
 struct OutputFrame
