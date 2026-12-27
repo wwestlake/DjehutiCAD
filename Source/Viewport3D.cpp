@@ -721,6 +721,7 @@ in vec3 n; uniform vec3 uColour; out vec4 colour;
     glGenVertexArrays(1, &axisVao); glBindVertexArray(axisVao); glGenBuffers(1, &axisVbo); glBindBuffer(GL_ARRAY_BUFFER, axisVbo); glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
     glEnableVertexAttribArray(positionAttribute->attributeID); glVertexAttribPointer(positionAttribute->attributeID, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), nullptr); glEnableVertexAttribArray(normalAttribute->attributeID); glVertexAttribPointer(normalAttribute->attributeID, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float))); glBindVertexArray(0);
     createFloorRenderer();
+    glDisable(GL_CULL_FACE);   // see the end of renderOpenGL(); a first frame may return before reaching it
     const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION)); const auto* shading = reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION)); glStatus = juce::String("OpenGL ") + (version != nullptr ? version : "version unavailable") + " / GLSL " + (shading != nullptr ? shading : "unavailable") + " / 3 UBO frames"; glReady = true; renderDirty = true;   // a new context needs a fresh frame
 }
 void Viewport3D::renderOpenGL()
@@ -895,6 +896,9 @@ void Viewport3D::renderOpenGL()
         glDrawArrays(GL_LINES,0,(GLsizei)(vertices.size()/6));
     }
     glBindVertexArray(0); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
+    // JUCE paints the child components (toolbars, overlay text) next and never turns culling off itself. Its quads
+    // are two triangles of opposite winding, so culling left on drops half of every filled rectangle.
+    glDisable(GL_CULL_FACE);
     if (slot >= 0) fences[activeSlot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 }
 void Viewport3D::drawCube(const float*) {}
